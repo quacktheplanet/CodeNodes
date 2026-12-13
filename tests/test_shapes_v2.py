@@ -201,6 +201,26 @@ part body
     check(abs(b.verts[:, 2].max() - 0.9) < 1e-5, "and the shape really changed")
 
 
+def test_swept_curve_without_steps():
+    # the quick sizing pass for relative detail once crashed on a path curve with no steps
+    src = """
+part handle
+  profile
+    move -0.01, -0.01
+    line 0.01, -0.01
+    line 0.01, 0.01
+    line -0.01, 0.01
+    close
+  path
+    move 0, 0, 0
+    curve x = 0.1 * sin(t * pi)  y = 0  z = 0.2 * t
+  sweep
+"""
+    s = build(src)
+    check(solids.is_closed(s) and len(s.verts) > 20,
+          f"a sweep along a path curve with no steps builds at the default detail ({s})")
+
+
 def test_names_and_selectors():
     src = """
 part flange
@@ -394,6 +414,7 @@ def main():
     test_dropping_straight_points()
     test_detail()
     test_stable_topology()
+    test_swept_curve_without_steps()
     test_names_and_selectors()
     test_at_mirror_let()
     test_loft()
