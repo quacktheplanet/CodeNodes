@@ -39,6 +39,9 @@ for s in $PLAIN; do
     want "$s" && [ -f "$T/$s.py" ] || continue
     printf "%-8s %-24s %s\n" python "$s" "$("$PY" "$T/$s.py" 2>&1 | tail -1)"
 done
+if want expressnode; then      # ExpressNode's own suite (pytest), no Blender
+    printf "%-8s %-24s %s\n" python expressnode "$("$PY" -m pytest "$T/expressnode" -q -p no:cacheprovider 2>&1 | tail -1)"
+fi
 for B in "${BLENDERS[@]}"; do
     V=$("$B" -b --factory-startup --python-expr "import bpy; print('CNVER', bpy.app.version_string)" 2>/dev/null \
         | awk '/^CNVER/ {print $2}')
@@ -75,3 +78,8 @@ for B in "${BLENDERS[@]}"; do
         printf "%-8s %s\n" "$V" "window suites skipped: no DISPLAY (tools/testing/xvfb_linux.sh makes one)"
     fi
 done
+# ExpressNode's Blender suites (Geometry Nodes against its reference, OSL in Cycles, the extension zip)
+if want expressnode_blender && [ ${#BLENDERS[@]} -gt 0 ]; then
+    ARGS=(); for B in "${BLENDERS[@]}"; do ARGS+=(--blender "$B"); done
+    "$PY" "$T/expressnode/blender/run_all.py" "${ARGS[@]}" --only gn,osl,install 2>&1 | tail -n 12
+fi

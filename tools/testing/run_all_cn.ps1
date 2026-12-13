@@ -19,6 +19,10 @@ foreach ($s in 'test_mesher.py', 'test_graph.py', 'test_rpc.py', 'test_shapes.py
     $out = & $py "$T\$s" 2>&1 | Select-Object -Last 1
     "{0,-22} {1}" -f $s, $out
 }
+if (Want 'expressnode') {     # ExpressNode's own suite (pytest), no Blender
+    $out = & $py -m pytest "$T\expressnode" -q -p no:cacheprovider 2>&1 | Select-Object -Last 1
+    "{0,-22} {1}" -f 'expressnode', $out
+}
 if ($Blender.Count -eq 0) {
     $Blender = Get-ChildItem "$env:ProgramFiles\Blender Foundation\Blender *\blender.exe" -ErrorAction SilentlyContinue |
         ForEach-Object { $_.FullName }

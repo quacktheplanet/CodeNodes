@@ -7,7 +7,7 @@ tagline = "Type a maths expression, get a clean Geometry Nodes tree"
 maintainer = "Lucas DeMeritt"
 type = "add-on"
 
-website = "https://github.com/quacktheplanet/ExpressNode"
+website = "https://github.com/quacktheplanet/CodeNodes/tree/main/expressnode"
 
 tags = ["Geometry Nodes", "Node", "Modeling"]
 

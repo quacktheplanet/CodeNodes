@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased: ExpressNode joins the repository
+
+- ExpressNode (formerly quacktheplanet/ExpressNode) is merged in with its full history. The package
+  is `expressnode/` and still builds as its own extension (`tools/expressnode/package_addon.py`);
+  its tests, docs, examples and tools are under `tests/expressnode/`, `docs/expressnode/`,
+  `examples/expressnode/` and `tools/expressnode/`.
+- Bake to Nodes, Make Native and the render form find `expressnode/` beside the add-on when running
+  from a checkout, as well as an installed ExpressNode extension; the tests use the in-repo copy
+  (CODENODES_EXPRESSION_NODES still points them at another).
+- `tools/testing/run_all_linux.sh` and `run_all_cn.ps1` run ExpressNode's pytest suite (295 tests);
+  the Linux script also runs its Blender suites when given Blenders (`-o expressnode_blender`).
+
 ## 0.6.0 (2026-10-08): the first public release
 
 ### Code nodes on the web
