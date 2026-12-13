@@ -304,7 +304,8 @@ def _escape(text):
     return (str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
 
-TEMPLATE = r"""<title>__TITLE__</title>
+TEMPLATE = r"""<meta charset="utf-8">
+<title>__TITLE__</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
@@ -330,7 +331,7 @@ body { background: var(--paper); color: var(--ink); font-family: var(--display);
 #stage canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 .panel {
   position: fixed; top: calc(16px + env(safe-area-inset-top, 0px)); left: 16px;
-  width: min(330px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto;
+  box-sizing: border-box; width: min(368px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto;
   background: var(--glass); backdrop-filter: blur(10px); border: 1px solid var(--line);
   border-radius: 10px; padding: 16px 18px; display: grid; gap: 14px;
 }
@@ -543,14 +544,19 @@ main().catch((e) => { status.textContent = "Could not load the scene: " + e.mess
 # against the Python by tests/test_shape_js.py) and rebuilds the mesh as a slider moves,
 # at any value rather than a few baked ones.
 
+MANIFOLD_JS = "https://cdn.jsdelivr.net/npm/manifold-3d@4.0.0/manifold.js"
+
+
 def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.72, 0.7, 0.66),
-               roughness=0.45, metalness=0.0, values=None):
+               roughness=0.45, metalness=0.0, values=None, manifold_url=MANIFOLD_JS):
     """Write a page that rebuilds a shape in the browser as its sliders move.
 
     values: slider values to start from (what was tuned in Blender), by name.
     colors: {part name: [r, g, b]} (linear, 0-1); other parts get `color`. Parts that
-    cut another part (subtract, intersect) need Blender's boolean solver, so a shape
-    with them is refused; bevels are left off and the page says so.
+    cut another part (subtract, intersect) are cut in the browser by Manifold (the same
+    engine `shapes.csg` uses), loaded from `manifold_url`. Rounds and chamfers are part of
+    the profiles, so they show; bevels picked under `finish` are Blender's and are left off,
+    and the page says so.
     """
     from . import shapes as shape_lang
     if not str(path).lower().endswith(".html"):
@@ -560,19 +566,17 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
         parts = shape.build_parts()
     except shape_lang.ExprError as exc:
         raise WebError(f"the shape does not build: {exc}") from None
-    cutting = [p.name for p in parts if p.mode != "add"]
-    if cutting:
-        raise WebError("a live page cannot cut one part with another yet (" + ", ".join(
-            f"'{n}'" for n in cutting) + "); bake it with web_page instead")
+    cutting = any(p.mode != "add" for p in parts)
     notes = []
     if any(p.bevel for p in parts) or shape.finish_options().get("bevel"):
-        notes.append("Bevels are left off here; Blender adds them.")
+        notes.append("Bevels picked by name are added in Blender; rounds and chamfers show here.")
     data = {"title": title, "subtitle": subtitle, "source": source,
             "params": [{"name": n, "default": min(max(float((values or {}).get(n, d)), lo), hi),
                         "min": lo, "max": hi} for n, d, lo, hi in shape.params],
             "color": [float(c) for c in color],
             "colors": {k: [float(c) for c in v] for k, v in (colors or {}).items()},
-            "roughness": float(roughness), "metalness": float(metalness), "notes": notes}
+            "roughness": float(roughness), "metalness": float(metalness), "notes": notes,
+            "csg": cutting, "manifold": manifold_url}
     with open(os.path.join(os.path.dirname(__file__), "shapes", "shapes.js"), encoding="utf-8") as fh:
         engine = fh.read()
     payload = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
@@ -587,12 +591,14 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
     os.replace(partial, target)
     solid = shape.build()
     return {"ok": True, "path": target, "bytes": len(html), "sliders": [p[0] for p in shape.params],
-            "faces": len(solid.faces) + len(solid.tris) + len(solid.ngons), "notes": notes}
+            "faces": len(solid.faces) + len(solid.tris) + len(solid.ngons), "notes": notes,
+            "booleans": cutting}
 
 
 _STYLE = TEMPLATE[TEMPLATE.index("<style>"):TEMPLATE.index("</style>") + len("</style>")]
 
-SHAPE_TEMPLATE = r"""<title>__TITLE__</title>
+SHAPE_TEMPLATE = r"""<meta charset="utf-8">
+<title>__TITLE__</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
 __STYLE__
@@ -601,6 +607,12 @@ details.src summary { cursor: pointer; font-size: 13px; font-weight: 600; letter
 details.src pre { margin: 8px 0 0; max-height: 220px; overflow: auto; font-family: var(--mono); font-size: 11.5px; line-height: 1.45; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
 .notes { font-size: 13px; color: var(--muted); }
 .notes:empty { display: none; }
+details.src textarea { display: block; box-sizing: border-box; width: 100%; min-height: 260px; margin: 8px 0 0; resize: vertical; font-family: var(--mono); font-size: 11.5px; line-height: 1.45; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; tab-size: 2; white-space: pre; overflow: auto; }
+details.src textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.err { margin-top: 6px; font-family: var(--mono); font-size: 11.5px; line-height: 1.4; color: #B4442F; }
+.err:empty { display: none; }
+.foot .buttons { display: flex; gap: 6px; }
+#status { max-width: min(560px, calc(100% - 32px)); }
 </style>
 <div id="stage"></div>
 <section class="panel" aria-label="Shape controls">
@@ -610,8 +622,8 @@ details.src pre { margin: 8px 0 0; max-height: 220px; overflow: auto; font-famil
   </div>
   <div class="controls" id="controls"></div>
   <div class="notes" id="notes"></div>
-  <details class="src"><summary>The whole model</summary><pre id="source"></pre></details>
-  <div class="foot"><span>Built live in your browser · drag to orbit</span><button type="button" id="reset">Reset</button></div>
+  <details class="src" id="src"><summary>Edit the model</summary><textarea id="source" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="The model's source"></textarea><div class="err" id="err" role="alert"></div></details>
+  <div class="foot"><span>Built live in your browser · drag to orbit</span><span class="buttons"><button type="button" id="obj" title="Download the model as an OBJ file, in quads and n-gons">OBJ</button><button type="button" id="reset">Reset</button></span></div>
 </section>
 <div id="status" role="status">Loading…</div>
 <script type="application/json" id="shape-data">__DATA__</script>
@@ -630,9 +642,10 @@ if (!window.THREE || !THREE.OrbitControls) { status.textContent = "Could not loa
 const data = JSON.parse(document.getElementById("shape-data").textContent);
 document.getElementById("title").textContent = data.title;
 document.getElementById("subtitle").textContent = data.subtitle || "";
-document.getElementById("source").textContent = data.source.trim();
+const editor = document.getElementById("source"), errBox = document.getElementById("err"), panel = document.querySelector(".panel");
+editor.value = data.source.trim();
 document.getElementById("notes").textContent = data.notes.join(" ");
-const shape = CodeShapes.parse(data.source);
+let shape = CodeShapes.parse(data.source);
 
 const stage = document.getElementById("stage");
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -710,26 +723,68 @@ function geometry(solid) {
 
 const values = {};
 data.params.forEach((p) => { values[p.name] = p.default; });
-let framed = false, pending = false, homeView = null;
+let framed = false, pending = false, homeView = null, last = null, fitV = 1, fitH = 1;
 function home(centre, radius) {
-  if (centre) homeView = { target: centre.clone(), pos: centre.clone().add(new THREE.Vector3(radius * 1.9, radius * 1.1, radius * 2.3)) };
+  // far enough back that the whole model fits the part of the screen the panel leaves free
+  if (centre) homeView = { target: centre.clone(), radius };
   if (!homeView) return;
-  camera.position.copy(homeView.pos); controls.target.copy(homeView.target); controls.update();
+  const t = Math.tan(camera.fov * Math.PI / 360), half = Math.atan(Math.min(t * fitV, t * camera.aspect * fitH));
+  const dir = new THREE.Vector3(1.9, 1.1, 2.3).normalize();
+  camera.position.copy(homeView.target).addScaledVector(dir, homeView.radius / Math.sin(half));
+  controls.target.copy(homeView.target); controls.update();
+}
+// booleans: parts that cut are cut in the browser by Manifold (WebAssembly), the same engine
+// the Python side uses, so the page shows the real model rather than its pieces
+let wasm = null, engine = null;
+function loadEngine() {
+  if (engine) return;
+  status.hidden = false; status.textContent = "Loading the boolean engine…";
+  engine = import(data.manifold).then((m) => m.default()).then((w) => { w.setup(); wasm = w; build(); })
+    .catch((e) => { status.hidden = false; status.textContent = "Could not load the boolean engine (" + (e.message || e) + ")"; });
+}
+function showError(message) {
+  // a mistake never clears the model: the last good one stays on screen
+  status.hidden = false; status.textContent = message; errBox.textContent = message;
+  window.shapeStats = { error: message };
 }
 function build() {
   pending = false;
   const t0 = performance.now();
-  let parts;
-  try { parts = shape.buildParts(values); }
-  catch (e) { status.hidden = false; status.textContent = e.message; window.shapeStats = { error: e.message }; return; }
+  let parts, cut = null;
+  try {
+    parts = shape.buildParts(values);
+    if (parts.some((p) => p.mode !== "add" && !p.solid.empty)) {
+      if (!wasm) { loadEngine(); return; }       // builds again as soon as the engine is in
+      cut = CodeShapes.combine(parts, wasm);
+    }
+  } catch (e) { showError(e.message); return; }
+  errBox.textContent = "";
+  last = { parts, cut };
   holder.children.forEach((m) => m.geometry.dispose());
   holder.clear();
   let faces = 0;
-  for (const part of parts) {
-    const mesh = new THREE.Mesh(geometry(part.solid), material(part.name));
-    mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = part.name;
-    holder.add(mesh);
-    faces += part.solid.faceCount;
+  if (cut) {
+    // one mesh per part that still shows, from the cut triangles that part left behind
+    const byPart = new Map();
+    for (let k = 0; k < cut.partOfTri.length; k++) {
+      const who = cut.partOfTri[k];
+      if (!byPart.has(who)) byPart.set(who, []);
+      byPart.get(who).push([cut.tris[3 * k], cut.tris[3 * k + 1], cut.tris[3 * k + 2]]);
+    }
+    for (const [who, tris] of byPart) {
+      const name = who >= 0 ? parts[who].name : "shape";
+      const mesh = new THREE.Mesh(geometry({ verts: cut.verts, polygons: () => tris }), material(who >= 0 && parts[who].mode === "add" ? name : (parts.find((p) => p.mode === "add") || { name }).name));
+      mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = name;
+      holder.add(mesh);
+    }
+    faces = cut.tris.length / 3;
+  } else {
+    for (const part of parts) {
+      const mesh = new THREE.Mesh(geometry(part.solid), material(part.name));
+      mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = part.name;
+      holder.add(mesh);
+      faces += part.solid.faceCount;
+    }
   }
   const box = new THREE.Box3().setFromObject(holder);
   if (!box.isEmpty()) {
@@ -742,16 +797,20 @@ function build() {
     if (!framed) { home(centre, radius); framed = true; }
   }
   const ms = performance.now() - t0;
-  window.shapeStats = { faces, ms, parts: parts.length, size: box.isEmpty() ? null : box.getSize(new THREE.Vector3()).toArray() };
+  window.shapeStats = { faces, ms, parts: parts.length, size: box.isEmpty() ? null : box.getSize(new THREE.Vector3()).toArray(),
+                        genus: cut ? cut.genus : null, volume: cut ? cut.volume : null, warnings: cut ? cut.notes.map((n) => n[1]) : [] };
   status.hidden = false;
-  status.textContent = faces.toLocaleString() + " faces · built in " + ms.toFixed(1) + " ms";
+  status.textContent = faces.toLocaleString() + (cut ? " triangles · genus " + cut.genus : " faces") +
+    " · built in " + ms.toFixed(1) + " ms" + (cut && cut.notes.length ? " · ⚠ " + cut.notes[0][1] : "");
 }
 const request = () => { if (!pending) { pending = true; requestAnimationFrame(build); } };
 
 const controlsEl = document.getElementById("controls");
 const nice = (x) => { const e = Math.pow(10, Math.floor(Math.log10(x))); return [1, 2, 5, 10].map((m) => m * e).find((s) => s >= x); };
 const inputs = [];
-data.params.forEach((p, i) => {
+function sliders(params) {
+controlsEl.textContent = ""; inputs.length = 0;
+params.forEach((p, i) => {
   const whole = [p.default, p.min, p.max].every(Number.isInteger) && p.max - p.min >= 2;
   const step = whole ? 1 : nice((p.max - p.min) / 400 || 0.001);
   const digits = whole ? 0 : Math.max(0, -Math.floor(Math.log10(step)));
@@ -769,16 +828,77 @@ data.params.forEach((p, i) => {
   inputs.push([input, p, show]);
   controlsEl.appendChild(wrap);
 });
+}
+sliders(data.params);
+
+// edit the model: parsed as you type; sliders follow the params, keeping values you've set
+let typing = 0;
+editor.addEventListener("input", () => {
+  clearTimeout(typing);
+  typing = setTimeout(() => {
+    let next;
+    try { next = CodeShapes.parse(editor.value); } catch (e) { showError(e.message); return; }
+    shape = next;
+    const params = next.params.map((p) => {
+      const kept = values[p.name], keep = typeof kept === "number" && kept >= p.min && kept <= p.max;
+      return { name: p.name, default: p.default, min: p.min, max: p.max, value: keep ? kept : p.default };
+    });
+    for (const k of Object.keys(values)) delete values[k];
+    params.forEach((p) => { values[p.name] = p.value; });
+    sliders(params.map((p) => ({ ...p, default: p.value, home: p.default })));
+    request();
+  }, 250);
+});
+editor.addEventListener("keydown", (e) => {
+  if (e.key !== "Tab" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+  e.preventDefault(); editor.setRangeText("  ", editor.selectionStart, editor.selectionEnd, "end");
+  editor.dispatchEvent(new Event("input"));
+});
+
+// download what's on screen as OBJ: quads and n-gons, one object per part, Y up
+document.getElementById("obj").addEventListener("click", () => {
+  if (!last) return;
+  const out = ["# " + data.title + " - Code Shapes, metres, Y up"];
+  const vert = (v, i) => out.push("v " + [v[3 * i], v[3 * i + 2], -v[3 * i + 1]].map((x) => +x.toPrecision(7)).join(" "));
+  if (last.cut) {
+    const { polys, owners } = CodeShapes.polygonsOf(last.cut);
+    for (let i = 0; i < last.cut.verts.length / 3; i++) vert(last.cut.verts, i);
+    [...new Set(owners)].sort((a, b) => a - b).forEach((who) => {
+      out.push("o " + (who >= 0 ? last.parts[who].name : "shape"));
+      polys.forEach((p, k) => { if (owners[k] === who) out.push("f " + p.map((i) => i + 1).join(" ")); });
+    });
+  } else {
+    let base = 1;
+    for (const part of last.parts) {
+      const v = part.solid.verts;
+      out.push("o " + part.name);
+      for (let i = 0; i < v.length / 3; i++) vert(v, i);
+      for (const p of part.solid.polygons()) out.push("f " + p.map((i) => i + base).join(" "));
+      base += v.length / 3;
+    }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([out.join("\n") + "\n"], { type: "text/plain" }));
+  a.download = (data.title || "shape").replace(/[^\w .-]+/g, "").trim().replace(/\s+/g, "_") + ".obj";
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
 document.getElementById("reset").addEventListener("click", () => {
-  inputs.forEach(([input, p, show]) => { input.value = p.default; values[p.name] = p.default; show(); });
+  inputs.forEach(([input, p, show]) => { const d = p.home !== undefined ? p.home : p.default; input.value = d; values[p.name] = d; show(); });
   build(); home();
 });
 
+// keep the model in the part of the screen the panel doesn't cover
 function resize() {
-  const w = stage.clientWidth, h = stage.clientHeight;
-  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+  const w = stage.clientWidth, h = stage.clientHeight, r = panel.getBoundingClientRect();
+  renderer.setSize(w, h, false); camera.aspect = w / h;
+  const across = r.width > w * 0.6;                            // across the bottom (phones), or down the left
+  const dx = across ? 0 : Math.min(r.right, w * 0.5), dy = across ? Math.min(h - r.top, h * 0.5) : 0;
+  camera.setViewOffset(w, h, -dx / 2, dy / 2, w, h);
+  camera.updateProjectionMatrix();
+  fitH = (w - dx) / w; fitV = (h - dy) / h;
 }
 window.addEventListener("resize", resize);
+if (window.ResizeObserver) new ResizeObserver(resize).observe(panel);
 resize();
 build();
 renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });

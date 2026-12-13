@@ -119,7 +119,11 @@ def main():
         "part block\n  profile\n    move 0, 0\n    line 1, 0\n    line 1, 1\n    line 0, 1\n    close\n"
         "  extrude 1\npart hole subtract\n  profile\n    move 0, 0\n    line 0.2, 0\n    line 0, 0.2\n"
         "    close\n  extrude 1\n"))
-    check(not cut["ok"] and "'hole'" in cut["error"], "a shape that cuts is refused, with the reason")
+    cut_text = open(os.path.join(folder, "cut.html"), encoding="utf-8").read() if cut.get("ok") else ""
+    cut_found = re.search(r'id="shape-data">(.*?)</script>', cut_text, re.S)
+    cut_data = json.loads(cut_found.group(1).replace("<\\/", "</")) if cut_found else {}
+    check(cut["ok"] and cut.get("booleans") and cut_data.get("csg") and "manifold-3d" in cut_data.get("manifold", ""),
+          "a shape whose parts cut each other becomes a live page too, cut in the browser by Manifold")
     check(not agent.web_shape(page, object="Nope")["ok"], "and so is something that is not a shape")
     print(f"SHAPE PAGE {page}")
 

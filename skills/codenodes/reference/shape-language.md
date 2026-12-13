@@ -27,8 +27,9 @@ and anything turned or extruded. Add › Mesh › **Code Shape**, or `api.code_t
 | `part name [add\|subtract\|intersect]` | a piece, and how it combines with the others |
 | `profile [keep]` › `move` `line` `arc` `curve` `close` `shell` | a 2D outline; `shell` gives an open one thickness |
 | … `as name` after a profile point | names the edge loop that corner traces, so a bevel can pick it |
+| … `round r` / `chamfer d` after a profile point | rounds or cuts that corner in the outline itself (see below) |
 | `path` › `move` `line` `curve` `helix` | a 3D route to carry a profile along |
-| `revolve` `extrude` `sweep` `loft` | turn the profile(s) into a solid |
+| `revolve` `extrude` `sweep` `loft` | turn the profile(s) into a solid; `extrude depth round r` also rounds both end outlines |
 | `translate` `rotate` `scale` `array` | place and repeat it: `translate 0, 0, 1` or just `translate z 1`, `rotate x 90`, `scale 2` (even) or `scale z 2` |
 | `at (x, y, z), (x, y, z) …` | a copy at each position (bolt holes, feet, vents) |
 | `mirror x` / `mirror x y` | add the mirror image across those axes |
@@ -36,7 +37,36 @@ and anything turned or extruded. Add › Mesh › **Code Shape**, or `api.code_t
 | `finish` | a last block: `bevel` (as many as you like), `smooth`, `normals weighted\|smooth` |
 
 Functions: `sin cos tan asin acos atan atan2 sqrt abs sign floor ceil round exp log pow min max mod
-hypot clamp mix smoothstep radians degrees`, plus `pi`, `tau`, `e`, and `t` inside a `curve`.
+hypot clamp mix smoothstep radians degrees fract step noise voronoi`, plus `pi`, `tau`, `e`, and `t`
+inside a `curve`.
+
+`noise(x[, y[, z]])` is smooth value noise in 0..1 and `voronoi(x[, y[, z]])` the distance to the
+nearest cell point; both are the same definitions ExpressNode uses, so a `curve` with
+`0.05 + 0.004 * noise(t * 12)` gives the same knurl, wear or rock face in Blender, in Python and in
+the browser, number for number.
+
+## Rounds and chamfers
+
+Put `round r` or `chamfer d` after a profile point to round or cut that corner:
+
+```
+part plate
+  profile
+    move -0.05, -0.03   round 0.008
+    line  0.05, -0.03   round 0.008
+    line  0.05,  0.03   chamfer 0.006
+    line -0.05,  0.03   round 0.008
+    close
+  extrude 0.012 round 0.003
+```
+
+The corner is rounded in the 2D outline before it is spun, pushed or swept, so the fillet is an
+exact arc tangent to both sides, made of clean quads, and identical in Blender and in the
+browser (bevels under `finish` are Blender's and only show there). A round's count comes from
+`detail` and stays put as sliders move. A round too big for its sides is an error naming the
+line; two rounds that use up a whole side between them make a full round (a slot's ends).
+`extrude … round r` rounds the outline of both ends (`r` at most half the depth; not with
+`taper`).
 
 ## Leave the counts out
 
@@ -99,6 +129,22 @@ makes springs and screw threads (a path that ends where it starts, such as a ful
 pitch, joins into a ring with no end caps), and `loft` blends one profile into another, keeping
 corners and lining the profiles up so it doesn't twist. **Profile as Curve** draws the outlines
 as a real curve object, which is far easier to judge by eye than a column of numbers.
+
+## Booleans anywhere
+
+`subtract` and `intersect` work without Blender too. In Python, `codenodes.shapes.csg.combine(
+parse(source).build_parts())` cuts the parts with Manifold (`pip install manifold3d`) and reports
+genus, volume and area; `.polygons()` joins the triangles back into the faces they were cut from
+(quads and n-gons, watertight) and `csg.obj_text(result, parts)` writes them as OBJ. The live
+page cuts parts in the browser with the same engine as WebAssembly (`manifold-3d`), so the page
+shows the real model: same genus, triangle count, volume and area as Python.
+
+## The live page
+
+`web.shape_page(path, source)` writes one HTML file that rebuilds the model as its sliders move.
+**Edit the model** opens the source: it rebuilds as you type, sliders follow the `param` lines
+(keeping values you have set), and a mistake shows its line while the last good model stays on
+screen. **OBJ** downloads what is on screen as quads and n-gons, one object per part, Y up.
 
 It is a language CodeNodes parses itself, not Python, so a description from anywhere is safe to
 build.

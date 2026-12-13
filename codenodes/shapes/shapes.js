@@ -68,7 +68,37 @@ const FN = {
     return t * t * (3 - 2 * t);
   }],
   radians: [1, (d) => d * Math.PI / 180], degrees: [1, (r) => r * 180 / Math.PI],
+  fract: [1, (x) => x - Math.floor(x)], step: [2, (edge, x) => (x >= edge ? 1 : 0)],
+  noise: [[1, 3], (x, y = 0, z = 0) => valueNoise(x, y, z)], voronoi: [[1, 3], (x, y = 0, z = 0) => voronoiF1(x, y, z)],
 };
+// noise: the same uint32 hash, fade and lattice as expr.py (and ExpressNode's reference)
+function hashU32(parts) {
+  let h = 0x9E3779B1 >>> 0;
+  for (const p of parts) { h = Math.imul((h ^ (p >>> 0)) >>> 0, 0x85EBCA77) >>> 0; h = (h ^ (h >>> 13)) >>> 0; }
+  h = Math.imul((h ^ (h >>> 15)) >>> 0, 0xC2B2AE3D) >>> 0;
+  return (h ^ (h >>> 13)) >>> 0;
+}
+const hash01 = (...parts) => hashU32(parts) / 4294967296;
+const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+function valueNoise(x, y, z) {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  const ux = fade(x - ix), uy = fade(y - iy), uz = fade(z - iz);
+  const c = (dx, dy, dz) => hash01(ix + dx, iy + dy, iz + dz, 0, 0);
+  const lerp = (a, b, w) => a + (b - a) * w;
+  const x00 = lerp(c(0, 0, 0), c(1, 0, 0), ux), x10 = lerp(c(0, 1, 0), c(1, 1, 0), ux);
+  const x01 = lerp(c(0, 0, 1), c(1, 0, 1), ux), x11 = lerp(c(0, 1, 1), c(1, 1, 1), ux);
+  return lerp(lerp(x00, x10, uy), lerp(x01, x11, uy), uz);
+}
+function voronoiF1(x, y, z) {
+  const bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
+  let best = Infinity;
+  for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) for (const dz of [-1, 0, 1]) {
+    const cx = bx + dx, cy = by + dy, cz = bz + dz;
+    const ex = x - (cx + hash01(cx, cy, cz, 0)), ey = y - (cy + hash01(cy, cz, cx, 0)), ez = z - (cz + hash01(cz, cx, cy, 0));
+    best = Math.min(best, Math.sqrt(ex * ex + ey * ey + ez * ez));
+  }
+  return best;
+}
 const CONSTANTS = { pi: Math.PI, tau: 2 * Math.PI, e: Math.E };
 const WORDS = new Set(["if", "else", "and", "or", "not", "in", "is", "lambda", "for"]);
 
@@ -315,16 +345,78 @@ function adaptiveT(exprs, scope, tolerance, dense = DENSE) {
 }
 
 class Profile {
-  constructor() { this.points = []; this.hard = []; this.names = []; this.closed = false; this.keep = false; this.chosen = null; }
-  move(x, y, name = null) {
+  constructor() { this.points = []; this.hard = []; this.names = []; this.mods = []; this.closed = false; this.keep = false; this.chosen = null; }
+  _mod(corner) { while (this.mods.length < this.points.length - 1) this.mods.push(null); this.mods.push(corner); }
+  move(x, y, name = null, corner = null) {
     if (this.points.length) throw new ExprError("'move' can only start a profile; use line, arc or curve after that");
-    this.points.push([x, y]); this.hard.push(true); this.names.push(name); return this;
+    this.points.push([x, y]); this.hard.push(true); this.names.push(name); this._mod(corner); return this;
   }
   _here(what) {
     if (!this.points.length) throw new ExprError(`'${what}' needs a starting point: put a 'move' first`);
     return this.points[this.points.length - 1];
   }
-  line(x, y, name = null) { this._here("line"); this.points.push([x, y]); this.hard.push(true); this.names.push(name); return this; }
+  line(x, y, name = null, corner = null) { this._here("line"); this.points.push([x, y]); this.hard.push(true); this.names.push(name); this._mod(corner); return this; }
+  // `round r` corners become arcs tangent to both runs, `chamfer d` corners a straight cut (solids.apply_corners)
+  applyCorners(stepsFor = null) {
+    const mods = this.mods.concat(new Array(Math.max(0, this.points.length - this.mods.length)).fill(null));
+    if (!mods.some(Boolean)) return this;
+    let pts = [], hard = [], names = [], mm = [];
+    this.points.forEach((p, k) => {
+      if (pts.length && dist2(p, pts[pts.length - 1]) <= 1e-9) {
+        const e = pts.length - 1;
+        hard[e] = hard[e] || this.hard[k]; names[e] = names[e] || this.names[k]; mm[e] = mm[e] || mods[k];
+        return;
+      }
+      pts.push(p); hard.push(this.hard[k]); names.push(this.names[k]); mm.push(mods[k]);
+    });
+    if (this.closed && pts.length > 1 && dist2(pts[0], pts[pts.length - 1]) <= 1e-9) {
+      pts.pop(); hard.pop(); const nm = names.pop(); names[0] = names[0] || nm; const md = mm.pop(); mm[0] = mm[0] || md;
+    }
+    const n = pts.length, cut = new Array(n).fill(0), info = new Array(n).fill(null);
+    mm.forEach((md, i) => {
+      if (!md) return;
+      const [kind, size, line] = md;
+      if (!this.closed && (i === 0 || i === n - 1)) throw new ExprError(`line ${line}: \`${kind}\` needs a corner, but this is the end of an open profile`);
+      const a = pts[(i - 1 + n) % n], b = pts[(i + 1) % n];
+      const ax = pts[i][0] - a[0], ay = pts[i][1] - a[1], bx = b[0] - pts[i][0], by = b[1] - pts[i][1];
+      const la = Math.sqrt(ax * ax + ay * ay), lb = Math.sqrt(bx * bx + by * by);
+      const ua = [ax / la, ay / la], ub = [bx / lb, by / lb];
+      const turn = Math.acos(Math.min(1, Math.max(-1, ua[0] * ub[0] + ua[1] * ub[1])));
+      if (turn < 1e-6) throw new ExprError(`line ${line}: \`${kind}\` needs a corner, but the outline runs straight on here`);
+      if (turn > Math.PI - 1e-6) throw new ExprError(`line ${line}: the outline doubles back here, so there is no corner to ${kind}`);
+      if (size <= 0) throw new ExprError(`line ${line}: ${kind} needs a size above 0`);
+      cut[i] = kind === "round" ? size * Math.tan(turn / 2) : size;
+      info[i] = [kind, size, line, ua, ub, turn, ua[0] * ub[1] - ua[1] * ub[0]];
+    });
+    for (let i = 0; i < (this.closed ? n : n - 1); i++) {
+      const j = (i + 1) % n, length = dist2(pts[i], pts[j]);
+      if (cut[i] + cut[j] > length * (1 + 1e-9) + 1e-12) {
+        const [big, other] = cut[i] >= cut[j] ? [i, j] : [j, i];
+        const [kind, size, line] = info[big];
+        const also = info[other] ? ` beside the ${info[other][0]} on line ${info[other][2]}` : "";
+        throw new ExprError(`line ${line}: ${kind} ${size} doesn't fit${also}: it needs ${(cut[i] + cut[j]).toPrecision(4)} of a straight run only ${length.toPrecision(4)} long`);
+      }
+    }
+    const outP = [], outH = [], outN = [];
+    for (let i = 0; i < n; i++) {
+      if (!info[i]) { outP.push(pts[i]); outH.push(hard[i]); outN.push(names[i]); continue; }
+      const [kind, size, line, ua, ub, turn, side] = info[i], t = cut[i];
+      const q1 = [pts[i][0] - ua[0] * t, pts[i][1] - ua[1] * t], q2 = [pts[i][0] + ub[0] * t, pts[i][1] + ub[1] * t];
+      if (kind === "chamfer") { outP.push(q1, q2); outH.push(true, true); outN.push(names[i], names[i]); continue; }
+      let steps = stepsFor ? stepsFor(line, size, turn) : null;
+      if (steps === null || steps === undefined) steps = Math.ceil(turn / (Math.PI / 2) * 6);
+      steps = Math.max(2, Math.trunc(steps));
+      const bx = ub[0] - ua[0], by = ub[1] - ua[1], bl = Math.sqrt(bx * bx + by * by), reach = size / Math.cos(turn / 2);
+      const c = [pts[i][0] + bx / bl * reach, pts[i][1] + by / bl * reach];
+      const a0 = Math.atan2(q1[1] - c[1], q1[0] - c[0]), sweep = side > 0 ? turn : -turn;
+      const arc = [q1];
+      for (let k = 1; k < steps; k++) arc.push([c[0] + size * Math.cos(a0 + sweep * k / steps), c[1] + size * Math.sin(a0 + sweep * k / steps)]);
+      arc.push(q2);
+      for (const q of arc) { outP.push(q); outH.push(false); outN.push(names[i]); }
+    }
+    this.points = outP; this.hard = outH; this.names = outN; this.mods = outP.map(() => null);
+    return this;
+  }
   arc(x, y, radius, steps = 16, clockwise = false, name = null, tolerance = null) {
     const [x0, y0] = this._here("arc");
     const dx = x - x0, dy = y - y0, span = Math.hypot(dx, dy);
@@ -715,9 +807,58 @@ function revolve(profile, segments = 48, degrees = 360, axis = "z", cap = true) 
   return orientOutward(solid);
 }
 
-function extrude(profile, depth = 1, steps = 1, axis = "z", cap = true, taper = 1) {
+// a closed outline moved inward by `distance`, corner by corner along the bisector (solids.inset)
+function inset(points, distance) {
+  const n = points.length;
+  let area = 0;
+  for (let i = 0; i < n; i++) { const j = (i + 1) % n; area += points[i][0] * points[j][1] - points[j][0] * points[i][1]; }
+  const turn = area > 0 ? 1 : -1;
+  return points.map((b, i) => {
+    const a = points[(i - 1 + n) % n], c = points[(i + 1) % n];
+    const e1x = b[0] - a[0], e1y = b[1] - a[1], e2x = c[0] - b[0], e2y = c[1] - b[1];
+    const l1 = Math.sqrt(e1x * e1x + e1y * e1y), l2 = Math.sqrt(e2x * e2x + e2y * e2y);
+    const n1x = -e1y / l1 * turn, n1y = e1x / l1 * turn, n2x = -e2y / l2 * turn, n2y = e2x / l2 * turn;
+    const k = 1 + n1x * n2x + n1y * n2y;
+    if (k < 1e-6) throw new ExprError("the outline turns back on itself, so it can't be rounded");
+    return [b[0] + (n1x + n2x) / k * distance, b[1] + (n1y + n2y) / k * distance];
+  });
+}
+function roundedRings(points, depth, radius, steps, middle) {
+  const length = Math.abs(depth), sign = depth >= 0 ? 1 : -1;
+  if (radius * 2 > length * (1 + 1e-9)) throw new ExprError(`round ${radius} is more than half the depth (${length})`);
+  const deepest = inset(points, radius);
+  for (let i = 0; i < points.length; i++) {
+    const j = (i + 1) % points.length;
+    const ox = points[j][0] - points[i][0], oy = points[j][1] - points[i][1], nx = deepest[j][0] - deepest[i][0], ny = deepest[j][1] - deepest[i][1];
+    if (ox * nx + oy * ny <= 1e-12 * (ox * ox + oy * oy))
+      throw new ExprError(`round ${radius} is too big for this outline: a side would shrink to nothing (make the round smaller or the outline bigger)`);
+  }
+  const levels = [];
+  for (let k = 0; k <= steps; k++) { const a = (Math.PI / 2) * k / steps; levels.push([radius * (1 - Math.cos(a)), radius * (1 - Math.sin(a))]); }
+  const flat = length - 2 * radius;
+  if (flat > 1e-12 * length) for (let k = 1; k < middle; k++) levels.push([radius + flat * k / middle, 0]);
+  for (let k = steps; k >= 0; k--) {
+    const a = (Math.PI / 2) * k / steps, z = length - radius * (1 - Math.cos(a));
+    if (levels.length && Math.abs(z - levels[levels.length - 1][0]) <= 1e-12 * length) continue;
+    levels.push([z, radius * (1 - Math.sin(a))]);
+  }
+  return levels.map(([z, d]) => [z * sign, d > 0 ? inset(points, d) : points]);
+}
+
+function extrude(profile, depth = 1, steps = 1, axis = "z", cap = true, taper = 1, round = 0, roundSteps = 4) {
   const { points, names } = profile.finishFull();
   steps = Math.max(1, Math.trunc(steps));
+  if (round > 0) {
+    if (Math.abs(taper - 1) > 1e-12) throw new ExprError("an extrude can taper or round its ends, not both");
+    if (!profile.closed) throw new ExprError("rounding the ends needs a closed profile (end it with `close`)");
+    const rings = roundedRings(points, depth, round, Math.max(1, Math.trunc(roundSteps)), steps), n = points.length;
+    checkSize(rings.length, n);
+    const raw = new Float64Array(rings.length * n * 3);
+    rings.forEach(([z, ring], r) => ring.forEach((p, j) => { const o = 3 * (r * n + j); raw[o] = p[0]; raw[o + 1] = p[1]; raw[o + 2] = z; }));
+    const solid = new Solid(orient(raw, axis), stitch(rings.length, n, false, true), [], [], namesTraced(names));
+    if (cap) { addCap(solid, range(n), false); addCap(solid, range(n, (rings.length - 1) * n), true); }
+    return orientOutward(solid);
+  }
   const rings = steps + 1, n = points.length;
   checkSize(rings, n);
   const t = linspace(0, 1, rings), raw = new Float64Array(rings * n * 3);
@@ -1018,9 +1159,9 @@ function mirror(solid, axes) {
 
 const SINGLE_WORD = new Set(["axis", "around", "clockwise", "cap", "as"]);
 const KEYWORDS = {
-  move: ["as"], line: ["as"], arc: ["radius", "steps", "clockwise", "as"], curve: ["x", "y", "z", "steps", "as"],
+  move: ["as", "round", "chamfer"], line: ["as", "round", "chamfer"], arc: ["radius", "steps", "clockwise", "as"], curve: ["x", "y", "z", "steps", "as"],
   helix: ["radius", "pitch", "turns", "steps", "start"],
-  revolve: ["segments", "degrees", "angle", "axis", "cap"], extrude: ["depth", "steps", "axis", "taper", "cap"],
+  revolve: ["segments", "degrees", "angle", "axis", "cap"], extrude: ["depth", "steps", "axis", "taper", "cap", "round"],
   sweep: ["twist", "scale", "cap"], loft: ["steps", "axis", "cap"],
   translate: ["x", "y", "z"], rotate: ["x", "y", "z"], scale: ["x", "y", "z"],
   array: ["count", "around", "x", "y", "z"], shell: ["thickness"], smooth: [], close: [],
@@ -1032,7 +1173,7 @@ const PATH_WORDS = ["move", "line", "curve", "helix"];
 const SOLID_WORDS = ["revolve", "extrude", "sweep", "loft", "translate", "rotate", "scale", "array", "smooth", "bevel", "at", "mirror"];
 const DETAIL_PRESETS = { draft: 0.003, normal: 0.001, fine: 0.0003 };
 const CLASSIC = { segments: 48, arc: 12, curve: 24, path: 32 };
-const DRAFT = { segments: 8, arc: 2, curve: 8, path: 8 };
+const DRAFT = { segments: 8, arc: 2, curve: 8, path: 8, round: 2 };
 const SELECTORS = ["all", "sharp", "vertical", "horizontal", "top", "bottom", "convex", "concave", "cap", "cut", "join"];
 const AFTER_BOOLEANS = ["cut", "join"];
 const RESERVED = ["t", "pi", "tau", "e"];
@@ -1174,6 +1315,21 @@ function checkSelectors(bevel, allowed) {
 function buildProfile(ops, scope, res = null, share = 1) {
   let p = new Profile();
   const tolerance = res && res.tolerance !== null ? res.tolerance * share : null;
+  const roundSteps = (line, radius, angle) => {
+    if (!res) return null;
+    const key = "round:" + line;
+    let steps = res.lookup(key, "round");
+    if (steps === null) steps = circleSteps(radius, angle, tolerance);
+    res.record(key, "round", steps);
+    return steps;
+  };
+  const corners = (profile, line) => {
+    try { return profile.applyCorners(roundSteps); } catch (e) {
+      if (e instanceof ShapeError) throw e;
+      if (e instanceof ExprError) { if (/^line \d+:/.test(e.message)) throw new ShapeError(e.message); fail(line, e.message); }
+      throw e;
+    }
+  };
   for (const [word, rest, line] of ops) {
     if (word === "keep") { p.keep = true; continue; }
     const [pos, named] = splitArgs(rest, KEYWORDS[word] || []);
@@ -1181,12 +1337,17 @@ function buildProfile(ops, scope, res = null, share = 1) {
       if (word === "shell") {
         const value = pos.length ? pos[0] : named.thickness;
         if (value === undefined) fail(line, "shell needs a thickness, e.g. `shell 0.004`");
-        p = shell(p, number(value, scope, "thickness"));
+        p = shell(corners(p, line), number(value, scope, "thickness"));
       } else if (word === "close") p.close();
       else if (word === "move" || word === "line") {
         if (pos.length !== 2) fail(line, `'${word}' needs two numbers: \`${word} x, y\``);
         const [x, y] = pos.map((v) => number(v, scope, word));
-        word === "move" ? p.move(x, y, pointName(named, line)) : p.line(x, y, pointName(named, line));
+        let corner = null;
+        for (const kind of ["round", "chamfer"]) if (named[kind] !== undefined) {
+          if (corner) fail(line, "a corner can be rounded or chamfered, not both");
+          corner = [kind, number(named[kind], scope, kind), line];
+        }
+        word === "move" ? p.move(x, y, pointName(named, line), corner) : p.line(x, y, pointName(named, line), corner);
       } else if (word === "arc") {
         if (pos.length !== 2) fail(line, "'arc' needs `arc x, y radius r`");
         if (named.radius === undefined) fail(line, "'arc' needs a radius, e.g. `arc 0.1, 0.02 radius 0.014`");
@@ -1205,7 +1366,7 @@ function buildProfile(ops, scope, res = null, share = 1) {
       }
     });
   }
-  return p;
+  return corners(p, ops.length ? ops[ops.length - 1][2] : 0);
 }
 
 const PATH_KEYWORDS = Object.assign({}, KEYWORDS, { line: ["steps"] });   // a path's straight run can be divided
@@ -1224,7 +1385,7 @@ function buildPath(ops, scope, res = null, share = 0.5) {
         if (missing.length) fail(line, "a path curve needs x, y and z, e.g. `curve x = cos(t*tau)  y = sin(t*tau)  z = t  steps 64`");
         if (named.steps !== undefined || !res) path.curve(named.x, named.y, named.z, integer(named.steps ?? CLASSIC.path, scope, "steps", 1, 8192), scope);
         else {
-          path.curve(named.x, named.y, named.z, null, scope, res.lookup(line, "path"), res.tolerance * share);
+          path.curve(named.x, named.y, named.z, null, scope, res.lookup(line, "path"), res.tolerance === null ? null : res.tolerance * share);
           res.record(line, "path curve", path.chosen);
         }
       } else if (word === "helix") {
@@ -1267,9 +1428,17 @@ function buildPart(name, ops, scope, res = null) {
         solid = revolve(profile, segments, degrees, named.axis ?? "z", yes(named.cap, "yes"));
       } else if (word === "extrude") {
         if (!profile) fail(line, "extrude needs a profile above it");
+        const rounding = number(named.round ?? 0, scope, "round");
+        let pieces = 4;
+        if (rounding > 0 && res) {
+          const key = "round:" + line;
+          pieces = res.lookup(key, "round");
+          if (pieces === null) pieces = circleSteps(rounding, Math.PI / 2, res.tolerance);
+          res.record(key, "round", pieces);
+        }
         solid = extrude(profile, number(pos.length ? pos[0] : named.depth ?? 1, scope, "depth"),
                         integer(named.steps ?? 1, scope, "steps", 1, 4096), named.axis ?? "z", yes(named.cap, "yes"),
-                        number(named.taper ?? 1, scope, "taper"));
+                        number(named.taper ?? 1, scope, "taper"), rounding, pieces);
         profiles = [];
       } else if (word === "sweep") {
         if (!profile) fail(line, "sweep needs a profile above it");
@@ -1458,7 +1627,148 @@ function parse(source) {
   return new Shape(params, parts, finish, lets, detail);
 }
 
-const CodeShapes = { parse, evaluate, splitArgs, ExprError, ShapeError, Solid, join, triangulate };
+// ---- booleans, with Manifold (csg.py does the same in Python) ----------------------------
+// `wasm` is the initialised manifold-3d module. Adding parts are unioned in order, then each
+// subtract / intersect is applied in order. Returns triangles, the part each came from, and
+// the genus and volume; every Manifold object made here is freed before returning.
+function combine(parts, wasm) {
+  const { Manifold, Mesh } = wasm, t0 = (typeof performance !== "undefined" ? performance : Date).now();
+  const live = [], keep = (m) => { live.push(m); return m; };
+  const order = parts.map((p, i) => i).filter((i) => parts[i].mode === "add" && !parts[i].solid.empty)
+    .concat(parts.map((p, i) => i).filter((i) => parts[i].mode !== "add" && !parts[i].solid.empty));
+  if (!order.length || parts[order[0]].mode !== "add") throw new ShapeError("there is nothing to subtract from: give the shape a part that adds");
+  const owner = new Map(), notes = [];
+  try {
+    let result = null;
+    for (const i of order) {
+      // each triangle remembers its part (a reserved original ID) and its face (a face ID)
+      const part = parts[i], tris = [], face = [];
+      part.solid.polygons().forEach((poly, k) => {
+        for (const t of triangulate(part.solid.verts, poly)) { tris.push(t[0], t[1], t[2]); face.push(k); }
+      });
+      const original = Manifold.reserveIDs(1);
+      let piece;
+      try {
+        piece = keep(new Manifold(new Mesh({ numProp: 3, vertProperties: Float32Array.from(part.solid.verts), triVerts: Uint32Array.from(tris),
+          faceID: Uint32Array.from(face), runOriginalID: Uint32Array.of(original), runIndex: Uint32Array.of(0, tris.length) })));
+      } catch (e) { throw new ShapeError(`part '${part.name}' isn't a closed solid, so it can't be cut or added`); }
+      if (piece.status() !== "NoError") throw new ShapeError(`part '${part.name}' isn't a closed solid, so it can't be cut or added (${piece.status()})`);
+      owner.set(original, i);
+      if (!result) { result = piece; continue; }
+      const before = result.volume();
+      if (part.mode === "add") {
+        result = keep(result.add(piece));
+        if (result.volume() - before < 1e-6 * Math.max(piece.volume(), 1e-18)) notes.push(["warn", `part '${part.name}' adds nothing: it is hidden inside the others`]);
+      } else if (part.mode === "subtract") {
+        result = keep(result.subtract(piece));
+        if (before - result.volume() < 1e-6 * Math.max(before, 1e-18)) notes.push(["warn", `part '${part.name}' cuts nothing: it removes no material`]);
+      } else result = keep(result.intersect(piece));
+    }
+    const mesh = result.getMesh(), np = mesh.numProp, nv = mesh.vertProperties.length / np;
+    const verts = new Float32Array(nv * 3);
+    for (let k = 0; k < nv; k++) for (let c = 0; c < 3; c++) verts[3 * k + c] = mesh.vertProperties[np * k + c];
+    const tris = Uint32Array.from(mesh.triVerts), partOfTri = new Int32Array(tris.length / 3).fill(-1);
+    for (let r = 0; r < mesh.runOriginalID.length; r++) {
+      const who = owner.has(mesh.runOriginalID[r]) ? owner.get(mesh.runOriginalID[r]) : -1;
+      partOfTri.fill(who, mesh.runIndex[r] / 3, mesh.runIndex[r + 1] / 3);
+    }
+    const faceOfTri = Int32Array.from(mesh.faceID);
+    const ms = (typeof performance !== "undefined" ? performance : Date).now() - t0;
+    return { verts, tris, partOfTri, faceOfTri, genus: result.genus(), volume: result.volume(), notes, ms };
+  } finally {
+    for (const m of live) { try { m.delete(); } catch (e) { /* already freed */ } }
+  }
+}
+
+// ---- back to faces a person can work with (the same as csg.polygons in Python) -----------
+function singleLoop(tris) {
+  const edges = new Set(), key = (a, b) => a + "," + b;
+  for (const t of tris) for (let k = 0; k < 3; k++) edges.add(key(t[k], t[(k + 1) % 3]));
+  const nxt = new Map();
+  for (const t of tris) for (let k = 0; k < 3; k++) {
+    const a = t[k], b = t[(k + 1) % 3];
+    if (edges.has(key(b, a))) continue;
+    if (nxt.has(a)) return null;                     // the outline touches itself
+    nxt.set(a, b);
+  }
+  if (!nxt.size) return null;
+  const start = Math.min(...nxt.keys()), loop = [start];
+  let v = nxt.get(start);
+  while (v !== start) {
+    loop.push(v); v = nxt.get(v);
+    if (v === undefined || loop.length > nxt.size) return null;
+  }
+  return loop.length === nxt.size ? loop : null;
+}
+function convexPieces(tris, verts) {
+  const V = (i) => [verts[3 * i], verts[3 * i + 1], verts[3 * i + 2]];
+  const sub = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+  const cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+  const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+  const [a, b, c] = tris[0].map(V), n = cross(sub(b, a), sub(c, a));
+  const polys = new Map(tris.map((t, k) => [k, [t[0], t[1], t[2]]])), owner = new Map(), key = (x, y) => x + "," + y;
+  for (const [k, p] of polys) for (let i = 0; i < 3; i++) owner.set(key(p[i], p[(i + 1) % 3]), k);
+  const inner = [];
+  for (const t of tris) for (let i = 0; i < 3; i++) {
+    const x = Math.min(t[i], t[(i + 1) % 3]), y = Math.max(t[i], t[(i + 1) % 3]);
+    if (owner.has(key(x, y)) && owner.has(key(y, x))) inner.push([x, y]);
+  }
+  inner.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  const left = (p, q, r) => dot(cross(sub(V(q), V(p)), sub(V(r), V(q))), n) >= -1e-15;
+  let last = null;
+  for (const [x, y] of inner) {
+    if (last && last[0] === x && last[1] === y) continue;
+    last = [x, y];
+    if (!owner.has(key(x, y)) || !owner.has(key(y, x))) continue;
+    const P = owner.get(key(x, y)), Q = owner.get(key(y, x));
+    if (P === Q) continue;
+    const pp = polys.get(P), qq = polys.get(Q), i = pp.indexOf(y), j = qq.indexOf(x);
+    const pr = pp.slice(i).concat(pp.slice(0, i)), qr = qq.slice(j).concat(qq.slice(0, j));
+    const merged = pr.concat(qr.slice(1, -1)), k = pr.length - 1;
+    if (!(left(merged[k - 1], x, merged[(k + 1) % merged.length]) && left(merged[merged.length - 1], y, merged[1]))) continue;
+    owner.delete(key(x, y)); owner.delete(key(y, x));
+    for (let e = 0; e < qq.length; e++) { const kk = key(qq[e], qq[(e + 1) % qq.length]); if (owner.has(kk)) owner.set(kk, P); }
+    polys.set(P, merged); polys.delete(Q);
+  }
+  return [...polys.keys()].sort((p, q) => p - q).map((k) => polys.get(k));
+}
+function patches(tris) {
+  const parent = tris.map((t, k) => k);
+  const root = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const seen = new Map();
+  tris.forEach((t, k) => {
+    for (let i = 0; i < 3; i++) {
+      const e = Math.min(t[i], t[(i + 1) % 3]) + "," + Math.max(t[i], t[(i + 1) % 3]);
+      if (seen.has(e)) parent[root(k)] = root(seen.get(e)); else seen.set(e, k);
+    }
+  });
+  const groups = new Map();
+  tris.forEach((t, k) => { const r = root(k); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(t); });
+  return [...groups.keys()].sort((p, q) => p - q).map((r) => groups.get(r));
+}
+// Manifold's triangles joined back into the faces they were cut from: one n-gon where a face
+// kept a single outline, a few convex pieces where a cut left holes in it. Watertight.
+function polygonsOf(cut) {
+  const nt = cut.tris.length / 3, polys = [], owners = [];
+  if (!nt) return { polys, owners };
+  let maxFace = 0;
+  for (let k = 0; k < nt; k++) maxFace = Math.max(maxFace, cut.faceOfTri[k]);
+  const key = (k) => (cut.partOfTri[k] + 1) * (maxFace + 1) + cut.faceOfTri[k];
+  const order = Array.from({ length: nt }, (_, k) => k).sort((p, q) => key(p) - key(q) || p - q);
+  for (let s = 0; s < nt;) {
+    let e = s;
+    while (e < nt && key(order[e]) === key(order[s])) e++;
+    const group = order.slice(s, e).map((k) => [cut.tris[3 * k], cut.tris[3 * k + 1], cut.tris[3 * k + 2]]);
+    for (const patch of patches(group)) {
+      const loop = singleLoop(patch), pieces = loop ? [loop] : convexPieces(patch, cut.verts);
+      for (const p of pieces) { polys.push(p); owners.push(cut.partOfTri[order[s]]); }
+    }
+    s = e;
+  }
+  return { polys, owners };
+}
+
+const CodeShapes = { parse, evaluate, splitArgs, ExprError, ShapeError, Solid, join, triangulate, combine, polygonsOf };
 if (typeof module !== "undefined" && module.exports) module.exports = CodeShapes;
 else root.CodeShapes = CodeShapes;
 })(typeof self !== "undefined" ? self : this);
