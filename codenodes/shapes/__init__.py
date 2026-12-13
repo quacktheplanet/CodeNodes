@@ -13,12 +13,13 @@ turned and extruded parts.
 Nothing here needs Blender or a GPU, and nothing here can run code.
 """
 
-from . import expr, solids
+from . import expr, report, solids
 from .expr import ExprError, evaluate
-from .language import KEYWORDS, TEMPLATE, Part, Shape, ShapeError, parse, split_args
-from .solids import (MAX_FACES, Path, Profile, Solid, array, extrude, join, loft, revolve,
-                     shell, sweep, transform)
+from .language import KEYWORDS, SELECTORS, TEMPLATE, Part, Shape, ShapeError, parse, split_args
+from .solids import (MAX_FACES, Path, Profile, Solid, array, extrude, join, loft, mirror, place,
+                     revolve, shell, sweep, transform)
 
 __all__ = ["parse", "Shape", "Part", "ShapeError", "ExprError", "evaluate", "TEMPLATE",
-           "KEYWORDS", "split_args", "Profile", "Path", "Solid", "revolve", "extrude",
-           "sweep", "loft", "shell", "array", "join", "transform", "MAX_FACES", "solids", "expr"]
+           "KEYWORDS", "SELECTORS", "split_args", "Profile", "Path", "Solid", "revolve", "extrude",
+           "sweep", "loft", "shell", "array", "place", "mirror", "join", "transform", "MAX_FACES",
+           "solids", "expr", "report"]

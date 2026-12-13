@@ -48,7 +48,8 @@ def run():
     check(r["ok"], f"the lamp builds ({r.get('error')})")
     lamp = bpy.data.objects["Lamp"]
     me = lamp.data
-    check(len(me.polygons) > 1000, f"it has real geometry ({len(me.polygons):,} faces)")
+    check(len(me.polygons) > 300, f"it has real geometry ({len(me.polygons):,} faces; the shade's "
+          "straight 'curve' no longer adds 20 rings that change nothing)")
     check(not me.validate(verbose=False), "Blender accepts the mesh without repairs")
 
     sizes = face_sizes(me)
@@ -190,7 +191,7 @@ sweep
     curve, found = shape_build.profiles_to_curve(shapes.TEMPLATE, name="LampProfile")
     check(curve.type == 'CURVE' and found == 3, f"all three lamp profiles are drawn ({found} splines)")
     pts = [p.co for spline in curve.data.splines for p in spline.points]
-    check(len(pts) > 20 and max(p.z for p in pts) > 0.3,
+    check(len(pts) > 10 and max(p.z for p in pts) > 0.3,      # (the shade's straight curve is 2 points now)
           f"in the XZ plane at the model's size ({len(pts)} points, top {max(p.z for p in pts):.2f})")
     check(any(s.use_cyclic_u for s in curve.data.splines), "closed profiles come out closed")
 

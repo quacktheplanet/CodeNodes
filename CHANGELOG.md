@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased: Code Shapes v2 — lighter, cleaner, pickable
+
+Hard-surface geometry that is lighter, shades cleanly and stays easy to work on by hand, with
+edges a bevel can pick by name. On six test parts (a flanged fitting, an L bracket, a vented
+housing, a bottle, a lofted nose, the lamp template) v2 builds 1.5–5× faster; five of them use
+36–74% fewer vertices and stay within the stated tolerance of a very fine reference. (The lofted
+nose uses 30% more: the old loft twisted through a pinch, 126 mm off on a 1 m part.)
+
+- **Flat ends are one face.** Extrude, sweep, loft and part-turn ends are a single quad or n-gon
+  (with UVs) instead of a fan of triangles around an extra vertex. Fixes concave profiles (an L,
+  a channel, a letter), whose fan spilled outside the outline and left a web across the inside.
+- **No wasted rings.** Profile points lying on a straight line between their neighbours are
+  dropped (`profile keep` keeps them). The lamp template's shade "curve" is a straight line, so
+  it is now one ring instead of twenty.
+- **Counts worked out from `detail`.** `revolve`, `arc` and `curve` without a count are cut to a
+  tolerance (`detail draft|normal|fine|classic|<metres>`, default 0.1% of the shape's size):
+  small holes get few segments, big rims many, curves get points only where they bend. The
+  tolerance holds for the whole surface (a curved profile that is spun shares the budget with
+  the spin). Counts are worked out at the sliders' defaults and kept, so a part's topology never
+  changes as a slider moves (booleans between parts can still cut differently). Written counts are kept exactly.
+- **Named edges and picked bevels.** `line x, y  as lip` names the edge loop a corner traces;
+  `bevel lip 0.002`, `bevel cut 0.0008` (rims a subtract left), `bevel bolts …` (a part's edges),
+  `vertical`, `horizontal`, `top`, `bottom`, `convex`, `concave`, `cap`, `join`; names narrow, and
+  as many bevels as you like run under `finish`. Names travel through the booleans as edge
+  attributes (`cn_tag_<name>`); every face carries `cn_part`.
+- **`at (x, y, z), …`, `mirror x`, `let name = maths`.**
+- **Lofts keep corners and don't twist.** Corners land exactly on samples, and closed profiles
+  are wound the same way and turned to line up before blending.
+- **Clean shading.** Flat faces a boolean split up are merged back; flat rings of a revolve get
+  flat UVs; normals are face-area weighted by default (`finish › normals smooth` to opt out).
+- **A readout and checks.** Every build reports vertices, faces by kind, closed, genus (holes
+  through), pieces, volume and size, and warns about parts that float free, cuts that remove
+  nothing and parts hidden inside others. Shown in the node's stats line.
+- **A failed build leaves the last good model.** Building happens in a scratch mesh.
+- **Fixed:** a part-turn revolve whose profile touches the axis crashed (IndexError).
+- The browser builder (shapes.js) does all of the above vertex for vertex, and fills concave ends
+  by ear clipping.
+- Tests: tests/test_shapes_v2.py (53 checks, no Blender), tests/test_shape_v2_blender.py (25),
+  17 more JS parity checks.
+
 ## 0.6.0 (2026-10-08): the first public release
 
 ### Code nodes on the web

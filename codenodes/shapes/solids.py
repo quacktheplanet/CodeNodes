@@ -3,14 +3,25 @@
 A **profile** is a 2D path: straight runs, arcs, and curves given as maths. Sweeping one
 of those through space makes a solid:
 
-    revolve   spin it around an axis  â€” vases, lamp shades, bottles, bowls, columns
-    extrude   push it along a line    â€” walls, plates, extrusions, letters
+    revolve   spin it around an axis  — vases, lamp shades, bottles, bowls, columns
+    extrude   push it along a line    — walls, plates, extrusions, letters
 
 Unlike marching a distance field, this makes the mesh directly, so edges land exactly
 where the maths says, corners stay sharp, quads follow the shape, and the UVs mean
 something (along the profile, and around or along the sweep).
 
-Pure numpy â€” no Blender â€” so it can be tested on its own.
+What comes out is meant to be light and easy to keep working on by hand:
+
+* flat ends are single faces (a quad or an n-gon), not a fan of triangles around an
+  extra vertex, and they get UVs too;
+* points that sit on a straight line between their neighbours are dropped, since a
+  straight run swept or spun needs no rings in between (``Profile.keep`` turns it off);
+* curves and arcs can be sampled to a tolerance rather than a fixed count, so a gentle
+  curve gets few points and a tight one gets many;
+* edges remember where they came from (a named profile corner, a cap), so a bevel can
+  pick them by name instead of by angle.
+
+Pure numpy — no Blender — so it can be tested on its own.
 """
 
 from __future__ import annotations
@@ -24,7 +35,89 @@ from .expr import ExprError, evaluate, number
 MAX_POINTS = 100_000
 MAX_FACES = 2_000_000
 CORNER_ANGLE = math.radians(25.0)      # sharper than this counts as an edge, not a curve
+COLLINEAR = 1e-7                       # a point this close to the line (x profile size) adds nothing
+DENSE = 1024                           # samples taken before a curve is thinned to a tolerance
 
+
+# ---- resolution ------------------------------------------------------------------------
+
+def circle_steps(radius, span, tolerance, minimum=2, multiple=1, maximum=4096):
+    """How many straight pieces an arc of `radius` through `span` radians needs so it
+    never strays more than `tolerance` from the true circle."""
+    radius, span, tolerance = abs(float(radius)), abs(float(span)), float(tolerance)
+    if radius <= 0 or tolerance <= 0 or span <= 0:
+        n = minimum
+    else:
+        c = 1.0 - tolerance / radius
+        step = math.pi if c <= -1.0 else 2.0 * math.acos(min(1.0, c))
+        n = max(minimum, math.ceil(span / max(step, 1e-9) - 1e-9))
+    n = int(math.ceil(n / multiple) * multiple)
+    return int(min(max(n, minimum), maximum))
+
+
+def revolve_segments(points, degrees, tolerance):
+    """Segments for a revolve: enough for its widest point, a multiple of 4 on a full
+    turn so the mesh is symmetric across both axes (a hole lines up with a cut)."""
+    radius = float(np.max(points[:, 0])) if len(points) else 0.0
+    span = math.radians(abs(float(degrees)))
+    if span >= math.tau - 1e-6:
+        return circle_steps(radius, math.tau, tolerance, minimum=8, multiple=4, maximum=256)
+    return circle_steps(radius, span, tolerance, minimum=max(2, math.ceil(8 * span / math.tau)),
+                        maximum=256)
+
+
+def simplify(points, tolerance):
+    """Indices of the points to keep so the polyline never strays more than `tolerance`
+    from the original (Douglas–Peucker, done with a stack rather than recursion)."""
+    pts = np.asarray(points, float)
+    n = len(pts)
+    keep = np.zeros(n, bool)
+    if n == 0:
+        return np.zeros(0, int)
+    keep[0] = keep[-1] = True
+    stack = [(0, n - 1)]
+    while stack:
+        i, j = stack.pop()
+        if j <= i + 1:
+            continue
+        a, b = pts[i], pts[j]
+        seg = pts[i + 1:j]
+        ab = b - a
+        # plain sums of products (no BLAS), so the JavaScript copy gets the same numbers
+        length2 = float((ab * ab).sum())
+        if length2 < 1e-30:
+            diff = seg - a
+        else:
+            t = np.clip(((seg - a) * ab).sum(axis=1) / length2, 0.0, 1.0)
+            diff = seg - (a + t[:, None] * ab)
+        d = np.sqrt((diff * diff).sum(axis=1))
+        k = int(np.argmax(d))
+        if d[k] > tolerance:
+            m = i + 1 + k
+            keep[m] = True
+            stack.append((i, m))
+            stack.append((m, j))
+    return np.nonzero(keep)[0]
+
+
+def adaptive_t(columns, tolerance, dense=DENSE):
+    """The values of t (0..1) worth keeping for a curve given as `columns(t) -> (n, d)`,
+    so the thinned curve stays within `tolerance` of the true one."""
+    t = np.linspace(0.0, 1.0, dense + 1)
+    pts = columns(t)
+    if not np.isfinite(pts).all():
+        raise ExprError("the curve produced values that are not finite — check the maths")
+    return t[simplify(pts, tolerance)]
+
+
+def _eval_columns(exprs, scope, t):
+    names = dict(scope or {})
+    names["t"] = t
+    return np.stack([np.broadcast_to(np.asarray(evaluate(e, names), dtype=float), t.shape)
+                     for e in exprs], axis=-1)
+
+
+# ---- profiles ----------------------------------------------------------------------------
 
 class Profile:
     """A 2D path in the (x, y) plane. x is the radius when revolved."""
@@ -32,14 +125,18 @@ class Profile:
     def __init__(self):
         self.points = []        # [(x, y)]
         self.hard = []          # was this point placed as a corner?
+        self.names = []         # a name for the edge this point traces, or None
         self.closed = False
+        self.keep = False       # keep points even when they sit on a straight line
+        self.chosen = None      # the count (or t values) the last arc / curve used
 
     # -- building ---------------------------------------------------------------------
-    def move(self, x, y):
+    def move(self, x, y, name=None):
         if self.points:
             raise ExprError("'move' can only start a profile; use line, arc or curve after that")
         self.points.append((float(x), float(y)))
         self.hard.append(True)
+        self.names.append(name)
         return self
 
     def _here(self, what):
@@ -47,14 +144,16 @@ class Profile:
             raise ExprError(f"'{what}' needs a starting point: put a 'move' first")
         return self.points[-1]
 
-    def line(self, x, y):
+    def line(self, x, y, name=None):
         self._here("line")
         self.points.append((float(x), float(y)))
         self.hard.append(True)
+        self.names.append(name)
         return self
 
-    def arc(self, x, y, radius, steps=16, clockwise=False):
-        """A circular arc from where we are to (x, y), bulging by `radius`."""
+    def arc(self, x, y, radius, steps=16, clockwise=False, name=None, tolerance=None):
+        """A circular arc from where we are to (x, y), bulging by `radius`. With
+        `steps=None` the count comes from `tolerance`."""
         x0, y0 = self._here("arc")
         x1, y1 = float(x), float(y)
         dx, dy = x1 - x0, y1 - y0
@@ -76,30 +175,44 @@ class Profile:
             a1 -= math.tau
         if not clockwise and a1 < a0:
             a1 += math.tau
+        if steps is None:
+            steps = circle_steps(radius, a1 - a0, tolerance or 0.0)
         steps = max(2, int(steps))
+        self.chosen = steps
         for k in range(1, steps + 1):
             a = a0 + (a1 - a0) * k / steps
             self.points.append((cx + abs(radius) * math.cos(a), cy + abs(radius) * math.sin(a)))
             self.hard.append(k == steps)
+            self.names.append(name if k == steps else None)
         return self
 
-    def curve(self, x_expr, y_expr, steps=24, scope=None):
-        """A run of points from maths: x and y as functions of t, which goes 0 â†’ 1."""
-        steps = max(1, int(steps))
-        t = np.linspace(0.0, 1.0, steps + 1)
+    def curve(self, x_expr, y_expr, steps=24, scope=None, name=None, t=None, tolerance=None):
+        """A run of points from maths: x and y as functions of t, which goes 0 → 1.
+
+        `t` gives the exact parameter values to use; `steps=None` with a `tolerance`
+        picks them adaptively (more where it bends, none where it is straight)."""
+        if t is None:
+            if steps is None:
+                t = adaptive_t(lambda tt: _eval_columns((x_expr, y_expr), scope, tt), tolerance or 0.0)
+            else:
+                t = np.linspace(0.0, 1.0, max(1, int(steps)) + 1)
+        t = np.asarray(t, float)
+        self.chosen = t
         names = dict(scope or {})
         names["t"] = t
         xs = np.broadcast_to(np.asarray(evaluate(x_expr, names), dtype=float), t.shape)
         ys = np.broadcast_to(np.asarray(evaluate(y_expr, names), dtype=float), t.shape)
         if not (np.isfinite(xs).all() and np.isfinite(ys).all()):
-            raise ExprError("the curve produced values that are not finite â€” check the maths")
+            raise ExprError("the curve produced values that are not finite — check the maths")
         first = 1 if self.points else 0          # t=0 repeats where we already are
         if not self.points:
             self.points.append((float(xs[0]), float(ys[0])))
             self.hard.append(True)
+            self.names.append(None)
         for k in range(max(first, 1), len(t)):
             self.points.append((float(xs[k]), float(ys[k])))
             self.hard.append(k == len(t) - 1)
+            self.names.append(name if k == len(t) - 1 else None)
         return self
 
     def close(self):
@@ -109,29 +222,92 @@ class Profile:
     # -- what came out -------------------------------------------------------------------
     def finish(self):
         """(points, sharp) with repeats removed. sharp marks a real corner."""
+        points, sharp, _names, _dropped = self.finish_full()
+        return points, sharp
+
+    def finish_full(self):
+        """(points, sharp, names, dropped): as `finish`, plus each point's edge name and how
+        many points were dropped for sitting on a straight line between their neighbours."""
         if len(self.points) < 2:
             raise ExprError("a profile needs at least two points")
-        pts, hard = [self.points[0]], [self.hard[0]]
-        for p, h in zip(self.points[1:], self.hard[1:]):
+        names_in = self.names if len(self.names) == len(self.points) else [None] * len(self.points)
+        pts, hard, names = [self.points[0]], [self.hard[0]], [names_in[0]]
+        for p, h, nm in zip(self.points[1:], self.hard[1:], names_in[1:]):
             if math.dist(p, pts[-1]) > 1e-9:
                 pts.append(p)
                 hard.append(h)
-            elif h:
-                hard[-1] = True
+                names.append(nm)
+            else:
+                if h:
+                    hard[-1] = True
+                if nm and not names[-1]:
+                    names[-1] = nm
         if self.closed and math.dist(pts[0], pts[-1]) < 1e-9:
             pts.pop()
             hard.pop()
+            nm = names.pop()
+            if nm and not names[0]:
+                names[0] = nm
         if len(pts) < 2:
             raise ExprError("a profile needs at least two points that aren't in the same place")
         if len(pts) > MAX_POINTS:
             raise ExprError(f"that profile has {len(pts):,} points; keep it under {MAX_POINTS:,}")
         arr = np.array(pts, dtype=np.float64)
-        return arr, _corners(arr, np.array(hard, bool), self.closed)
+        dropped = 0
+        if not self.keep and len(arr) >= 3:
+            idx = _drop_collinear(arr, names, self.closed)
+            dropped = len(arr) - len(idx)
+            if dropped:
+                arr = arr[idx]
+                hard = [hard[i] for i in idx]
+                names = [names[i] for i in idx]
+        return arr, _corners(arr, np.array(hard, bool), self.closed), names, dropped
 
     def length(self):
         pts, _ = self.finish()
         seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
         return float(seg.sum())
+
+
+def _drop_collinear(points, names, closed):
+    """Indices of the points worth keeping: a point lying on the straight line between its
+    neighbours (and between them, not a spike back) traces nothing new when swept."""
+    n = len(points)
+    size = float(np.ptp(points, axis=0).max()) or 1.0
+    tol = COLLINEAR * size
+    keep = list(range(n))
+    for _ in range(n):                      # each pass removes something or stops
+        m = len(keep)
+        if m <= (3 if closed else 2):
+            break
+        out, removed = [], False
+        for k in range(m):
+            i = keep[k]
+            if (not closed and (k == 0 or k == m - 1)) or names[i]:
+                out.append(i)
+                continue
+            prev = out[-1] if out else keep[k - 1]
+            nxt = keep[(k + 1) % m]
+            if _on_segment(points[prev], points[i], points[nxt], tol):
+                removed = True
+                continue
+            out.append(i)
+        keep = out
+        if not removed:
+            break
+    return keep
+
+
+def _on_segment(a, p, b, tol):
+    abx, aby = float(b[0] - a[0]), float(b[1] - a[1])
+    length2 = abx * abx + aby * aby
+    if length2 < 1e-30:
+        return False
+    t = (float(p[0] - a[0]) * abx + float(p[1] - a[1]) * aby) / length2
+    if t <= 0.0 or t >= 1.0:
+        return False
+    dx, dy = float(p[0]) - (float(a[0]) + t * abx), float(p[1]) - (float(a[1]) + t * aby)
+    return math.sqrt(dx * dx + dy * dy) <= tol
 
 
 def _corners(points, hard, closed):
@@ -146,12 +322,13 @@ def _corners(points, hard, closed):
         if prev is None or nxt is None:
             sharp[i] = True                      # an open end is always an edge
             continue
-        a = points[i] - prev
-        b = nxt - points[i]
-        na, nb = np.linalg.norm(a), np.linalg.norm(b)
+        ax, ay = float(points[i][0] - prev[0]), float(points[i][1] - prev[1])
+        bx, by = float(nxt[0] - points[i][0]), float(nxt[1] - points[i][1])
+        na, nb = math.sqrt(ax * ax + ay * ay), math.sqrt(bx * bx + by * by)
         if na < 1e-12 or nb < 1e-12:
             continue
-        angle = math.acos(float(np.clip(np.dot(a / na, b / nb), -1.0, 1.0)))
+        cosine = (ax / na) * (bx / nb) + (ay / na) * (by / nb)
+        angle = math.acos(min(1.0, max(-1.0, cosine)))
         sharp[i] = angle > CORNER_ANGLE
     return sharp
 
@@ -161,6 +338,7 @@ class Path:
 
     def __init__(self):
         self.points = []
+        self.chosen = None
 
     def move(self, x, y, z):
         if self.points:
@@ -178,17 +356,18 @@ class Path:
             self.points.append((x0 + (x - x0) * f, y0 + (y - y0) * f, z0 + (z - z0) * f))
         return self
 
-    def curve(self, x_expr, y_expr, z_expr, steps=32, scope=None):
-        steps = max(1, int(steps))
-        t = np.linspace(0.0, 1.0, steps + 1)
-        names = dict(scope or {})
-        names["t"] = t
-        cols = []
-        for source in (x_expr, y_expr, z_expr):
-            cols.append(np.broadcast_to(np.asarray(evaluate(source, names), dtype=float), t.shape))
-        pts = np.stack(cols, axis=-1)
+    def curve(self, x_expr, y_expr, z_expr, steps=32, scope=None, t=None, tolerance=None):
+        if t is None:
+            if steps is None:
+                t = adaptive_t(lambda tt: _eval_columns((x_expr, y_expr, z_expr), scope, tt),
+                               tolerance or 0.0)
+            else:
+                t = np.linspace(0.0, 1.0, max(1, int(steps)) + 1)
+        t = np.asarray(t, float)
+        self.chosen = t
+        pts = _eval_columns((x_expr, y_expr, z_expr), scope, t)
         if not np.isfinite(pts).all():
-            raise ExprError("the path produced values that are not finite â€” check the maths")
+            raise ExprError("the path produced values that are not finite — check the maths")
         start = 1 if self.points else 0
         for k in range(start, len(t)):
             self.points.append(tuple(float(v) for v in pts[k]))
@@ -222,29 +401,67 @@ class Path:
         return np.array(pts, dtype=np.float64)
 
 
+# ---- the mesh ----------------------------------------------------------------------------
+
+def _uv_ok(uvs, count):
+    return count == 0 or (uvs is not None and len(uvs) == count)
+
+
 class Solid:
-    """A mesh: vertices, quads, the triangles that cap the ends, UVs, and sharp edges."""
+    """A mesh: vertices, quads, triangles, n-gons (flat ends), their UVs, the sharp edges,
+    and named edge sets (`tags`) a bevel can pick by name."""
 
-    __slots__ = ("verts", "faces", "tris", "uvs", "sharp")
+    __slots__ = ("verts", "faces", "tris", "ngons", "uvs", "tri_uvs", "ngon_uvs", "sharp", "tags")
 
-    def __init__(self, verts, faces, uvs=None, sharp=None, tris=None):
-        self.verts = np.asarray(verts, np.float32)
+    def __init__(self, verts, faces, uvs=None, sharp=None, tris=None, ngons=None,
+                 tri_uvs=None, ngon_uvs=None, tags=None):
+        self.verts = np.asarray(verts, np.float32).reshape(-1, 3)
         self.faces = np.asarray(faces, np.int32).reshape(-1, 4)
         self.tris = np.zeros((0, 3), np.int32) if tris is None else np.asarray(tris, np.int32).reshape(-1, 3)
+        self.ngons = [np.asarray(g, np.int32) for g in (ngons or [])]
         self.uvs = None if uvs is None else np.asarray(uvs, np.float32)
+        self.tri_uvs = None if tri_uvs is None else np.asarray(tri_uvs, np.float32).reshape(-1, 3, 2)
+        self.ngon_uvs = None if ngon_uvs is None else [np.asarray(u, np.float32) for u in ngon_uvs]
         self.sharp = sharp if sharp is not None else set()   # {(a, b)} vertex-index pairs
+        self.tags = tags if tags is not None else {}          # {name: {(a, b)}}
 
     def __repr__(self):
-        return f"Solid({len(self.verts)} verts, {len(self.faces)} quads, {len(self.tris)} tris)"
+        extra = f", {len(self.ngons)} n-gons" if self.ngons else ""
+        return f"Solid({len(self.verts)} verts, {len(self.faces)} quads, {len(self.tris)} tris{extra})"
 
     @property
     def empty(self):
-        return len(self.faces) == 0 and len(self.tris) == 0
+        return len(self.faces) == 0 and len(self.tris) == 0 and not self.ngons
 
     def polygons(self):
-        """Every face as a tuple of vertex indices â€” quads first, then the caps."""
+        """Every face as a tuple of vertex indices — quads, then triangles, then n-gons."""
         return [tuple(int(v) for v in f) for f in self.faces] + \
-               [tuple(int(v) for v in t) for t in self.tris]
+               [tuple(int(v) for v in t) for t in self.tris] + \
+               [tuple(int(v) for v in g) for g in self.ngons]
+
+    def has_uvs(self):
+        if self.empty:
+            return False
+        return (_uv_ok(self.uvs, len(self.faces)) and _uv_ok(self.tri_uvs, len(self.tris))
+                and (not self.ngons or (self.ngon_uvs is not None and len(self.ngon_uvs) == len(self.ngons))))
+
+    def loop_uvs(self):
+        """UVs for every face corner, in `polygons()` order; None if some face has none."""
+        if not self.has_uvs():
+            return None
+        parts = []
+        if len(self.faces):
+            parts.append(self.uvs.reshape(-1, 2))
+        if len(self.tris):
+            parts.append(self.tri_uvs.reshape(-1, 2))
+        parts += [u.reshape(-1, 2) for u in (self.ngon_uvs or [])]
+        return np.vstack(parts).astype(np.float32)
+
+    def copy(self, verts=None):
+        return Solid(self.verts if verts is None else verts, self.faces, self.uvs, set(self.sharp),
+                     self.tris, list(self.ngons), self.tri_uvs,
+                     None if self.ngon_uvs is None else list(self.ngon_uvs),
+                     {k: set(v) for k, v in self.tags.items()})
 
 
 def _check_size(rings, per_ring):
@@ -253,9 +470,67 @@ def _check_size(rings, per_ring):
                         f"lower the segments or steps (limit {MAX_FACES:,})")
 
 
+def _pair(a, b):
+    return (a, b) if a < b else (b, a)
+
+
+def _planar_uv(pts2d):
+    """UVs for a flat end: the profile itself, fitted into 0..1 without stretching."""
+    pts = np.asarray(pts2d, float)
+    lo = pts.min(axis=0)
+    span = float((pts.max(axis=0) - lo).max()) or 1.0
+    return ((pts - lo) / span).astype(np.float32)
+
+
+def _add_polygon(solid, ring, uv=None):
+    """Add one face, filed by size: a triangle, a quad, or an n-gon."""
+    ring = np.asarray(ring, np.int32)
+    k = len(ring)
+    if k < 3:
+        return
+    uv = None if uv is None else np.asarray(uv, np.float32).reshape(k, 2)
+    if k == 3:
+        had = len(solid.tris)
+        solid.tris = np.vstack([solid.tris, ring[None, :]])
+        if uv is not None and _uv_ok(solid.tri_uvs, had):
+            solid.tri_uvs = uv[None] if solid.tri_uvs is None or not had else np.vstack([solid.tri_uvs, uv[None]])
+        else:
+            solid.tri_uvs = None
+    elif k == 4:
+        had = len(solid.faces)
+        solid.faces = np.vstack([solid.faces, ring[None, :]])
+        if uv is not None and _uv_ok(solid.uvs, had):
+            solid.uvs = uv[None] if solid.uvs is None or not had else np.vstack([solid.uvs, uv[None]])
+        else:
+            solid.uvs = None
+    else:
+        had = len(solid.ngons)
+        solid.ngons.append(ring)
+        if uv is not None and (had == 0 or solid.ngon_uvs is not None):
+            solid.ngon_uvs = (solid.ngon_uvs or []) + [uv]
+        else:
+            solid.ngon_uvs = None
+
+
+def _add_cap(solid, ring, pts2d, reverse):
+    """Close an end with one flat face whose boundary stays sharp and is tagged `cap`."""
+    ring = np.asarray(ring, np.int32)
+    if len(ring) < 3:
+        return
+    uv = _planar_uv(pts2d)
+    if reverse:
+        ring, uv = ring[::-1], uv[::-1]
+    _add_polygon(solid, ring, uv)
+    cap = solid.tags.setdefault("cap", set())
+    for i in range(len(ring)):
+        e = _pair(int(ring[i]), int(ring[(i + 1) % len(ring)]))
+        solid.sharp.add(e)
+        cap.add(e)
+
+
 def revolve(profile, segments=48, degrees=360.0, axis="z", cap=True):
     """Spin a profile around an axis. x becomes the radius, y goes along the axis."""
-    points, sharp = profile.finish()
+    points, sharp, names, _dropped = profile.finish_full()
     segments = max(3, int(segments))
     degrees = float(degrees)
     if abs(degrees) < 1e-6:
@@ -280,64 +555,119 @@ def revolve(profile, segments=48, degrees=360.0, axis="z", cap=True):
     v = along / (along[-1] or 1.0)
     u = np.abs(angles) / (math.radians(abs(degrees)) or 1.0)
 
-    faces, uvs, sharp_edges = _stitch(rings, len(points), u, v,
-                                      close_rings=full, close_profile=profile.closed,
-                                      sharp_along=sharp)
-    solid = Solid(verts, faces, uvs, sharp_edges)
+    faces, uvs, sharp_edges, tags = _stitch(rings, len(points), u, v,
+                                            close_rings=full, close_profile=profile.closed,
+                                            sharp_along=sharp, names=names)
+    count = len(points)
+    # A flat ring (a profile run square to the axis: the top of a flange, a washer face)
+    # gets UVs laid flat, as seen down the axis, instead of wrapped around: a wrapped map
+    # pinches to a point there and breaks at every spoke.
+    prof_pairs = count if profile.closed else count - 1
+    size = float(np.ptp(points, axis=0).max()) or 1.0
+    flat = [j for j in range(prof_pairs)
+            if abs(points[(j + 1) % count, 1] - points[j, 1]) <= 1e-9 * size]
+    if flat:
+        reach = float(points[:, 0].max()) or 1.0
+        local = np.stack([radius * ca, radius * sa], axis=-1).reshape(-1, 2)   # before _orient
+        planar = (local / (2.0 * reach) + 0.5).astype(np.float32)
+        ring_pairs = rings if full else rings - 1
+        for j in flat:
+            rows = np.arange(ring_pairs) * prof_pairs + j
+            uvs[rows] = planar[faces[rows]]
+    solid = Solid(verts, faces, uvs, sharp_edges, tags=tags)
+    if cap and not profile.closed and not full:
+        # The flat ends of a part turn are the profile itself (closed along the axis).
+        # Added before the axis is welded so their corners are welded with everything else.
+        _add_cap(solid, np.arange(count), points, reverse=False)
+        _add_cap(solid, np.arange(count) + (rings - 1) * count, points, reverse=True)
     on_axis = points[:, 0] < AXIS_EPS
     if on_axis.any():
         # Points sitting on the axis trace no circle: every ring would put a separate
         # vertex in the same place, which leaves the mesh non-manifold and unusable as a
         # boolean cutter. Share one vertex there, and let those quads become triangles.
-        solid = _weld_axis(solid, rings, len(points), on_axis)
-    if cap and not profile.closed and not full:
-        _add_flat_caps(solid, rings, len(points))
+        remap = np.arange(len(solid.verts))
+        for j in np.nonzero(on_axis)[0]:
+            remap[np.arange(1, rings) * count + j] = j
+        solid = _weld(solid, remap)
     return orient_outward(solid)
 
 
 AXIS_EPS = 1e-9
 
 
-def _weld_axis(solid, rings, count, on_axis):
-    remap = np.arange(len(solid.verts))
-    for j in np.nonzero(on_axis)[0]:
-        for r in range(1, rings):
-            remap[r * count + j] = j
-    quads, quad_uvs, tris = [], [], []
-    uvs = solid.uvs
-    for i, face in enumerate(solid.faces):
-        idx = [int(remap[v]) for v in face]
-        collapsed = [v for k, v in enumerate(idx) if v != idx[k - 1]]     # drop repeats, cyclically
-        if len(collapsed) == 4:
-            quads.append(collapsed)
-            if uvs is not None:
-                quad_uvs.append(uvs[i])
-        elif len(collapsed) == 3:
-            tris.append(collapsed)
-    for t in solid.tris:
-        idx = [int(remap[v]) for v in t]
-        if len(set(idx)) == 3:
-            tris.append(idx)
-    sharp = {_pair(int(remap[a]), int(remap[b])) for a, b in solid.sharp}
-    sharp = {(a, b) for a, b in sharp if a != b}
+def _weld(solid, remap):
+    """Merge vertices by `remap` (old index -> new index), collapsing faces that lose a
+    corner (a quad becomes a triangle), carrying UVs, sharp edges and tags along, and
+    dropping vertices nothing uses any more."""
+    remap = np.asarray(remap, np.int64)
+    have_uv = solid.has_uvs()
+    quads, quad_uv, tris, tri_uv, ngons, ngon_uv = [], [], [], [], [], []
 
-    quads = np.array(quads, np.int32).reshape(-1, 4)
-    tris = np.array(tris, np.int32).reshape(-1, 3)
-    used = np.unique(np.concatenate([quads.ravel(), tris.ravel()])) if len(quads) or len(tris) \
-        else np.zeros(0, np.int32)
-    compact = np.full(len(solid.verts), -1, np.int32)
+    def route(idx, uv):
+        k = len(idx)
+        if k == 3:
+            tris.append(idx)
+            tri_uv.append(uv)
+        elif k == 4:
+            quads.append(idx)
+            quad_uv.append(uv)
+        elif k > 4:
+            ngons.append(np.asarray(idx, np.int32))
+            ngon_uv.append(uv)
+
+    def collapse(face, uv):
+        idx = [int(remap[v]) for v in face]
+        keep = [i for i in range(len(idx)) if idx[i] != idx[i - 1]]
+        out = [idx[i] for i in keep]
+        if len(set(out)) < 3:
+            return
+        route(out, None if uv is None else uv[keep])
+
+    # quads and triangles that don't touch a merged vertex just get renumbered
+    for arr, uvarr, size in ((solid.faces, solid.uvs, 4), (solid.tris, solid.tri_uvs, 3)):
+        if not len(arr):
+            continue
+        mapped = remap[arr]
+        bad = (mapped == np.roll(mapped, 1, axis=1)).any(axis=1)
+        for i in np.nonzero(~bad)[0]:
+            route(list(mapped[i]), uvarr[i] if have_uv else None)
+        for i in np.nonzero(bad)[0]:
+            collapse(arr[i], uvarr[i] if have_uv else None)
+    for i, g in enumerate(solid.ngons):
+        collapse(g, solid.ngon_uvs[i] if have_uv else None)
+
+    def edges(pairs):
+        out = set()
+        for a, b in pairs:
+            a, b = int(remap[a]), int(remap[b])
+            if a != b:
+                out.add(_pair(a, b))
+        return out
+
+    used_parts = [np.asarray(quads, np.int64).ravel(), np.asarray(tris, np.int64).ravel()] + \
+                 [g.astype(np.int64) for g in ngons]
+    used = np.unique(np.concatenate(used_parts)) if any(len(u) for u in used_parts) else np.zeros(0, np.int64)
+    compact = np.full(len(solid.verts), -1, np.int64)
     compact[used] = np.arange(len(used))
+
+    def cedges(pairs):
+        return {_pair(int(compact[a]), int(compact[b])) for a, b in pairs
+                if compact[a] >= 0 and compact[b] >= 0}
+
     return Solid(solid.verts[used],
-                 compact[quads] if len(quads) else quads,
-                 np.array(quad_uvs, np.float32) if quad_uvs else None,
-                 {_pair(int(compact[a]), int(compact[b])) for a, b in sharp
-                  if compact[a] >= 0 and compact[b] >= 0},
-                 compact[tris] if len(tris) else tris)
+                 compact[np.asarray(quads, np.int64)].reshape(-1, 4) if quads else np.zeros((0, 4)),
+                 np.array(quad_uv, np.float32) if have_uv and quads else None,
+                 cedges(edges(solid.sharp)),
+                 compact[np.asarray(tris, np.int64)].reshape(-1, 3) if tris else None,
+                 [compact[g] for g in ngons],
+                 np.array(tri_uv, np.float32) if have_uv and tris else None,
+                 [np.asarray(u, np.float32) for u in ngon_uv] if have_uv and ngons else None,
+                 {k: cedges(edges(v)) for k, v in solid.tags.items()})
 
 
 def extrude(profile, depth=1.0, steps=1, axis="z", cap=True, taper=1.0):
-    """Push a profile along an axis. A closed profile gets flat caps."""
-    points, sharp = profile.finish()
+    """Push a profile along an axis. A closed profile gets a flat face at each end."""
+    points, sharp, names, _dropped = profile.finish_full()
     depth = float(depth)
     steps = max(1, int(steps))
     rings = steps + 1
@@ -352,12 +682,20 @@ def extrude(profile, depth=1.0, steps=1, axis="z", cap=True, taper=1.0):
 
     along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
     v = along / (along[-1] or 1.0)
-    faces, uvs, sharp_edges = _stitch(rings, len(points), t, v,
-                                      close_rings=False, close_profile=profile.closed,
-                                      sharp_along=sharp)
-    solid = Solid(verts, faces, uvs, sharp_edges)
+    faces, uvs, sharp_edges, tags = _stitch(rings, len(points), t, v,
+                                            close_rings=False, close_profile=profile.closed,
+                                            sharp_along=sharp, names=names)
+    solid = Solid(verts, faces, uvs, sharp_edges, tags=tags)
     if cap and profile.closed:
-        _add_fan_caps(solid, rings, len(points))
+        _add_end_caps(solid, rings, len(points), points)
+    if abs(float(taper)) < 1e-12:
+        # tapered to nothing: the last ring is one point (a pyramid or cone tip), so weld
+        # it rather than leave a face with every corner in the same place
+        count = len(points)
+        last = (rings - 1) * count
+        remap = np.arange(len(solid.verts))
+        remap[last:last + count] = last
+        solid = _weld(solid, remap)
     return orient_outward(solid)
 
 
@@ -429,7 +767,7 @@ def sweep(profile, path, twist=0.0, scale_end=1.0, cap=True):
     A path that ends where it starts (a ring) is joined into a closed loop with no end
     caps, so the result is a proper closed solid (two caps on top of each other would
     break the booleans that cut it later)."""
-    points, sharp = profile.finish()
+    points, sharp, names, _dropped = profile.finish_full()
     spine = path.finish() if isinstance(path, Path) else np.asarray(path, float)
     loop = is_closed_path(spine) and abs(float(scale_end) - 1.0) < 1e-9
     if loop:
@@ -454,12 +792,12 @@ def sweep(profile, path, twist=0.0, scale_end=1.0, cap=True):
     across = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
     v = across / (across[-1] or 1.0)
 
-    faces, uvs, sharp_edges = _stitch(rings, len(points), u, v,
-                                      close_rings=loop, close_profile=profile.closed,
-                                      sharp_along=sharp)
-    solid = Solid(verts, faces, uvs, sharp_edges)
+    faces, uvs, sharp_edges, tags = _stitch(rings, len(points), u, v,
+                                            close_rings=loop, close_profile=profile.closed,
+                                            sharp_along=sharp, names=names)
+    solid = Solid(verts, faces, uvs, sharp_edges, tags=tags)
     if cap and profile.closed and not loop:
-        _add_fan_caps(solid, rings, len(points))
+        _add_end_caps(solid, rings, len(points), points)
     return orient_outward(solid)
 
 
@@ -475,8 +813,97 @@ def _resample(points, count, closed):
     return np.stack([np.interp(want, along, loop[:, 0]), np.interp(want, along, loop[:, 1])], axis=-1)
 
 
+def _resample_corners(points, sharp, count, closed):
+    """Like `_resample`, but every corner lands exactly on a sample, so a rectangle lofted
+    to something else keeps its corners instead of having them cut off. Returns the
+    points and which samples are corners."""
+    real = {i for i in range(len(points)) if sharp[i]}
+    # sampling always starts at the first point, as `_resample` does, so profiles stay
+    # lined up with each other and the loft doesn't twist
+    corners = sorted(real | {0, len(points) - 1}) if not closed else sorted(real | {0})
+    if not real or len(corners) > count:
+        return _resample(points, count, closed), np.zeros(count, bool)
+    loop = np.vstack([points, points[:1]]) if closed else points
+    seg = np.linalg.norm(np.diff(loop, axis=0), axis=1)
+    along = np.concatenate([[0.0], np.cumsum(seg)])
+    total = along[-1]
+    if total < 1e-12:
+        raise ExprError("a profile in a loft has no length")
+    # stretches between consecutive corners, around the loop if it is closed
+    stops = [along[c] for c in corners]
+    if closed:
+        spans = [(stops[k], stops[(k + 1) % len(stops)] + (total if k == len(stops) - 1 else 0.0))
+                 for k in range(len(stops))]
+    else:
+        spans = [(stops[k], stops[k + 1]) for k in range(len(stops) - 1)]
+    free = count - len(corners)
+    lengths = np.array([b - a for a, b in spans])
+    share = lengths / (lengths.sum() or 1.0) * free
+    extra = np.floor(share).astype(int)
+    for k in np.argsort(-(share - extra), kind="stable")[:free - int(extra.sum())]:
+        extra[k] += 1
+    want, is_corner = [], []
+    for c, (a, b), n in zip(corners, spans, extra):
+        for k in range(n + 1):                       # the corner, then n evenly between
+            want.append(a + (b - a) * k / (n + 1))
+            is_corner.append(k == 0 and c in real)
+    if not closed:
+        want.append(stops[-1])
+        is_corner.append(corners[-1] in real)
+    want = np.mod(np.asarray(want), total) if closed else np.asarray(want)
+    pts = np.stack([np.interp(want, along, loop[:, 0]), np.interp(want, along, loop[:, 1])], axis=-1)
+    return pts, np.asarray(is_corner, bool)
+
+
+def _signed_area(pts):
+    total = 0.0
+    n = len(pts)
+    for i in range(n):
+        j = (i + 1) % n
+        total += float(pts[i][0]) * float(pts[j][1]) - float(pts[j][0]) * float(pts[i][1])
+    return 0.5 * total
+
+
+def _align_loop_rows(sampled):
+    """Line closed loft profiles up with each other: wind them the same way, then turn
+    each one's starting sample to wherever matches the profile before it best (compared
+    after centring and scaling, so a big rectangle still lines up with a small oval).
+    Without this a rectangle that starts at a corner lofted to a circle that starts at
+    3 o'clock corkscrews through a pinch."""
+    out = [sampled[0]]
+    sign = math.copysign(1.0, _signed_area(sampled[0][0]) or 1.0)
+
+    def normal(pts):
+        n = len(pts)
+        cx = sum(float(p[0]) for p in pts) / n
+        cy = sum(float(p[1]) for p in pts) / n
+        c = [(float(p[0]) - cx, float(p[1]) - cy) for p in pts]
+        scale = math.sqrt(sum(x * x + y * y for x, y in c) / n) or 1.0
+        return [(x / scale, y / scale) for x, y in c]
+
+    for pts, corners in sampled[1:]:
+        if math.copysign(1.0, _signed_area(pts) or sign) != sign:
+            pts, corners = np.roll(pts[::-1], 1, axis=0), np.roll(corners[::-1], 1)
+        a, b = normal(out[-1][0]), normal(pts)
+        n = len(b)
+        cost = []
+        for k in range(n):
+            total = 0.0
+            for i in range(n):
+                dx = a[i][0] - b[(i + k) % n][0]
+                dy = a[i][1] - b[(i + k) % n][1]
+                total += dx * dx + dy * dy
+            cost.append(total)
+        # the first of the best (symmetric profiles tie; a hair's difference mustn't decide)
+        best = min(cost)
+        k = next(i for i, c in enumerate(cost) if c <= best * (1 + 1e-9) + 1e-15)
+        out.append((np.roll(pts, -k, axis=0), np.roll(corners, -k)))
+    return out
+
+
 def loft(profiles, heights=None, steps=1, cap=True, axis="z"):
-    """Blend from one profile to the next, stacked along an axis."""
+    """Blend from one profile to the next, stacked along an axis. Corners are kept as
+    corners, and stay sharp where every profile has one."""
     if len(profiles) < 2:
         raise ExprError("a loft needs at least two profiles")
     closed = profiles[0].closed
@@ -484,7 +911,11 @@ def loft(profiles, heights=None, steps=1, cap=True, axis="z"):
         raise ExprError("every profile in a loft must be open, or every one closed")
     shapes = [p.finish() for p in profiles]
     count = max(len(pts) for pts, _ in shapes)
-    rows = [_resample(pts, count, closed) for pts, _ in shapes]
+    sampled = [_resample_corners(pts, sharp, count, closed) for pts, sharp in shapes]
+    if closed:
+        sampled = _align_loop_rows(sampled)
+    rows = [s[0] for s in sampled]
+    corner_cols = np.logical_and.reduce([s[1] for s in sampled])
     if heights is None:
         heights = list(np.linspace(0.0, 1.0, len(rows)))
     if len(heights) != len(rows):
@@ -505,12 +936,15 @@ def loft(profiles, heights=None, steps=1, cap=True, axis="z"):
                               np.broadcast_to(z, grid.shape[:2])], axis=-1).reshape(-1, 3), axis)
     u = (np.asarray(levels, float) - levels[0]) / ((levels[-1] - levels[0]) or 1.0)
     v = np.linspace(0.0, 1.0, count)
-    faces, uvs, sharp_edges = _stitch(len(rings), count, u, v,
-                                      close_rings=False, close_profile=closed,
-                                      sharp_along=np.zeros(count, bool))
-    solid = Solid(verts, faces, uvs, sharp_edges)
+    faces, uvs, sharp_edges, tags = _stitch(len(rings), count, u, v,
+                                            close_rings=False, close_profile=closed,
+                                            sharp_along=corner_cols)
+    solid = Solid(verts, faces, uvs, sharp_edges, tags=tags)
     if cap and closed:
-        _add_fan_caps(solid, len(rings), count)
+        r0 = np.arange(count)
+        r1 = np.arange(count) + (len(rings) - 1) * count
+        _add_cap(solid, r0, rows[0], reverse=False)
+        _add_cap(solid, r1, rows[-1], reverse=True)
     return orient_outward(solid)
 
 
@@ -528,7 +962,7 @@ def shell(profile, thickness, cap=True):
     normals = np.zeros_like(points)
     seg = np.diff(points, axis=0)
     seg /= np.maximum(np.linalg.norm(seg, axis=1, keepdims=True), 1e-12)
-    perp = np.stack([-seg[:, 1], seg[:, 0]], axis=-1)      # turn each segment 90Â°
+    perp = np.stack([-seg[:, 1], seg[:, 0]], axis=-1)      # turn each segment 90°
     normals[:-1] += perp
     normals[1:] += perp
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
@@ -539,7 +973,9 @@ def shell(profile, thickness, cap=True):
     shelled.hard = [False] * len(points) + [False] * len(outer)
     shelled.hard[0] = shelled.hard[len(points) - 1] = True
     shelled.hard[len(points)] = shelled.hard[-1] = True
+    shelled.names = [None] * len(shelled.points)
     shelled.closed = True
+    shelled.keep = profile.keep
     return shelled
 
 
@@ -556,8 +992,9 @@ def _orient(verts, axis):
     raise ExprError(f"axis must be x, y or z (got {axis!r})")
 
 
-def _stitch(rings, count, u, v, close_rings, close_profile, sharp_along):
-    """Quads between consecutive rings, with UVs and the edges that stay sharp."""
+def _stitch(rings, count, u, v, close_rings, close_profile, sharp_along, names=None):
+    """Quads between consecutive rings, with UVs, the edges that stay sharp, and the edge
+    loops traced by named profile points."""
     ring_pairs = rings if close_rings else rings - 1
     prof_pairs = count if close_profile else count - 1
     a = np.arange(rings)[:, None]
@@ -576,68 +1013,73 @@ def _stitch(rings, count, u, v, close_rings, close_profile, sharp_along):
     uvs = np.stack([corner_uv[r0, p0], corner_uv[r1, p0], corner_uv[r1, p1], corner_uv[r0, p1]],
                    axis=-2).reshape(-1, 4, 2)
 
+    def run(j):
+        return {_pair(int(idx[r, j]), int(idx[(r + 1) % rings, j])) for r in range(ring_pairs)}
+
     sharp = set()
     for j in np.nonzero(sharp_along)[0]:          # the corner runs the length of the sweep
-        for r in range(ring_pairs):
-            sharp.add(_pair(int(idx[r, j]), int(idx[(r + 1) % rings, j])))
-    return faces, uvs, sharp
+        sharp |= run(j)
+    tags = {}
+    for j, name in enumerate(names or []):
+        if name:
+            tags.setdefault(name, set()).update(run(j))
+    return faces, uvs, sharp, tags
 
 
-def _pair(a, b):
-    return (a, b) if a < b else (b, a)
-
-
-def _fan(solid, ring, wrap):
-    """Fill a ring of vertices with triangles around a new centre point."""
-    centre = len(solid.verts)
-    solid.verts = np.vstack([solid.verts, solid.verts[ring].mean(axis=0)[None, :]])
-    a = ring if wrap else ring[:-1]
-    b = np.roll(ring, -1) if wrap else ring[1:]
-    solid.tris = np.vstack([solid.tris,
-                            np.stack([np.full(len(a), centre), a, b], axis=-1)])
-    solid.uvs = None            # the caps need their own layout; drop rather than lie
-    for i, j in zip(a, b):
-        solid.sharp.add(_pair(int(i), int(j)))
-
-
-def _add_flat_caps(solid, rings, count):
-    """Close the two flat ends of a part-turn revolve."""
-    _fan(solid, np.arange(count), wrap=False)
-    _fan(solid, (np.arange(count) + (rings - 1) * count)[::-1], wrap=False)
-
-
-def _add_fan_caps(solid, rings, count):
-    """Close a closed profile at both ends of a sweep.
+def _add_end_caps(solid, rings, count, points):
+    """Close a closed profile at both ends of a sweep with one flat face each.
 
     The winding has to match the sides: `_stitch` builds a quad as
     (start_i, end_i, end_i+1, start_i+1), which for a counter-clockwise profile faces
     inward, so the start cap goes forward and the end cap backwards. The whole solid is
     then flipped once by `orient_outward`, so it ends up facing out either way.
     """
-    _fan(solid, np.arange(count), wrap=True)
-    _fan(solid, (np.arange(count) + (rings - 1) * count)[::-1], wrap=True)
+    _add_cap(solid, np.arange(count), points, reverse=False)
+    _add_cap(solid, np.arange(count) + (rings - 1) * count, points, reverse=True)
+
+
+def _edge_array(solid):
+    """Every face edge as (a, b) in winding order."""
+    parts = []
+    for arr in (solid.faces, solid.tris):
+        if len(arr):
+            parts.append(np.stack([arr, np.roll(arr, -1, axis=1)], axis=-1).reshape(-1, 2))
+    for g in solid.ngons:
+        parts.append(np.stack([g, np.roll(g, -1)], axis=-1))
+    return np.vstack(parts).astype(np.int64) if parts else np.zeros((0, 2), np.int64)
+
+
+def _triangles(solid):
+    """Every face as triangles (fans), for volumes and areas."""
+    parts = []
+    if len(solid.faces):
+        f = solid.faces
+        parts += [f[:, [0, 1, 2]], f[:, [0, 2, 3]]]
+    if len(solid.tris):
+        parts.append(solid.tris)
+    for g in solid.ngons:
+        parts.append(np.stack([np.full(len(g) - 2, g[0]), g[1:-1], g[2:]], axis=-1))
+    return np.vstack(parts).astype(np.int64) if parts else np.zeros((0, 3), np.int64)
 
 
 def _signed_volume(solid):
     """Six times the enclosed volume. Negative means the faces are wound inward."""
-    total = 0.0
-    verts = solid.verts.astype(np.float64)
-    for face in solid.polygons():
-        a = verts[face[0]]
-        for i in range(1, len(face) - 1):
-            b, c = verts[face[i]], verts[face[i + 1]]
-            total += float(np.dot(a, np.cross(b, c)))
-    return total
+    tri = _triangles(solid)
+    if not len(tri):
+        return 0.0
+    v = solid.verts.astype(np.float64)
+    a, b, c = v[tri[:, 0]], v[tri[:, 1]], v[tri[:, 2]]
+    return float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum())
 
 
 def is_closed(solid):
-    counts = {}
-    for face in solid.polygons():
-        for i in range(len(face)):
-            a, b = face[i], face[(i + 1) % len(face)]
-            key = (a, b) if a < b else (b, a)
-            counts[key] = counts.get(key, 0) + 1
-    return bool(counts) and all(c == 2 for c in counts.values())
+    e = _edge_array(solid)
+    if not len(e):
+        return False
+    k = np.sort(e, axis=1)
+    key = k[:, 0] * (int(k.max()) + 1) + k[:, 1]
+    _, counts = np.unique(key, return_counts=True)
+    return bool((counts == 2).all())
 
 
 def orient_outward(solid):
@@ -648,31 +1090,52 @@ def orient_outward(solid):
     """
     if not is_closed(solid) or _signed_volume(solid) >= 0:
         return solid
+    return _flipped(solid)
+
+
+def _flipped(solid):
+    """The same solid wound the other way round (every face, and its UVs, reversed)."""
     return Solid(solid.verts, solid.faces[:, ::-1] if len(solid.faces) else solid.faces,
                  solid.uvs[:, ::-1] if solid.uvs is not None and len(solid.uvs) else solid.uvs,
                  set(solid.sharp),
-                 solid.tris[:, ::-1] if len(solid.tris) else solid.tris)
+                 solid.tris[:, ::-1] if len(solid.tris) else solid.tris,
+                 [g[::-1] for g in solid.ngons],
+                 solid.tri_uvs[:, ::-1] if solid.tri_uvs is not None and len(solid.tri_uvs) else solid.tri_uvs,
+                 None if solid.ngon_uvs is None else [u[::-1] for u in solid.ngon_uvs],
+                 {k: set(v) for k, v in solid.tags.items()})
 
 
 def join(solids):
-    """Put several solids into one mesh (no boolean â€” they just sit together)."""
+    """Put several solids into one mesh (no boolean — they just sit together)."""
     solids = [s for s in solids if s is not None and not s.empty]
     if not solids:
         return Solid(np.zeros((0, 3), np.float32), np.zeros((0, 4), np.int32))
-    verts, faces, tris, sharp = [], [], [], set()
-    uvs = [] if all(s.uvs is not None for s in solids) else None
+    verts, faces, tris, ngons, sharp, tags = [], [], [], [], set(), {}
+    with_uv = all(s.has_uvs() for s in solids)
+    uvs, tri_uvs, ngon_uvs = [], [], []
     offset = 0
     for s in solids:
         verts.append(s.verts)
         faces.append(s.faces + offset)
         tris.append(s.tris + offset)
-        if uvs is not None:
-            uvs.append(s.uvs)
+        ngons += [g + offset for g in s.ngons]
+        if with_uv:
+            if len(s.faces):
+                uvs.append(s.uvs)
+            if len(s.tris):
+                tri_uvs.append(s.tri_uvs)
+            ngon_uvs += list(s.ngon_uvs or [])
         for a, b in s.sharp:
             sharp.add(_pair(a + offset, b + offset))
+        for name, pairs in s.tags.items():
+            tags.setdefault(name, set()).update(_pair(a + offset, b + offset) for a, b in pairs)
         offset += len(s.verts)
-    return Solid(np.vstack(verts), np.vstack(faces),
-                 np.vstack(uvs) if uvs else None, sharp, np.vstack(tris))
+    faces, tris = np.vstack(faces), np.vstack(tris)
+    return Solid(np.vstack(verts), faces,
+                 (np.vstack(uvs) if uvs else np.zeros((0, 4, 2), np.float32)) if with_uv else None,
+                 sharp, tris, ngons,
+                 (np.vstack(tri_uvs) if tri_uvs else np.zeros((0, 3, 2), np.float32)) if with_uv else None,
+                 ngon_uvs if with_uv else None, tags)
 
 
 def transform(solid, move=(0, 0, 0), rotate=(0, 0, 0), scale=(1, 1, 1)):
@@ -686,10 +1149,10 @@ def transform(solid, move=(0, 0, 0), rotate=(0, 0, 0), scale=(1, 1, 1)):
         a, b = verts[:, i].copy(), verts[:, j].copy()
         verts[:, i], verts[:, j] = a * c - b * s, a * s + b * c
     verts += np.asarray(move, float)
-    flipped = np.prod(np.asarray(scale, float)) < 0
-    faces = solid.faces[:, ::-1] if flipped else solid.faces
-    tris = solid.tris[:, ::-1] if flipped else solid.tris
-    return Solid(verts, faces, solid.uvs, set(solid.sharp), tris)
+    out = solid.copy(verts)
+    if np.prod(np.asarray(scale, float)) < 0:
+        out = _flipped(out)
+    return out
 
 
 def array(solid, count, move=(0, 0, 0), rotate=(0, 0, 0), scale=(1, 1, 1), around=None):
@@ -697,7 +1160,7 @@ def array(solid, count, move=(0, 0, 0), rotate=(0, 0, 0), scale=(1, 1, 1), aroun
     count = int(count)
     if count < 1:
         raise ExprError("an array needs a count of at least 1")
-    each = len(solid.faces) + len(solid.tris)
+    each = len(solid.faces) + len(solid.tris) + len(solid.ngons)
     if count * max(each, 1) > MAX_FACES:
         raise ExprError(f"{count} copies would be about {count * each:,} faces")
     copies = []
@@ -712,3 +1175,26 @@ def array(solid, count, move=(0, 0, 0), rotate=(0, 0, 0), scale=(1, 1, 1), aroun
                                     rotate=tuple(r * i for r in rotate),
                                     scale=tuple(s ** i for s in scale)))
     return join(copies)
+
+
+def place(solid, positions):
+    """A copy of the solid at each position: bolt holes, feet, rivets, vents."""
+    positions = [tuple(float(c) for c in p) for p in positions]
+    if not positions:
+        raise ExprError("`at` needs at least one position")
+    each = len(solid.faces) + len(solid.tris) + len(solid.ngons)
+    if len(positions) * max(each, 1) > MAX_FACES:
+        raise ExprError(f"{len(positions)} copies would be about {len(positions) * each:,} faces")
+    return join([transform(solid, move=p) for p in positions])
+
+
+def mirror(solid, axes):
+    """The solid plus its mirror image across each axis named (`x` mirrors across the YZ
+    plane). Mirrored copies are rewound so they still face outward."""
+    out = [solid]
+    for axis in str(axes).lower():
+        if axis not in "xyz":
+            raise ExprError(f"mirror takes x, y or z (got {axis!r})")
+        flip = tuple(-1.0 if a == axis else 1.0 for a in "xyz")
+        out = out + [transform(s, scale=flip) for s in out]
+    return join(out)

@@ -587,7 +587,7 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
     os.replace(partial, target)
     solid = shape.build()
     return {"ok": True, "path": target, "bytes": len(html), "sliders": [p[0] for p in shape.params],
-            "faces": len(solid.faces) + len(solid.tris), "notes": notes}
+            "faces": len(solid.faces) + len(solid.tris) + len(solid.ngons), "notes": notes}
 
 
 _STYLE = TEMPLATE[TEMPLATE.index("<style>"):TEMPLATE.index("</style>") + len("</style>")]
@@ -696,8 +696,9 @@ function geometry(solid) {
       const len = Math.hypot(x, y, z) || 1;
       return [x / len, y / len, z / len];
     });
-    for (let k = 1; k < f.length - 1; k++) for (const c of [0, k, k + 1]) {
-      const q = P(f[c]);
+    // ear clipping, so a concave flat end (an L, a letter) is filled correctly
+    for (const tri of CodeShapes.triangulate(v, f)) for (const vi of tri) {
+      const c = f.indexOf(vi), q = P(vi);
       pos.push(q[0], q[1], q[2]); nor.push(corner[c][0], corner[c][1], corner[c][2]);
     }
   });
@@ -728,7 +729,7 @@ function build() {
     const mesh = new THREE.Mesh(geometry(part.solid), material(part.name));
     mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = part.name;
     holder.add(mesh);
-    faces += part.solid.quads.length / 4 + part.solid.tris.length / 3;
+    faces += part.solid.faceCount;
   }
   const box = new THREE.Box3().setFromObject(holder);
   if (!box.isEmpty()) {

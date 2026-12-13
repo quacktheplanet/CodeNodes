@@ -111,7 +111,7 @@ def main():
     for values in ({"height": 0.5}, {"height": 0.75, "shade_r": 0.3}, {"height": 0.2, "stem_r": 0.03}):
         solid = parse(TEMPLATE).build(values)
         size = solid.verts.max(axis=0) - solid.verts.min(axis=0)
-        expect.append({"values": values, "faces": len(solid.faces) + len(solid.tris),
+        expect.append({"values": values, "faces": len(solid.faces) + len(solid.tris) + len(solid.ngons),
                        "size": [float(size[0]), float(size[2]), float(size[1])]})
     with open(os.path.join(folder, "lamp_expected.json"), "w", encoding="utf-8") as fh:
         json.dump(expect, fh)

@@ -2,13 +2,15 @@
 
     param height 0.30  0.05 1.0      # a slider, like @param elsewhere in CodeNodes; this comment is its tooltip
     param shade  0.16
+    let   rim = shade * 0.45         # a worked-out value (not a slider)
+    detail normal                    # how finely curves are cut: draft, normal, fine, or a tolerance in metres
 
     part shade                       # a named part; parts are joined at the end
       profile
-        move  shade * 0.45, height
-        line  shade, height * 0.45
-        curve x = shade * (1 - 0.35 * t)  y = height * 0.45 * (1 - t)  steps 24
-      revolve segments 64
+        move  rim, height
+        line  shade, height * 0.45   as lip     # `as` names the edge this corner traces
+        curve x = shade * (1 - 0.35 * t)  y = height * 0.45 * (1 - t)
+      revolve                        # no segment count: worked out from `detail`
       shell 0.004                    # give it thickness
 
     part base
@@ -19,19 +21,37 @@
         line 0.10, 0.02
         line 0, 0.02
         close
-      revolve segments 64
+      revolve segments 64            # a count given is a count kept
+
+    part feet
+      profile
+        ...
+      extrude 0.01
+      at (0.06, 0, 0), (-0.03, 0.052, 0), (-0.03, -0.052, 0)    # a copy at each spot
+      mirror x                                                    # and its mirror image
+
+    finish
+      bevel lip 0.001                # bevel just the named edges...
+      bevel vertical 0.002 segments 3        # ...or picked by where they are
+      bevel cut 0.0005               # ...or the rims a subtract left behind
 
 Every number can be maths (`height * 0.45`, `sin(t * tau)`), so a shape is a formula,
 not a list of coordinates. Nothing here can run code: the words below are the whole
 language, and numbers go through the expression evaluator.
+
+How finely things are cut is worked out once, at the sliders' defaults, and then kept:
+moving a slider reshapes each part without changing its topology (the booleans between
+parts can still cut differently).
 """
 
 from __future__ import annotations
 
 import re
 
+import numpy as np
+
 from . import solids
-from .expr import ExprError, evaluate, integer, number
+from .expr import FUNCTIONS, CONSTANTS, ExprError, evaluate, integer, number
 
 VECTOR_WORDS = ("move", "rotate", "scale", "offset")
 
@@ -52,14 +72,14 @@ def tokenise(line):
 
 # Keywords whose value is one plain word; everything else takes an expression, which
 # runs on until the next keyword.
-SINGLE_WORD = {"axis", "around", "clockwise", "cap"}
+SINGLE_WORD = {"axis", "around", "clockwise", "cap", "as"}
 
 # What each command accepts. Knowing this is what lets `move shade_r * 0.45, height`
 # keep "height" as maths while `array 6 around z` reads "around z" as a keyword.
 KEYWORDS = {
-    "move": (), "line": (),
-    "arc": ("radius", "steps", "clockwise"),
-    "curve": ("x", "y", "z", "steps"),
+    "move": ("as",), "line": ("as",),
+    "arc": ("radius", "steps", "clockwise", "as"),
+    "curve": ("x", "y", "z", "steps", "as"),
     "helix": ("radius", "pitch", "turns", "steps", "start"),
     "revolve": ("segments", "degrees", "angle", "axis", "cap"),
     "extrude": ("depth", "steps", "axis", "taper", "cap"),
@@ -69,13 +89,36 @@ KEYWORDS = {
     "array": ("count", "around", "x", "y", "z"),
     "shell": ("thickness",), "smooth": (), "close": (),
     "bevel": ("width", "segments", "shape", "angle"),
+    "at": (), "mirror": (),
 }
 
 PART_MODES = ("add", "subtract", "intersect")
 PROFILE_WORDS = ("move", "line", "arc", "curve", "close", "shell")
 PATH_WORDS = ("move", "line", "curve", "helix")
 SOLID_WORDS = ("revolve", "extrude", "sweep", "loft", "translate", "rotate", "scale",
-               "array", "smooth", "bevel")
+               "array", "smooth", "bevel", "at", "mirror")
+
+# How finely to cut curves when no count is given: the most a facet may stray from the
+# true curve, as a fraction of the whole shape's size. `classic` is the old fixed counts.
+DETAIL_PRESETS = {"draft": 0.003, "normal": 0.001, "fine": 0.0003}
+CLASSIC = {"segments": 48, "arc": 12, "curve": 24, "path": 32}
+DRAFT = {"segments": 8, "arc": 2, "curve": 8, "path": 8}
+
+# Edge sets a bevel can pick by name, besides the names given with `as` and part names.
+SELECTORS = {
+    "all": "every sharp edge (the same as giving no name)",
+    "sharp": "every edge where the surface really turns",
+    "vertical": "sharp edges running up and down (along Z)",
+    "horizontal": "sharp edges lying flat (across Z)",
+    "top": "sharp edges around faces that look up",
+    "bottom": "sharp edges around faces that look down",
+    "convex": "outside corners",
+    "concave": "inside corners",
+    "cap": "the edges around flat ends of adding parts (an extrude, sweep, loft or part turn)",
+    "cut": "the rims a subtract or intersect left behind",
+    "join": "the seams where two adding parts meet",
+}
+AFTER_BOOLEANS = {"cut", "join"}
 
 
 def split_args(text, keywords=()):
@@ -137,54 +180,218 @@ def split_args(text, keywords=()):
     return positional, named
 
 
-class Part:
-    """One piece of a shape: its solid, how it combines, and any bevel asked for."""
+def _groups(text):
+    """`(1, 2, 3), (a, sin(b), c)` -> [["1", "2", "3"], ["a", "sin(b)", "c"]]; a bare
+    `1, 2, 3` is one group. Commas inside a function's brackets stay with it."""
+    groups, depth, start, current, inside = [], 0, 0, [], False
+    text = text.strip()
+    if "(" not in text or not text.startswith("("):
+        return [[p.strip() for p in _top_level_split(text)]] if text else []
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+            if depth == 1:
+                start, current, inside = i + 1, [], True
+                continue
+        elif ch == ")":
+            depth -= 1
+            if depth == 0 and inside:
+                current.append(text[start:i].strip())
+                groups.append(current)
+                inside = False
+                continue
+        elif ch == "," and depth == 1:
+            current.append(text[start:i].strip())
+            start = i + 1
+    if depth != 0:
+        raise ExprError("the brackets don't match")
+    return groups
 
-    __slots__ = ("name", "mode", "solid", "bevel")
+
+def _top_level_split(text):
+    out, depth, start = [], 0, 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            out.append(text[start:i])
+            start = i + 1
+    out.append(text[start:])
+    return [p for p in out if p.strip()]
+
+
+class Part:
+    """One piece of a shape: its solid, how it combines, and any bevels asked for.
+
+    `bevels` is every bevel the part asks for, in order; `bevel` is the first (or None),
+    as it was when a part could only have one."""
+
+    __slots__ = ("name", "mode", "solid", "bevels")
 
     def __init__(self, name, mode, solid, bevel=None):
-        self.name, self.mode, self.solid, self.bevel = name, mode, solid, bevel
+        self.name, self.mode, self.solid = name, mode, solid
+        self.bevels = list(bevel) if isinstance(bevel, (list, tuple)) else ([bevel] if bevel else [])
+
+    @property
+    def bevel(self):
+        return self.bevels[0] if self.bevels else None
 
     def __repr__(self):
         return f"Part({self.name!r}, {self.mode}, {self.solid})"
 
 
-class Shape:
-    """A parsed shape: its sliders, its parts, and what to do to the finished result."""
+class _Resolution:
+    """How finely each curve, arc and revolve without a count gets cut.
 
-    def __init__(self, params, parts, finish=None):
+    `plan` mode works the counts out from the tolerance and records them by line;
+    `use` mode reads them back, so a shape keeps its topology as sliders move;
+    `draft` mode is coarse, just to measure how big the shape is."""
+
+    def __init__(self, mode, tolerance, plan=None):
+        self.mode, self.tolerance = mode, tolerance
+        self.plan = plan if plan is not None else {}
+        self.notes = []          # (line, message) worth telling whoever wrote it
+        self.chosen = []         # (line, what, count) picked automatically
+
+    def lookup(self, line_no, kind):
+        if self.mode == "draft":
+            return DRAFT[kind] if kind not in ("curve", "path") else np.linspace(0, 1, DRAFT[kind] + 1)
+        if self.mode == "use" and line_no in self.plan:
+            return self.plan[line_no]
+        return None
+
+    def record(self, line_no, kind, value):
+        if self.mode != "plan":
+            return
+        self.plan[line_no] = value
+        count = len(value) - 1 if isinstance(value, np.ndarray) else int(value)
+        self.chosen.append((line_no, kind, count))
+
+    def note(self, line_no, message):
+        if self.mode == "plan":
+            self.notes.append((line_no, message))
+
+
+class Shape:
+    """A parsed shape: its sliders, worked-out values, parts, and what to do at the end."""
+
+    def __init__(self, params, parts, finish=None, lets=None, detail=None):
         self.params = params            # [(name, default, min, max)]
         self.parts = parts              # [(name, mode, [operations])]
         self.finish = finish or []      # operations applied to the joined result
+        self.lets = lets or []          # [(name, expression, line)]
+        self.detail = detail            # (text, line) or None for `normal`
+        self._cache = None
+        self.info = {}
 
     def values(self, overrides=None):
         scope = {name: default for name, default, _lo, _hi in self.params}
         for key, value in (overrides or {}).items():
             if key in scope:
                 scope[key] = float(value)
+        for name, source, line_no in self.lets:
+            try:
+                scope[name] = number(source, scope, name=name)
+            except ExprError as exc:
+                _fail(line_no, str(exc))
         return scope
+
+    # -- resolution -------------------------------------------------------------------
+    def tolerance(self):
+        """(tolerance in metres or None for classic counts, how it was arrived at)."""
+        return self._resolution()[1], self._resolution()[3]
+
+    def _detail(self):
+        if self.detail is None:
+            return "relative", DETAIL_PRESETS["normal"], "normal"
+        text, line_no = self.detail
+        word = text.strip().lower()
+        if word == "classic":
+            return "classic", None, "classic"
+        if word in DETAIL_PRESETS:
+            return "relative", DETAIL_PRESETS[word], word
+        try:
+            value = number(text, self.values(), name="detail")
+        except ExprError as exc:
+            _fail(line_no, str(exc))
+        if value <= 0:
+            _fail(line_no, "detail is the most a facet may stray from the true curve, in metres; "
+                           "it has to be above 0 (or say draft, normal, fine or classic)")
+        return "absolute", value, f"{value:g} m"
+
+    def _resolution(self):
+        """Worked out once, at the defaults: (plan, tolerance, parts at defaults, how)."""
+        if self._cache is not None:
+            return self._cache
+        kind, value, label = self._detail()
+        scope = self.values()
+        if kind == "classic":
+            parts = [Part(n, m, *_build_part(n, m, ops, scope, None)) for n, m, ops in self.parts]
+            self._cache = ({}, None, parts, label, [], [])
+            return self._cache
+        if kind == "relative":
+            draft = _Resolution("draft", None)
+            lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+            for n, m, ops in self.parts:
+                solid, _ = _build_part(n, m, ops, scope, draft)
+                if len(solid.verts):
+                    lo = np.minimum(lo, solid.verts.min(axis=0))
+                    hi = np.maximum(hi, solid.verts.max(axis=0))
+            size = float((hi - lo).max()) if np.isfinite(lo).all() else 1.0
+            tolerance = value * (size or 1.0)
+            label = f"{label} ({tolerance * 1000:.3g} mm on a {size:.3g} m shape)"
+        else:
+            tolerance = value
+        res = _Resolution("plan", tolerance)
+        parts = [Part(n, m, *_build_part(n, m, ops, scope, res)) for n, m, ops in self.parts]
+        self._cache = (res.plan, tolerance, parts, label, res.chosen, res.notes)
+        return self._cache
 
     def build_parts(self, overrides=None):
         """Every part as a Part. Booleans and bevels are described, not applied —
         those need Blender's solvers, so `shape_build` does them."""
+        plan, tolerance, at_defaults, label, chosen, notes = self._resolution()
+        self.info = {"detail": label, "tolerance": tolerance, "chosen": chosen, "notes": notes}
+        defaults = {name: default for name, default, _lo, _hi in self.params}
+        if not overrides or all(abs(float(overrides.get(k, v)) - v) < 1e-15 for k, v in defaults.items()):
+            return [Part(p.name, p.mode, p.solid.copy(), list(p.bevels)) for p in at_defaults]
         scope = self.values(overrides)
-        out = []
-        for name, mode, ops in self.parts:
-            solid, bevel = _build_part(name, ops, scope)
-            out.append(Part(name, mode, solid, bevel))
-        return out
+        res = _Resolution("use", tolerance, plan) if tolerance is not None else None
+        return [Part(n, m, *_build_part(n, m, ops, scope, res)) for n, m, ops in self.parts]
 
     def finish_options(self, overrides=None):
-        """What to do once the parts are combined: bevel, smooth."""
+        """What to do once the parts are combined: bevels, smooth."""
         scope = self.values(overrides)
-        options = {}
+        options = {"bevels": []}
+        allowed = set(SELECTORS) | self.tag_names() | {name for name, _m, _o in self.parts}
         for word, rest, line_no in self.finish:
-            positional, named = split_args(rest, KEYWORDS.get(word, ()))
             if word == "bevel":
-                options["bevel"] = _bevel_options(positional, named, scope, line_no)
+                bevel = _bevel_options(rest, scope, line_no)
+                _check_selectors(bevel, allowed)
+                options["bevels"].append(bevel)
             elif word == "smooth":
                 options["smooth"] = True
+            elif word == "normals":
+                options["normals"] = rest.strip().lower()
+        if options["bevels"]:
+            options["bevel"] = options["bevels"][0]
+        else:
+            del options["bevels"]
         return options
+
+    def tag_names(self):
+        """Edge names given with `as` anywhere in the shape."""
+        names = set()
+        for _n, _m, ops in self.parts:
+            for word, rest, _line in ops:
+                if word == "profile":
+                    for _w, r, _l in rest:
+                        found = re.search(r"\bas\s+([A-Za-z_]\w*)", r)
+                        if found:
+                            names.add(found.group(1))
+        return names
 
     def build(self, overrides=None):
         """The whole shape as one solid, joining the parts.
@@ -195,9 +402,13 @@ class Shape:
         return solids.join([p.solid for p in self.build_parts(overrides)])
 
 
+RESERVED = ("t", "pi", "tau", "e")
+
+
 def parse(source):
     """Text -> Shape. Raises ShapeError with a line number."""
-    params, parts, finish = [], [], []
+    params, parts, finish, lets = [], [], [], []
+    detail = None
     current = None                       # (name, mode, [ops])
     block = None                         # the profile or path being written into
     in_finish = False
@@ -215,10 +426,13 @@ def parse(source):
             continue
 
         if in_finish:
-            if word in ("bevel", "smooth"):
+            if word in ("bevel", "smooth", "normals"):
+                if word == "normals" and rest.strip().lower() not in ("weighted", "smooth"):
+                    _fail(line_no, "normals takes `weighted` (the default: flat faces stay flat next "
+                                   "to bevels) or `smooth` (plain averaged normals)")
                 finish.append((word, rest, line_no))
                 continue
-            _fail(line_no, f"after `finish` only bevel and smooth make sense, not '{word}'")
+            _fail(line_no, f"after `finish` only bevel, smooth and normals make sense, not '{word}'")
 
         if word == "param":
             bits = rest.split()
@@ -229,7 +443,7 @@ def parse(source):
                 _fail(line_no, f"'{name}' is not a usable name")
             if name in seen:
                 _fail(line_no, f"'{name}' is declared twice")
-            if name in ("t", "pi", "tau", "e"):
+            if name in RESERVED:
                 _fail(line_no, f"'{name}' is reserved")
             seen.add(name)
             try:
@@ -239,6 +453,25 @@ def parse(source):
             except ExprError as exc:
                 _fail(line_no, str(exc))
             params.append((name, default, lo, hi))
+            continue
+
+        if word == "let":
+            found = re.match(r"^\s*([A-Za-z_]\w*)\s*=\s*(.+)$", rest)
+            if not found:
+                _fail(line_no, "let gives a name to some maths: `let rim = radius * 0.9`")
+            name, expression = found.group(1), found.group(2).strip()
+            if name in seen:
+                _fail(line_no, f"'{name}' is declared twice")
+            if name in RESERVED or name in FUNCTIONS:
+                _fail(line_no, f"'{name}' is reserved")
+            seen.add(name)
+            lets.append((name, expression, line_no))
+            continue
+
+        if word == "detail":
+            if not rest.strip():
+                _fail(line_no, "detail takes draft, normal, fine, classic, or a tolerance in metres")
+            detail = (rest.strip(), line_no)
             continue
 
         if word == "part":
@@ -259,6 +492,12 @@ def parse(source):
         if word in ("profile", "path"):
             block = (word, [])
             current[2].append((word, block[1], line_no))
+            flag = rest.strip().lower()
+            if flag == "keep" and word == "profile":
+                block[1].append(("keep", "", line_no))
+            elif flag:
+                _fail(line_no, f"'{word}' takes nothing after it" +
+                      (" except `keep`" if word == "profile" else ""))
             continue
 
         if word in PROFILE_WORDS or word in PATH_WORDS:
@@ -275,12 +514,12 @@ def parse(source):
             block = None
             continue
 
-        _fail(line_no, f"'{word}' is not a shape command. Try: param, part, finish, profile, path, "
-                       + ", ".join(sorted(set(PROFILE_WORDS + PATH_WORDS + SOLID_WORDS))))
+        _fail(line_no, f"'{word}' is not a shape command. Try: param, let, detail, part, finish, "
+                       "profile, path, " + ", ".join(sorted(set(PROFILE_WORDS + PATH_WORDS + SOLID_WORDS))))
 
     if not parts:
         raise ShapeError("nothing to build: describe a profile and a revolve or extrude")
-    return Shape(params, parts, finish)
+    return Shape(params, parts, finish, lets, detail)
 
 
 def _vector(positional, named, scope, default=(0.0, 0.0, 0.0), line_no=0):
@@ -300,20 +539,52 @@ def _vector(positional, named, scope, default=(0.0, 0.0, 0.0), line_no=0):
                  for k, d in zip(("x", "y", "z"), default))
 
 
-def _bevel_options(positional, named, scope, line_no):
-    width = positional[0] if positional else named.get("width")
-    if width is None:
-        _fail(line_no, "bevel needs a width, e.g. `bevel 0.002 segments 2`")
-    return {"width": number(width, scope, "bevel width"),
-            "segments": integer(named.get("segments", 2), scope, "segments", 1, 64),
-            "shape": number(named.get("shape", 0.5), scope, "shape"),
-            "angle": number(named.get("angle", 30.0), scope, "angle")}
+def _check_selectors(bevel, allowed):
+    unknown = [s for s in bevel["select"] if s not in allowed]
+    if unknown:
+        names = sorted(allowed - {"all"})
+        _fail(bevel["line"], f"no edges are called '{unknown[0]}'. A bevel can pick: " + ", ".join(names))
+
+
+def _bevel_options(rest, scope, line_no):
+    """`bevel [names...] width [segments n] [shape s] [angle a]`. Leading words that are
+    not names in scope pick which edges (by `as` name, part name or a SELECTORS word);
+    with none, every sharp edge is bevelled, as before."""
+    positional, named = split_args(rest, KEYWORDS["bevel"])
+    head = positional[0] if positional else ""
+    if len(positional) > 1:
+        head = ", ".join(positional)
+    select = []
+    while True:
+        found = re.match(r"^\s*([A-Za-z_]\w*)\b(.*)$", head)
+        if not found:
+            break
+        token, remainder = found.group(1), found.group(2)
+        if token in scope or token in FUNCTIONS or token in CONSTANTS or token == "t" \
+                or remainder.lstrip().startswith(("(", "*", "/", "+", "-", "%")):
+            break
+        select.append(token)
+        head = remainder
+    width = head.strip() or named.get("width")
+    if not width:
+        _fail(line_no, "bevel needs a width, e.g. `bevel 0.002 segments 2` or `bevel vertical 0.002`")
+    try:
+        return {"width": number(width, scope, "bevel width"),
+                "segments": integer(named.get("segments", 2), scope, "segments", 1, 64),
+                "shape": number(named.get("shape", 0.5), scope, "shape"),
+                "angle": number(named.get("angle", 30.0), scope, "angle"),
+                "select": [s for s in select if s != "all"],
+                "line": line_no}
+    except ShapeError:
+        raise
+    except ExprError as exc:
+        _fail(line_no, str(exc))
 
 
 PATH_KEYWORDS = dict(KEYWORDS, line=("steps",))     # a path's straight run can be divided
 
 
-def _build_path(ops, scope):
+def _build_path(ops, scope, res=None, share=0.5):
     path = solids.Path()
     for word, rest, line_no in ops:
         positional, named = split_args(rest, PATH_KEYWORDS.get(word, ()))
@@ -331,8 +602,15 @@ def _build_path(ops, scope):
                 if missing:
                     _fail(line_no, "a path curve needs x, y and z, e.g. "
                                    "`curve x = cos(t*tau)  y = sin(t*tau)  z = t  steps 64`")
-                path.curve(named["x"], named["y"], named["z"],
-                           steps=integer(named.get("steps", 32), scope, "steps", 1, 8192), scope=scope)
+                if "steps" in named or res is None:
+                    path.curve(named["x"], named["y"], named["z"],
+                               steps=integer(named.get("steps", CLASSIC["path"]), scope, "steps", 1, 8192),
+                               scope=scope)
+                else:
+                    t = res.lookup(line_no, "path")
+                    path.curve(named["x"], named["y"], named["z"], steps=None, scope=scope, t=t,
+                               tolerance=res.tolerance * share)
+                    res.record(line_no, "path curve", path.chosen)
             elif word == "helix":
                 for need in ("radius", "pitch", "turns"):
                     if need not in named:
@@ -350,9 +628,27 @@ def _build_path(ops, scope):
     return path
 
 
-def _build_profile(ops, scope):
+def _point_name(named, line_no):
+    name = named.get("as")
+    if name is None:
+        return None
+    if not re.match(r"^[A-Za-z_]\w*$", name):
+        _fail(line_no, f"'{name}' can't name an edge: use letters, digits and _")
+    if name in SELECTORS:
+        _fail(line_no, f"'{name}' already means {SELECTORS[name]}; pick another name")
+    return name
+
+
+def _build_profile(ops, scope, res=None, share=1.0):
+    """`share` is the part of the tolerance this profile may use: a curved profile that is
+    then spun or swept shares the budget with the spin, so the two errors can't add up to
+    more than `detail` allows."""
     p = solids.Profile()
+    tolerance = None if res is None or res.tolerance is None else res.tolerance * share
     for word, rest, line_no in ops:
+        if word == "keep":
+            p.keep = True
+            continue
         positional, named = split_args(rest, KEYWORDS.get(word, ()))
         try:
             if word == "shell":
@@ -366,22 +662,34 @@ def _build_profile(ops, scope):
                 if len(positional) != 2:
                     _fail(line_no, f"'{word}' needs two numbers: `{word} x, y`")
                 x, y = (number(v, scope, name=word) for v in positional)
-                (p.move if word == "move" else p.line)(x, y)
+                (p.move if word == "move" else p.line)(x, y, name=_point_name(named, line_no))
             elif word == "arc":
                 if len(positional) != 2:
                     _fail(line_no, "'arc' needs `arc x, y radius r`")
                 if "radius" not in named:
                     _fail(line_no, "'arc' needs a radius, e.g. `arc 0.1, 0.02 radius 0.014`")
                 x, y = (number(v, scope, name="arc") for v in positional)
-                p.arc(x, y, number(named["radius"], scope, name="radius"),
-                      steps=integer(named.get("steps", 12), scope, "steps", 2, 4096),
-                      clockwise=str(named.get("clockwise", "")).lower() in ("1", "true", "yes"))
+                if "steps" in named or res is None:
+                    steps = integer(named.get("steps", CLASSIC["arc"]), scope, "steps", 2, 4096)
+                else:
+                    steps = res.lookup(line_no, "arc")
+                p.arc(x, y, number(named["radius"], scope, name="radius"), steps=steps,
+                      clockwise=str(named.get("clockwise", "")).lower() in ("1", "true", "yes"),
+                      name=_point_name(named, line_no), tolerance=tolerance)
+                if res is not None and "steps" not in named:
+                    res.record(line_no, "arc", p.chosen)
             elif word == "curve":
                 if "x" not in named or "y" not in named:
                     _fail(line_no, "'curve' needs x and y, e.g. `curve x = r*t  y = h*t  steps 24`")
-                p.curve(named["x"], named["y"],
-                        steps=integer(named.get("steps", 24), scope, "steps", 1, 4096),
-                        scope=scope)
+                if "steps" in named or res is None:
+                    p.curve(named["x"], named["y"],
+                            steps=integer(named.get("steps", CLASSIC["curve"]), scope, "steps", 1, 4096),
+                            scope=scope, name=_point_name(named, line_no))
+                else:
+                    p.curve(named["x"], named["y"], steps=None, scope=scope,
+                            name=_point_name(named, line_no), t=res.lookup(line_no, "curve"),
+                            tolerance=tolerance)
+                    res.record(line_no, "curve", p.chosen)
         except ShapeError:
             raise
         except ExprError as exc:
@@ -389,20 +697,32 @@ def _build_profile(ops, scope):
     return p
 
 
-def _build_part(name, ops, scope):
+def _build_part(name, mode, ops, scope, res=None):
     profiles = []
     path = None
     solid = None
     smooth_only = False
-    bevel = None
+    bevels = []
 
+    carried = any(w in ("revolve", "sweep", "loft") for w, _r, _l in ops)
+    curved = False                         # does the newest profile have arcs or curves?
     for entry in ops:
         word, rest, line_no = entry
         if word == "profile":
-            profiles.append(_build_profile(rest, scope))
+            curved = any(w in ("arc", "curve") for w, _r, _l in rest)
+            profile = _build_profile(rest, scope, res, share=0.5 if carried and curved else 1.0)
+            profiles.append(profile)
+            if res is not None and res.mode == "plan":
+                try:
+                    dropped = profile.finish_full()[3]
+                except ExprError:
+                    dropped = 0
+                if dropped:
+                    res.note(line_no, f"part '{name}': {dropped} point{'s' if dropped != 1 else ''} "
+                                      "on a straight line dropped (they would only add rings)")
             continue
         if word == "path":
-            path = _build_path(rest, scope)
+            path = _build_path(rest, scope, res)
             continue
         profile = profiles[-1] if profiles else None
         positional, named = split_args(rest, KEYWORDS.get(word, ()))
@@ -410,10 +730,25 @@ def _build_part(name, ops, scope):
             if word == "revolve":
                 if profile is None:
                     _fail(line_no, "revolve needs a profile above it")
+                degrees = number(named.get("degrees", named.get("angle", 360)), scope, "degrees")
+                if "segments" in named or res is None:
+                    segments = integer(named.get("segments", CLASSIC["segments"]), scope, "segments", 3, 4096)
+                    if res is not None and res.mode == "plan":
+                        want = solids.revolve_segments(profile.finish()[0], degrees, res.tolerance)
+                        if segments > 2 * want and segments - want >= 16:
+                            res.note(line_no, f"part '{name}': segments {segments} is more than this "
+                                              f"size needs at this detail ({want} would do)")
+                        elif segments * 2 < want:
+                            res.note(line_no, f"part '{name}': segments {segments} will look faceted "
+                                              f"at this detail ({want} would be smooth)")
+                else:
+                    segments = res.lookup(line_no, "segments")
+                    if segments is None:
+                        segments = solids.revolve_segments(profile.finish()[0], degrees,
+                                                           res.tolerance * (0.5 if curved else 1.0))
+                    res.record(line_no, "segments", segments)
                 solid = solids.revolve(
-                    profile,
-                    segments=integer(named.get("segments", 48), scope, "segments", 3, 4096),
-                    degrees=number(named.get("degrees", named.get("angle", 360)), scope, "degrees"),
+                    profile, segments=segments, degrees=degrees,
                     axis=named.get("axis", "z"),
                     cap=str(named.get("cap", "yes")).lower() not in ("0", "no", "false"))
                 profile = None
@@ -450,7 +785,12 @@ def _build_part(name, ops, scope):
                     cap=str(named.get("cap", "yes")).lower() not in ("0", "no", "false"))
                 profiles = []
             elif word == "bevel":
-                bevel = _bevel_options(positional, named, scope, line_no)
+                bevel = _bevel_options(rest, scope, line_no)
+                late = [s for s in bevel["select"] if s in AFTER_BOOLEANS]
+                if late:
+                    _fail(line_no, f"'{late[0]}' edges only exist once parts are combined: "
+                                   "put this bevel under `finish`")
+                bevels.append(bevel)
             elif word in ("translate", "rotate", "scale"):
                 if solid is None:
                     _fail(line_no, f"{word} needs something to act on")
@@ -469,6 +809,28 @@ def _build_part(name, ops, scope):
                 if around is None and step == (0.0, 0.0, 0.0):
                     _fail(line_no, "array needs a direction (x, y or z) or `around z`")
                 solid = solids.array(solid, count, move=step, around=around)
+            elif word == "at":
+                if solid is None:
+                    _fail(line_no, "at needs something to place")
+                try:
+                    groups = _groups(rest)
+                except ExprError as exc:
+                    _fail(line_no, str(exc))
+                if not groups:
+                    _fail(line_no, "at needs positions: `at (0.1, 0, 0), (-0.1, 0, 0)`")
+                spots = []
+                for g in groups:
+                    if len(g) != 3:
+                        _fail(line_no, f"each position needs x, y and z (got {len(g)} numbers)")
+                    spots.append(tuple(number(v, scope, name="position") for v in g))
+                solid = solids.place(solid, spots)
+            elif word == "mirror":
+                if solid is None:
+                    _fail(line_no, "mirror needs something to mirror")
+                axes = "".join(rest.replace(",", " ").split()).lower()
+                if not axes or any(a not in "xyz" for a in axes):
+                    _fail(line_no, "mirror takes the axes to mirror across: `mirror x`, `mirror x y`")
+                solid = solids.mirror(solid, axes)
             elif word == "smooth":
                 smooth_only = True
         except ShapeError:
@@ -481,7 +843,9 @@ def _build_part(name, ops, scope):
                          "sweep or loft")
     if smooth_only:
         solid.sharp = set()
-    return solid, bevel
+    for bevel in bevels:                 # names have to exist on this part
+        _check_selectors(bevel, (set(SELECTORS) - AFTER_BOOLEANS) | set(solid.tags))
+    return solid, (bevels or None)
 
 
 TEMPLATE = """\
