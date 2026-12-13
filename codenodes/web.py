@@ -304,7 +304,9 @@ def _escape(text):
     return (str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
 
-TEMPLATE = r"""<meta charset="utf-8">
+TEMPLATE = r"""<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
@@ -548,7 +550,7 @@ MANIFOLD_JS = "https://cdn.jsdelivr.net/npm/manifold-3d@4.0.0/manifold.js"
 
 
 def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.72, 0.7, 0.66),
-               roughness=0.45, metalness=0.0, values=None, manifold_url=MANIFOLD_JS):
+               roughness=0.45, metalness=0.0, values=None, manifold_url=MANIFOLD_JS, examples=None):
     """Write a page that rebuilds a shape in the browser as its sliders move.
 
     values: slider values to start from (what was tuned in Blender), by name.
@@ -556,7 +558,8 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
     cut another part (subtract, intersect) are cut in the browser by Manifold (the same
     engine `shapes.csg` uses), loaded from `manifold_url`. Rounds and chamfers are part of
     the profiles, so they show; bevels picked under `finish` are Blender's and are left off,
-    and the page says so.
+    and the page says so. examples: more models to pick from on the page, as
+    [(title, subtitle, source), ...]; each must build. The page starts on `source`.
     """
     from . import shapes as shape_lang
     if not str(path).lower().endswith(".html"):
@@ -577,6 +580,14 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
             "colors": {k: [float(c) for c in v] for k, v in (colors or {}).items()},
             "roughness": float(roughness), "metalness": float(metalness), "notes": notes,
             "csg": cutting, "manifold": manifold_url}
+    if examples:
+        data["examples"] = [{"title": title, "subtitle": subtitle, "source": source}]
+        for ex_title, ex_sub, ex_source in examples:
+            try:
+                shape_lang.parse(ex_source).build_parts()
+            except shape_lang.ExprError as exc:
+                raise WebError(f"the example {ex_title!r} does not build: {exc}") from None
+            data["examples"].append({"title": ex_title, "subtitle": ex_sub, "source": ex_source})
     with open(os.path.join(os.path.dirname(__file__), "shapes", "shapes.js"), encoding="utf-8") as fh:
         engine = fh.read()
     payload = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
@@ -597,7 +608,9 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
 
 _STYLE = TEMPLATE[TEMPLATE.index("<style>"):TEMPLATE.index("</style>") + len("</style>")]
 
-SHAPE_TEMPLATE = r"""<meta charset="utf-8">
+SHAPE_TEMPLATE = r"""<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
@@ -612,6 +625,9 @@ details.src textarea:focus-visible { outline: 2px solid var(--accent); outline-o
 .err { margin-top: 6px; font-family: var(--mono); font-size: 11.5px; line-height: 1.4; color: #B4442F; }
 .err:empty { display: none; }
 .foot .buttons { display: flex; gap: 6px; }
+.pick select { width: 100%; font: inherit; font-size: 16px; font-weight: 600; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+.pick select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pick[hidden] { display: none; }
 #status { max-width: min(560px, calc(100% - 32px)); }
 </style>
 <div id="stage"></div>
@@ -620,6 +636,7 @@ details.src textarea:focus-visible { outline: 2px solid var(--accent); outline-o
     <h1 id="title"></h1>
     <p class="sub" id="subtitle"></p>
   </div>
+  <label class="pick" id="pick" hidden><select id="example" aria-label="Example model"></select></label>
   <div class="controls" id="controls"></div>
   <div class="notes" id="notes"></div>
   <details class="src" id="src"><summary>Edit the model</summary><textarea id="source" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="The model's source"></textarea><div class="err" id="err" role="alert"></div></details>
@@ -723,7 +740,7 @@ function geometry(solid) {
 
 const values = {};
 data.params.forEach((p) => { values[p.name] = p.default; });
-let framed = false, pending = false, homeView = null, last = null, fitV = 1, fitH = 1;
+let framed = false, pending = false, homeView = null, last = null, fitV = 1, fitH = 1, engineFailed = false;
 function home(centre, radius) {
   // far enough back that the whole model fits the part of the screen the panel leaves free
   if (centre) homeView = { target: centre.clone(), radius };
@@ -740,7 +757,7 @@ function loadEngine() {
   if (engine) return;
   status.hidden = false; status.textContent = "Loading the boolean engine…";
   engine = import(data.manifold).then((m) => m.default()).then((w) => { w.setup(); wasm = w; build(); })
-    .catch((e) => { status.hidden = false; status.textContent = "Could not load the boolean engine (" + (e.message || e) + ")"; });
+    .catch((e) => { engineFailed = true; build(); status.textContent = "Cuts not shown: the boolean engine didn't load (" + (e.message || e) + ")"; });
 }
 function showError(message) {
   // a mistake never clears the model: the last good one stays on screen
@@ -754,8 +771,9 @@ function build() {
   try {
     parts = shape.buildParts(values);
     if (parts.some((p) => p.mode !== "add" && !p.solid.empty)) {
-      if (!wasm) { loadEngine(); return; }       // builds again as soon as the engine is in
-      cut = CodeShapes.combine(parts, wasm);
+      if (engineFailed) parts = parts.filter((p) => p.mode === "add");   // show what we can
+      else if (!wasm) { loadEngine(); return; }  // builds again as soon as the engine is in
+      else cut = CodeShapes.combine(parts, wasm);
     }
   } catch (e) { showError(e.message); return; }
   errBox.textContent = "";
@@ -832,23 +850,37 @@ params.forEach((p, i) => {
 sliders(data.params);
 
 // edit the model: parsed as you type; sliders follow the params, keeping values you've set
+function useSource(text, fresh) {
+  let next;
+  try { next = CodeShapes.parse(text); } catch (e) { showError(e.message); return; }
+  shape = next;
+  const params = next.params.map((p) => {
+    const kept = values[p.name], keep = !fresh && typeof kept === "number" && kept >= p.min && kept <= p.max;
+    return { name: p.name, default: p.default, min: p.min, max: p.max, value: keep ? kept : p.default };
+  });
+  for (const k of Object.keys(values)) delete values[k];
+  params.forEach((p) => { values[p.name] = p.value; });
+  sliders(params.map((p) => ({ ...p, default: p.value, home: p.default })));
+  if (fresh) framed = false;
+  request();
+}
 let typing = 0;
-editor.addEventListener("input", () => {
-  clearTimeout(typing);
-  typing = setTimeout(() => {
-    let next;
-    try { next = CodeShapes.parse(editor.value); } catch (e) { showError(e.message); return; }
-    shape = next;
-    const params = next.params.map((p) => {
-      const kept = values[p.name], keep = typeof kept === "number" && kept >= p.min && kept <= p.max;
-      return { name: p.name, default: p.default, min: p.min, max: p.max, value: keep ? kept : p.default };
-    });
-    for (const k of Object.keys(values)) delete values[k];
-    params.forEach((p) => { values[p.name] = p.value; });
-    sliders(params.map((p) => ({ ...p, default: p.value, home: p.default })));
-    request();
-  }, 250);
-});
+editor.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => useSource(editor.value, false), 250); });
+
+// a page can carry several models to pick from
+const examples = data.examples || [];
+if (examples.length > 1) {
+  const pick = document.getElementById("pick"), sel = document.getElementById("example");
+  examples.forEach((ex, i) => { const o = document.createElement("option"); o.value = i; o.textContent = ex.title; sel.appendChild(o); });
+  pick.hidden = false;
+  sel.addEventListener("change", () => {
+    const ex = examples[+sel.value];
+    document.getElementById("title").textContent = ex.title;
+    document.getElementById("subtitle").textContent = ex.subtitle || "";
+    editor.value = ex.source.trim(); errBox.textContent = "";
+    useSource(ex.source, true);
+  });
+}
 editor.addEventListener("keydown", (e) => {
   if (e.key !== "Tab" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
   e.preventDefault(); editor.setRangeText("  ", editor.selectionStart, editor.selectionEnd, "end");
@@ -877,10 +909,17 @@ document.getElementById("obj").addEventListener("click", () => {
       base += v.length / 3;
     }
   }
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([out.join("\n") + "\n"], { type: "text/plain" }));
-  a.download = (data.title || "shape").replace(/[^\w .-]+/g, "").trim().replace(/\s+/g, "_") + ".obj";
-  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  const text = out.join("\n") + "\n", faces = out.filter((l) => l[0] === "f").length;
+  const save = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    a.download = (document.getElementById("title").textContent || "shape").replace(/[^\w .-]+/g, "").trim().replace(/\s+/g, "_") + ".obj";
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  // inside a frame (an embedded preview) downloads are often blocked: copy the text instead
+  if (window.self !== window.top && navigator.clipboard) {
+    navigator.clipboard.writeText(text).then(() => { status.hidden = false; status.textContent = "OBJ copied: " + faces.toLocaleString() + " faces. Paste it into a file ending .obj"; }, save);
+  } else save();
 });
 document.getElementById("reset").addEventListener("click", () => {
   inputs.forEach(([input, p, show]) => { const d = p.home !== undefined ? p.home : p.default; input.value = d; values[p.name] = d; show(); });

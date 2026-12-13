@@ -207,6 +207,24 @@ part knob
           f"the rim's {int(rim.sum())} round vertices lie on the 5 mm arc")
 
 
+def test_function_calls_in_points():
+    # a point whose maths calls a function of two numbers: the comma inside the brackets
+    # belongs to the call, not to the point
+    src = """
+part p
+  profile
+    move 0, 0
+    line 0.05 + 0.001 * atan2(1, 2), 0
+    line max(0.04, 0.03), min(0.1, 0.2)   round 0.005
+    line 0, 0.1
+  revolve
+"""
+    s = build(src)
+    v = np.asarray(s.verts, np.float64)
+    check(solids.is_closed(s) and abs(np.hypot(v[:, 0], v[:, 1]).max() - (0.05 + 0.001 * math.atan2(1, 2))) < EPS,
+          "`line 0.05 + 0.001 * atan2(1, 2), 0` reads as two numbers")
+
+
 # ---- noise ------------------------------------------------------------------------------
 
 GOLDEN = {   # the same numbers as ExpressNode's evaluator/noise.py and shapes.js

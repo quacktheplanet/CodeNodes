@@ -1179,7 +1179,18 @@ const AFTER_BOOLEANS = ["cut", "join"];
 const RESERVED = ["t", "pi", "tau", "e"];
 
 const fail = (line, message) => { throw new ShapeError(`line ${line}: ${message}`); };
-const commas = (text) => text.split(",").map((p) => p.trim()).filter(Boolean);
+function commas(text) {          // split at commas outside brackets: `atan2(a, b), 0` is two
+  const out = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "(") depth++;
+    else if (ch === ")") depth--;
+    else if (ch === "," && depth === 0) { out.push(text.slice(start, i)); start = i + 1; }
+  }
+  out.push(text.slice(start));
+  return out.map((p) => p.trim()).filter(Boolean);
+}
 const yes = (v, dflt) => !["0", "no", "false"].includes(String(v === undefined ? dflt : v).toLowerCase());
 
 function splitArgs(text, keywords = []) {

@@ -354,6 +354,22 @@ part vine
     curve x = 0.06 * cos(t * tau) * (0.7 + 0.3 * noise(t * 4))  y = 0.06 * sin(t * tau)  z = 0.1 * t + 0.01 * fract(t * 3) * step(0.5, t)
   sweep
 """, [{}, {"rough": 0.009}]),
+    "v3 function calls with commas inside points": ("""
+param s 0.07 0.04 0.11
+part pebble
+  profile
+    move s * (1 + 0.2 * (noise(1.4, 0) - 0.5)), 0
+    curve x = s * (1 + 0.2 * (noise(1.4 * cos(t * tau), 1.4 * sin(t * tau)) - 0.5)) * cos(t * tau)  y = s * 0.7 * sin(t * tau)
+    close
+  extrude 0.02 round 0.006
+part notch
+  profile
+    move atan2(1, 50), max(0.001, 0.002)
+    line 0.01, 0.002
+    line 0.01, min(0.02, 0.03)    round 0.003
+    line 0, 0.02
+  revolve
+""", [{}, {"s": 0.1}]),
     "v3 classic detail rounds": ("""
 detail classic
 part tile

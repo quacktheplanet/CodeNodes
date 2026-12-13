@@ -1,0 +1,33 @@
+# Control knob: chamfers and rounds in the profile, grip flutes and a D-shaft cut in the browser
+param dia    0.032 0.022 0.05     # Diameter
+param height 0.02 0.014 0.032     # Height
+param flutes 18 8 30              # Grip flutes
+let r = dia / 2
+let flat = 0.0019
+let half = sqrt(0.003 * 0.003 - flat * flat)
+let a0 = atan2(flat, half)
+part knob
+  profile
+    move 0, 0
+    line r, 0                 chamfer 0.0012
+    line r, height            round 0.005
+    line 0, height
+  revolve
+part flute subtract
+  profile
+    move 0.0012, 0
+    line 0, 0.0012
+    line -0.0012, 0
+    line 0, -0.0012
+    close
+  extrude height * 0.7
+  translate r + 0.0004, 0, -0.001
+  array flutes around z
+part shaft subtract
+  profile
+    move half, flat
+    line -half, flat
+    curve x = 0.003 * cos(pi - a0 + t * (pi + 2 * a0))  y = 0.003 * sin(pi - a0 + t * (pi + 2 * a0))
+    close
+  extrude height * 0.65
+  translate z -0.001

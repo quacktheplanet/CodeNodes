@@ -133,7 +133,7 @@ def split_args(text, keywords=()):
         return [], {}
     wanted = {k.lower() for k in keywords}
     if not wanted:
-        return [p.strip() for p in text.split(",") if p.strip()], {}
+        return [p.strip() for p in _top_level_split(text)], {}
 
     # A word only starts a keyword if it is outside brackets, is not the first token of
     # the previous keyword's value, and does not follow an operator. That last rule is
@@ -177,7 +177,7 @@ def split_args(text, keywords=()):
         else:
             named[word] = text[value:end].strip().rstrip(",").strip()
     head = text[:found[0][0]].strip().rstrip(",") if found else text
-    positional = [p.strip() for p in head.split(",") if p.strip()] if head else []
+    positional = [p.strip() for p in _top_level_split(head)] if head else []   # `atan2(a, b), 0` is two
     return positional, named
 
 
