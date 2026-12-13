@@ -348,10 +348,11 @@ and anything turned or extruded. Add › Mesh › **Code Shape**, or `api.code_t
 |---|---|
 | `param name default min max  # tooltip` | a slider (a comment at the end of the line is its tooltip) |
 | `let name = maths` | a worked-out value (not a slider) |
+| `def name(a, b) = maths` | your own function; a body written as a point `(x, y)` is a curve to `follow` |
 | `detail draft\|normal\|fine\|classic\|<metres>` | how finely curves are cut when no count is given |
 | `part name [add\|subtract\|intersect]` | a piece, and how it combines with the others |
-| `profile [keep]` › `move` `line` `arc` `curve` `close` `shell` | a 2D outline; `shell` gives an open one thickness; `as name` after a point names the edge it traces; `round r` / `chamfer d` after a point rounds or cuts that corner |
-| `path` › `move` `line` `curve` `helix` | a 3D route to carry a profile along |
+| `profile [keep]` › `move` `line` `arc` `curve` `follow` `spline` `repeat` `close` `shell` | a 2D outline; `follow` walks a curve def, `spline` goes smoothly through points, `repeat k n` runs the lines indented under it n times; `shell` gives an open one thickness; `as name` after a point names the edge it traces; `round r` / `chamfer d` after a point rounds or cuts that corner |
+| `path` › `move` `line` `curve` `follow` `spline` `repeat` `helix` | a 3D route to carry a profile along |
 | `revolve` `extrude` `sweep` `loft` | turn the profile(s) into a solid; `extrude depth round r` rounds both end outlines |
 | `translate` `rotate` `scale` `array` | place and repeat it: `translate 0, 0, 1` or just `translate z 1`, `rotate x 90`, `scale 2` (even) or `scale z 2` |
 | `at (x, y, z), …` / `mirror x` | a copy at each position / the mirror image |
@@ -703,6 +704,7 @@ python tests/test_shapes.py                                    # maths, the kern
 python tests/test_shapes_v2.py                                 # caps, detail, named edges, lofts, the readout (54)
 python tests/test_shape_js.py                                  # the browser's copy builds exactly what Python does (58; booleans need manifold3d + manifold-3d)
 python tests/test_shapes_v3.py                                 # rounds, chamfers, noise, booleans without Blender (44)
+python tests/test_shapes_curves.py                             # def, follow, spline, repeat (27)
 python tests/test_rpc.py                                       # the MCP wire protocol, and the MCP server matches the add-on (31)
 python tests/test_factory.py                                   # spec, planner, generators, layout, verifier, edits (129)
 blender --factory-startup --python tests/test_blender.py       # needs a window: the GPU isn't available with -b (29)
@@ -716,7 +718,7 @@ blender --factory-startup --python tests/test_agent.py         # the assistant-f
 blender --factory-startup --python tests/test_live_preview.py  # template switching stress, safe errors, the paused preview (11)
 blender --factory-startup --python tests/test_shape_blender.py # shapes as Blender objects (36)
 blender --factory-startup --python tests/test_shape_v3_blender.py # rounds through Blender's booleans, against Manifold (15)
-blender -b --factory-startup --python tests/test_shape_nodes_blender.py # Shape to Nodes builds the add-on's mesh (52)
+blender -b --factory-startup --python tests/test_shape_nodes_blender.py # Shape to Nodes builds the add-on's mesh (56)
 blender --factory-startup --python tests/test_server.py        # a real socket client against Blender (26)
 blender -b --factory-startup --python tests/test_gn.py         # Geometry Nodes as data, both ways (60)
 blender -b --factory-startup --python tests/test_gn_library.py # every capability; editing real trees (72)

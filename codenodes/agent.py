@@ -55,7 +55,10 @@ def help(kind=None):
                   "everywhere (the browser too), put `round 0.004` or `chamfer 0.002` after a profile "
                   "point, and `extrude 0.02 round 0.003` to round both end outlines. `noise(x, y, z)` "
                   "(0..1) and `voronoi(x, y, z)` in a `curve` add knurling, wear or rock faces that "
-                  "match number for number everywhere. `shape_to_nodes(name)` hands a shape over as "
+                  "match number for number everywhere. `def polar(r, a) = (r * cos(a), r * sin(a))` "
+                  "names maths (a point body is a curve: `follow` it); `spline (x, y), ...` goes "
+                  "smoothly through points; `repeat k n` runs the indented lines n times (gear teeth). "
+                  "`shape_to_nodes(name)` hands a shape over as "
                   "native Geometry Nodes (sliders on the modifier, no add-on needed). Check the readout: genus is "
                   "the number of holes through, so a part with 6 bolt holes and a bore reads genus 7."),
         "particles": ("Define `void spawn(inout Particle p)` and `void update(inout Particle p, "

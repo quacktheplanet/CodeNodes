@@ -157,6 +157,40 @@ def names_used(source):
     return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
 
 
+POINT_MATHS = ("a point (x, y) can't be used in arithmetic or a function: pick one coordinate "
+               "with [0], [1] or [2]")
+MAX_DEPTH = 32
+
+
+def _number_like(value, text):
+    if isinstance(value, tuple):
+        raise ExprError(f"{POINT_MATHS} (in {text!r})")
+    return value
+
+
+def parse_def(text):
+    """`name(a, b) = body` (or `name(a, b): body`) -> (name, [params], body tree, body text)."""
+    import re
+    found = re.match(r"^\s*([A-Za-z_]\w*)\s*\(([^)]*)\)\s*[=:]\s*(.+)$", text)
+    if not found:
+        raise ExprError("def gives maths a name: `def bump(x, w) = exp(-(x / w) ** 2)`, or a point: "
+                        "`def rim(t) = (0.05 * cos(t * tau), 0.05 * sin(t * tau))`")
+    name, params, body = found.group(1), found.group(2), found.group(3).strip()
+    params = [p.strip() for p in params.split(",") if p.strip()]
+    for prm in params:
+        if not re.match(r"^[A-Za-z_]\w*$", prm):
+            raise ExprError(f"'{prm}' is not a usable name for an input of {name}")
+    if len(set(params)) != len(params):
+        raise ExprError(f"{name} names an input twice")
+    if name in FUNCTIONS:
+        raise ExprError(f"'{name}' is already a function")
+    try:
+        tree = ast.parse(body, mode="eval")
+    except SyntaxError as exc:
+        raise ExprError(f"{body!r} is not a valid expression: {exc.msg}") from None
+    return name, params, tree.body, body
+
+
 def _walk(node, names, text):
     if isinstance(node, ast.Constant):
         if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
@@ -173,29 +207,33 @@ def _walk(node, names, text):
         op = _BINOPS.get(type(node.op))
         if op is None:
             raise ExprError(f"the operator in {text!r} isn't allowed here")
-        left, right = _walk(node.left, names, text), _walk(node.right, names, text)
+        left = _number_like(_walk(node.left, names, text), text)
+        right = _number_like(_walk(node.right, names, text), text)
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             return op(left, right)
 
     if isinstance(node, ast.UnaryOp):
         if isinstance(node.op, ast.USub):
-            return np.negative(_walk(node.operand, names, text))
+            return np.negative(_number_like(_walk(node.operand, names, text), text))
         if isinstance(node.op, ast.UAdd):
             return _walk(node.operand, names, text)
         if isinstance(node.op, ast.Not):
-            return np.logical_not(_walk(node.operand, names, text))
+            return np.logical_not(_number_like(_walk(node.operand, names, text), text))
         raise ExprError(f"that operator isn't allowed in {text!r}")
 
     if isinstance(node, ast.Call):
         if not isinstance(node.func, ast.Name):
             raise ExprError(f"only plain function calls are allowed in {text!r}")
         fn = FUNCTIONS.get(node.func.id)
+        defs = names.get("_defs") or {}
+        if fn is None and node.func.id in defs:
+            return _call_def(node, defs[node.func.id], names, text)
         if fn is None:
             raise ExprError(f"unknown function '{node.func.id}'. Available: "
-                            + ", ".join(sorted(FUNCTIONS)))
+                            + ", ".join(sorted(set(FUNCTIONS) | set(defs))))
         if node.keywords:
             raise ExprError(f"'{node.func.id}' takes plain arguments, not name=value")
-        args = [_walk(a, names, text) for a in node.args]
+        args = [_number_like(_walk(a, names, text), text) for a in node.args]
         try:
             with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
                 return fn(*args)
@@ -217,6 +255,23 @@ def _walk(node, names, text):
             result = op(result, _walk(value, names, text))
         return result
 
+    if isinstance(node, ast.Tuple):        # a point: (x, y) or (x, y, z)
+        if not 2 <= len(node.elts) <= 3:
+            raise ExprError(f"a point has two or three coordinates (in {text!r})")
+        return tuple(_number_like(_walk(e, names, text), text) for e in node.elts)
+
+    if isinstance(node, ast.Subscript):    # rim(t)[0]: one coordinate of a point
+        value = _walk(node.value, names, text)
+        index = node.slice
+        if not (isinstance(index, ast.Constant) and isinstance(index.value, int)
+                and not isinstance(index.value, bool)):
+            raise ExprError(f"pick a coordinate with [0], [1] or [2] (in {text!r})")
+        if not isinstance(value, tuple):
+            raise ExprError(f"only a point can be picked from with [{index.value}] (in {text!r})")
+        if not -len(value) <= index.value < len(value):
+            raise ExprError(f"that point has {len(value)} coordinates, so [{index.value}] isn't one (in {text!r})")
+        return value[index.value]
+
     if isinstance(node, ast.IfExp):        # a if condition else b
         return np.where(_walk(node.test, names, text),
                         _walk(node.body, names, text),
@@ -225,9 +280,29 @@ def _walk(node, names, text):
     raise ExprError(f"{type(node).__name__} isn't allowed in an expression ({text!r})")
 
 
+def _call_def(node, definition, names, text):
+    """A call to a `def`: its body, with its inputs bound to the arguments."""
+    params, body, body_text = definition
+    name = node.func.id
+    if node.keywords:
+        raise ExprError(f"'{name}' takes plain arguments, not name=value")
+    if len(node.args) != len(params):
+        raise ExprError(f"{name} takes {len(params)} input{'s' if len(params) != 1 else ''} "
+                        f"({', '.join(params)}), got {len(node.args)} in {text!r}")
+    depth = names.get("_depth", 0)
+    if depth >= MAX_DEPTH:
+        raise ExprError(f"{name} calls itself (or goes {MAX_DEPTH} calls deep), which never finishes")
+    inner = dict(names)
+    inner.update({p: _walk(a, names, text) for p, a in zip(params, node.args)})
+    inner["_depth"] = depth + 1
+    return _walk(body, inner, body_text)
+
+
 def number(source, scope=None, name="value"):
     """Evaluate to a single float, complaining if it isn't one."""
     value = evaluate(source, scope)
+    if isinstance(value, tuple):
+        raise ExprError(f"{name} is a point, not a number: pick one coordinate with [0] or [1]")
     array = np.asarray(value, dtype=float)
     if array.ndim != 0:
         raise ExprError(f"{name} must be a single number, got {array.size} values")

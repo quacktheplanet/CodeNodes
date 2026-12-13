@@ -158,7 +158,9 @@ def test_profiles_and_solids():
     check(len(pts) == 2, f"a 2000-step curve that is really a straight line keeps just its ends ({len(pts)})")
     check(raises(lambda: solids.revolve(solids.Profile().move(-1, 0).line(1, 0)), "negative x"),
           "a revolve profile crossing the axis is refused")
-    check(raises(lambda: solids.Profile().line(1, 1), "move"), "a profile must start with move")
+    opened = solids.Profile().line(0, 0).line(1, 0).line(1, 1).close()
+    check(len(opened.finish()[0]) == 3, "a line with nothing before it starts the outline (so a repeat can open one)")
+    check(raises(lambda: solids.Profile().line(1, 1).move(0, 0), "move"), "a move after the outline has started is refused")
     check(raises(lambda: solids.Profile().move(0, 0).arc(0, 0, 1), "somewhere else"),
           "an arc to the same point is refused")
     check(raises(lambda: solids.Profile().move(0, 0).arc(10, 0, 0.1), "too small"),

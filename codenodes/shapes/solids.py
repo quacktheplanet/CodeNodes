@@ -91,7 +91,10 @@ def simplify(points, tolerance):
             t = np.clip(((seg - a) * ab).sum(axis=1) / length2, 0.0, 1.0)
             diff = seg - (a + t[:, None] * ab)
         d = np.sqrt((diff * diff).sum(axis=1))
-        k = int(np.argmax(d))
+        # the first of the (near-)furthest points: on a symmetric curve several tie, and the
+        # last bit of a sine can differ between maths libraries, so a plain argmax could pick
+        # a different point in the browser than here
+        k = int(np.argmax(d >= d.max() * (1 - 1e-9) - 1e-15))
         if d[k] > tolerance:
             m = i + 1 + k
             keep[m] = True
@@ -119,6 +122,52 @@ def _eval_columns(exprs, scope, t):
 
 # ---- profiles ----------------------------------------------------------------------------
 
+def _line_of(key):
+    """A command's line number from its key (the line, or the line and its repeat rounds)."""
+    return key[0] if isinstance(key, tuple) else key
+
+
+def spline_controls(points):
+    """Control points with a mirrored one added at each end, so the curve starts and ends
+    on the first and last points heading towards their neighbours."""
+    ctrl = np.asarray(points, np.float64)
+    return np.vstack([2 * ctrl[0] - ctrl[1], ctrl, 2 * ctrl[-1] - ctrl[-2]])
+
+
+def spline_at(points, t):
+    """A centripetal Catmull-Rom spline through `points` (2D or 3D) at t in 0..1, each span
+    between neighbouring points taking an equal share of t. Centripetal: no cusps or loops
+    where points bunch up, unlike the uniform kind. (Barry and Goldman's pyramid; the same
+    arithmetic as shapes.js and the node version.)"""
+    P = spline_controls(points)
+    m = len(points) - 1
+    t = np.atleast_1d(np.asarray(t, np.float64))
+    s = np.clip(t * m, 0.0, m)
+    seg = np.minimum(np.floor(s).astype(np.int64), m - 1)
+    u = s - seg
+    return spline_span(P[seg], P[seg + 1], P[seg + 2], P[seg + 3], u)
+
+
+def spline_span(p0, p1, p2, p3, u):
+    def knot(a, b):
+        d = np.sqrt(((b - a) ** 2).sum(axis=-1))
+        return np.sqrt(np.maximum(d, 1e-12))
+    t1 = knot(p0, p1)
+    t2 = t1 + knot(p1, p2)
+    t3 = t2 + knot(p2, p3)
+    tt = t1 + u * (t2 - t1)
+
+    def lerp(a, b, ta, tb):
+        w = ((tt - ta) / (tb - ta))[..., None]
+        return a + (b - a) * w
+    a1 = lerp(p0, p1, 0.0, t1)
+    a2 = lerp(p1, p2, t1, t2)
+    a3 = lerp(p2, p3, t2, t3)
+    b1 = lerp(a1, a2, 0.0, t2)
+    b2 = lerp(a2, a3, t1, t3)
+    return lerp(b1, b2, t1, t2)
+
+
 class Profile:
     """A 2D path in the (x, y) plane. x is the radius when revolved."""
 
@@ -136,8 +185,13 @@ class Profile:
         self.origin = []
         self.arcs = {}          # line -> {"start": origin, "steps": n, "clockwise": bool}
         self.curves = {}        # line -> the t values used
+        self.splines = {}       # line -> {"start": origin or None, "t": t values, "count": points}
         self.corner_info = {}   # line -> {"prev", "at", "next": origins, "kind", "steps"}
         self.final_origin = None
+        # which points (after repeats are merged) the plan kept: points a slider later lines
+        # up are kept anyway, so the topology doesn't change (None: decide now)
+        self.planned_keep = None
+        self.kept_idx = None
 
     # -- building ---------------------------------------------------------------------
     def _mod(self, corner):
@@ -161,7 +215,7 @@ class Profile:
         return self.points[-1]
 
     def line(self, x, y, name=None, corner=None):
-        self._here("line")
+        # with nothing before it, a line starts the outline (so a repeat can open a profile)
         self.points.append((float(x), float(y)))
         self.hard.append(True)
         self.names.append(name)
@@ -196,7 +250,7 @@ class Profile:
                 continue
             kind, size, line = md
             if not self.closed and (i == 0 or i == n - 1):
-                raise ExprError(f"line {line}: `{kind}` needs a corner, but this is the end of an open profile")
+                raise ExprError(f"line {_line_of(line)}: `{kind}` needs a corner, but this is the end of an open profile")
             a, b = pts[i - 1], pts[(i + 1) % n]
             ax, ay = pts[i][0] - a[0], pts[i][1] - a[1]
             bx, by = b[0] - pts[i][0], b[1] - pts[i][1]
@@ -205,12 +259,12 @@ class Profile:
             cosine = min(1.0, max(-1.0, ua[0] * ub[0] + ua[1] * ub[1]))
             turn = math.acos(cosine)
             if turn < 1e-6:
-                raise ExprError(f"line {line}: `{kind}` needs a corner, but the outline runs straight on here")
+                raise ExprError(f"line {_line_of(line)}: `{kind}` needs a corner, but the outline runs straight on here")
             if turn > math.pi - 1e-6:
-                raise ExprError(f"line {line}: the outline doubles back here, so there is no corner to {kind}")
+                raise ExprError(f"line {_line_of(line)}: the outline doubles back here, so there is no corner to {kind}")
             size = float(size)
             if size <= 0:
-                raise ExprError(f"line {line}: {kind} needs a size above 0")
+                raise ExprError(f"line {_line_of(line)}: {kind} needs a size above 0")
             cut[i] = size * math.tan(turn / 2) if kind == "round" else size
             info[i] = (kind, size, line, ua, ub, turn, ua[0] * ub[1] - ua[1] * ub[0])
         for i in range(n if self.closed else n - 1):
@@ -219,8 +273,8 @@ class Profile:
             if cut[i] + cut[j] > length * (1 + 1e-9) + 1e-12:
                 big, other = (i, j) if cut[i] >= cut[j] else (j, i)
                 kind, size, line = info[big][:3]
-                also = f" beside the {info[other][0]} on line {info[other][2]}" if info[other] else ""
-                raise ExprError(f"line {line}: {kind} {size:g} doesn't fit{also}: it needs "
+                also = f" beside the {info[other][0]} on line {_line_of(info[other][2])}" if info[other] else ""
+                raise ExprError(f"line {_line_of(line)}: {kind} {size:g} doesn't fit{also}: it needs "
                                 f"{cut[i] + cut[j]:.4g} of a straight run only {length:.4g} long")
         out_p, out_h, out_n, out_o = [], [], [], []
         for i in range(n):
@@ -325,6 +379,32 @@ class Profile:
             self.origin.append((self.op, "curve", k))
         return self
 
+    def spline(self, points, steps=None, name=None, t=None, tolerance=None):
+        """A smooth curve from where we are (if anywhere) through `points`, ending on the last."""
+        listed = [(float(x), float(y)) for x, y in points]
+        start = self.origin[-1] if self.points else None
+        ctrl = ([self.points[-1]] if self.points else []) + listed
+        if len(ctrl) < 2:
+            raise ExprError("a spline needs at least two points to pass through")
+        if t is None:
+            if steps is None:
+                t = adaptive_t(lambda tt: spline_at(ctrl, tt), tolerance or 0.0)
+            else:
+                t = np.linspace(0.0, 1.0, max(1, int(steps)) + 1)
+        t = np.asarray(t, float)
+        self.chosen = t
+        self.splines[self.op] = {"start": start, "t": t, "count": len(listed)}
+        pts = spline_at(ctrl, t)
+        if not np.isfinite(pts).all():
+            raise ExprError("the spline produced values that are not finite")
+        first = 1 if self.points else 0
+        for k in range(first, len(t)):
+            self.points.append((float(pts[k, 0]), float(pts[k, 1])))
+            self.hard.append(k == len(t) - 1 or k == 0)
+            self.names.append(name if k == len(t) - 1 else None)
+            self.origin.append((self.op, "spline", k))
+        return self
+
     def close(self):
         self.closed = True
         return self
@@ -367,8 +447,15 @@ class Profile:
             raise ExprError(f"that profile has {len(pts):,} points; keep it under {MAX_POINTS:,}")
         arr = np.array(pts, dtype=np.float64)
         dropped = 0
+        self.kept_idx = list(range(len(arr)))
         if not self.keep and len(arr) >= 3:
             idx = _drop_collinear(arr, names, self.closed)
+            plan = self.planned_keep
+            if plan is not None and (not plan or max(plan) < len(arr)):
+                # drop only what the plan dropped and is still on a straight line now
+                planned, now = set(plan), set(idx)
+                idx = [i for i in range(len(arr)) if i in planned or i in now]
+            self.kept_idx = list(idx)
             dropped = len(arr) - len(idx)
             if dropped:
                 arr = arr[idx]
@@ -485,6 +572,24 @@ class Path:
             raise ExprError("the path produced values that are not finite — check the maths")
         start = 1 if self.points else 0
         for k in range(start, len(t)):
+            self.points.append(tuple(float(v) for v in pts[k]))
+        return self
+
+    def spline(self, points, steps=None, t=None, tolerance=None):
+        """A smooth 3D curve from where we are (if anywhere) through `points`."""
+        ctrl = ([self.points[-1]] if self.points else []) + [tuple(float(c) for c in p) for p in points]
+        if len(ctrl) < 2:
+            raise ExprError("a spline needs at least two points to pass through")
+        if t is None:
+            if steps is None:
+                t = adaptive_t(lambda tt: spline_at(ctrl, tt), tolerance or 0.0)
+            else:
+                t = np.linspace(0.0, 1.0, max(1, int(steps)) + 1)
+        t = np.asarray(t, float)
+        self.chosen = t
+        pts = spline_at(ctrl, t)
+        first = 1 if self.points else 0
+        for k in range(first, len(t)):
             self.points.append(tuple(float(v) for v in pts[k]))
         return self
 

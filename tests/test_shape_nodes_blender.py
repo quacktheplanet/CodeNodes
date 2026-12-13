@@ -139,6 +139,49 @@ part rock
 
 CLASSIC = "detail classic\n" + PLATE
 
+CURVES = """
+param module 0.002 0.001 0.004
+param belly 0.07 0.04 0.1
+param lift 0.006 0 0.012
+let teeth = 14
+let r = module * teeth / 2
+def at_angle(rad, a) = (rad * cos(a), rad * sin(a))
+def tooth(k, f, rad) = at_angle(rad, (k + f) / teeth * tau)
+def lip(t) = (0.03 + lift * sin(t * pi), 0.25 + 0.01 * t)
+def ring(rad, t) = (rad * cos(t * tau), rad * sin(t * tau))
+part gear
+  profile
+    repeat k teeth
+      line tooth(k, 0, r - 1.25 * module)[0], tooth(k, 0, r - 1.25 * module)[1]
+      line tooth(k, 0.2, r + module)[0], tooth(k, 0.2, r + module)[1]    round module * 0.3
+      line tooth(k, 0.45, r + module)[0], tooth(k, 0.45, r + module)[1]  round module * 0.3
+      line tooth(k, 0.65, r - 1.25 * module)[0], tooth(k, 0.65, r - 1.25 * module)[1]
+    close
+  extrude 0.008
+part vase
+  profile
+    move 0, 0
+    line 0.045, 0
+    spline (belly, 0.08), (0.03, 0.2), (0.031, 0.25)
+    follow lip
+    line 0, 0.26
+  revolve
+  translate 0.2, 0, 0
+part washer
+  profile
+    follow ring(0.02 + lift, t) steps 40
+    close
+  extrude 0.003
+  translate -0.2, 0, 0
+part arc
+  profile
+    move 0, 0
+    follow lip from 0.25 to 0.75 steps 9
+    line 0, 0.26
+  revolve segments 12
+  translate 0, 0.2, 0
+"""
+
 
 def arrays(me):
     v = np.empty(len(me.vertices) * 3)
@@ -257,6 +300,8 @@ def run():
     same_mesh("classic", CLASSIC, [{}, {"w": 0.15}])
     same_mesh("turns", TURNS, [{}, {"n": 11, "lean": 40}, {"n": 2, "lean": 0}])
     same_mesh("rock", ROCK, [{}, {"rough": 0.009}, {"rough": 0.0}])
+    same_mesh("curves as code", CURVES, [{}, {"module": 0.003, "belly": 0.09, "lift": 0.011},
+                                          {"module": 0.0012, "belly": 0.05, "lift": 0.0}])
     for name in ("knob", "fitting", "housing", "pebble"):
         src = example(name)
         parts = src.split("\npart ")
@@ -309,6 +354,10 @@ def run():
     check(said is not None and said.startswith("line 7") and "path" in said,
           f"a sweep says it has no node version yet, naming the line ({said})")
     check(shape_nodes.check(example("pebble")) == [], "the examples have no unsupported parts")
+    sliding = CURVES.replace("let teeth = 14", "param teeth 14 8 30")
+    said = shape_nodes.check(sliding)
+    check(said and "count follows a slider" in said[0][1],
+          f"a repeat whose count is a slider says it has no node version yet ({said[0] if said else None})")
 
     print("from the add-on: Shape to Nodes")
     import codenodes
