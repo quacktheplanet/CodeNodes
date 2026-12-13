@@ -609,7 +609,7 @@ def _build_path(ops, scope, res=None, share=0.5):
                 else:
                     t = res.lookup(line_no, "path")
                     path.curve(named["x"], named["y"], named["z"], steps=None, scope=scope, t=t,
-                               tolerance=res.tolerance * share)
+                               tolerance=None if res.tolerance is None else res.tolerance * share)
                     res.record(line_no, "path curve", path.chosen)
             elif word == "helix":
                 for need in ("radius", "pitch", "turns"):

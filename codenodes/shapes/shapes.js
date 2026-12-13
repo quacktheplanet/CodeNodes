@@ -1224,7 +1224,7 @@ function buildPath(ops, scope, res = null, share = 0.5) {
         if (missing.length) fail(line, "a path curve needs x, y and z, e.g. `curve x = cos(t*tau)  y = sin(t*tau)  z = t  steps 64`");
         if (named.steps !== undefined || !res) path.curve(named.x, named.y, named.z, integer(named.steps ?? CLASSIC.path, scope, "steps", 1, 8192), scope);
         else {
-          path.curve(named.x, named.y, named.z, null, scope, res.lookup(line, "path"), res.tolerance * share);
+          path.curve(named.x, named.y, named.z, null, scope, res.lookup(line, "path"), res.tolerance === null ? null : res.tolerance * share);
           res.record(line, "path curve", path.chosen);
         }
       } else if (word === "helix") {
