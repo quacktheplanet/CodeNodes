@@ -23,8 +23,8 @@ fillets and organic detail that come out the same in Blender, Python and the bro
   model; "OBJ" downloads what's on screen; the model is framed in the space the panel leaves free
   (and the panel no longer runs off a phone's screen).
 - **Fixed:** a `sweep` along a path `curve` with no `steps` crashed under relative detail.
-- Tests: tests/test_shapes_v3.py (43), tests/test_shape_v3_blender.py (15, Blender's booleans
-  against Manifold), 12 more JS parity checks including boolean parity (needs manifold3d and the
+- Tests: tests/test_shapes_v3.py (44), tests/test_shape_v3_blender.py (15, Blender's booleans
+  against Manifold), 14 more JS parity checks including boolean parity (needs manifold3d and the
   manifold-3d npm package; set CODENODES_MANIFOLD_JS to its manifold.js).
 
 ## Unreleased: Code Shapes v2 — lighter, cleaner, pickable
