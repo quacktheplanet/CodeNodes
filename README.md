@@ -358,6 +358,11 @@ and anything turned or extruded. Add › Mesh › **Code Shape**, or `api.code_t
 | `bevel [names…] width segments n` | round the sharp edges, or only the ones the names pick |
 | `finish` | a last block: `bevel` (any number), `smooth`, `normals weighted\|smooth`, applied to the whole thing |
 
+**Shape to Nodes** (on the Code Shape panel, or `api.shape_to_nodes(name)`) turns a shape into a
+plain Geometry Nodes modifier: the sliders become the modifier's inputs and stock nodes build the
+same mesh the add-on does, so the file opens, animates and renders without CodeNodes. Paths,
+lofts, shells and bevels picked by name can't convert yet.
+
 Leave `segments` and `steps` out and the counts are worked out from `detail` (the most a facet may
 stray from the true curve; `normal` is 0.1% of the shape's size), once, at the sliders' defaults, so
 a part's topology never changes as a slider moves (booleans between parts can still cut differently). Flat ends are single faces, points on straight lines
@@ -711,6 +716,7 @@ blender --factory-startup --python tests/test_agent.py         # the assistant-f
 blender --factory-startup --python tests/test_live_preview.py  # template switching stress, safe errors, the paused preview (11)
 blender --factory-startup --python tests/test_shape_blender.py # shapes as Blender objects (36)
 blender --factory-startup --python tests/test_shape_v3_blender.py # rounds through Blender's booleans, against Manifold (15)
+blender -b --factory-startup --python tests/test_shape_nodes_blender.py # Shape to Nodes builds the add-on's mesh (52)
 blender --factory-startup --python tests/test_server.py        # a real socket client against Blender (26)
 blender -b --factory-startup --python tests/test_gn.py         # Geometry Nodes as data, both ways (60)
 blender -b --factory-startup --python tests/test_gn_library.py # every capability; editing real trees (72)

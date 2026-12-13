@@ -130,6 +130,14 @@ class Profile:
         self.closed = False
         self.keep = False       # keep points even when they sit on a straight line
         self.chosen = None      # the count (or t values) the last arc / curve used
+        # Where each point came from, so another builder (Geometry Nodes) can rebuild the
+        # same points from the same maths: (line, "pt"|"arc"|"curve"|"corner", sample).
+        self.op = None          # the line being built; set by whoever drives the profile
+        self.origin = []
+        self.arcs = {}          # line -> {"start": origin, "steps": n, "clockwise": bool}
+        self.curves = {}        # line -> the t values used
+        self.corner_info = {}   # line -> {"prev", "at", "next": origins, "kind", "steps"}
+        self.final_origin = None
 
     # -- building ---------------------------------------------------------------------
     def _mod(self, corner):
@@ -143,6 +151,7 @@ class Profile:
         self.points.append((float(x), float(y)))
         self.hard.append(True)
         self.names.append(name)
+        self.origin.append((self.op, "pt", 0))
         self._mod(corner)
         return self
 
@@ -156,6 +165,7 @@ class Profile:
         self.points.append((float(x), float(y)))
         self.hard.append(True)
         self.names.append(name)
+        self.origin.append((self.op, "pt", 0))
         self._mod(corner)
         return self
 
@@ -167,16 +177,17 @@ class Profile:
         mods = list(self.mods) + [None] * (len(self.points) - len(self.mods))
         if not any(mods):
             return self
-        pts, hard, names, mm = [], [], [], []
-        for p, h, nm, md in zip(self.points, self.hard, self.names, mods):
+        origins = self.origin if len(self.origin) == len(self.points) else [None] * len(self.points)
+        pts, hard, names, mm, org = [], [], [], [], []
+        for p, h, nm, md, og in zip(self.points, self.hard, self.names, mods, origins):
             if pts and math.dist(p, pts[-1]) <= 1e-9:
                 hard[-1] = hard[-1] or h
                 names[-1] = names[-1] or nm
                 mm[-1] = mm[-1] or md
                 continue
-            pts.append(p); hard.append(h); names.append(nm); mm.append(md)
+            pts.append(p); hard.append(h); names.append(nm); mm.append(md); org.append(og)
         if self.closed and len(pts) > 1 and math.dist(pts[0], pts[-1]) <= 1e-9:
-            pts.pop(); hard.pop(); names[0] = names[0] or names.pop(); mm[0] = mm[0] or mm.pop()
+            pts.pop(); hard.pop(); names[0] = names[0] or names.pop(); mm[0] = mm[0] or mm.pop(); org.pop()
         n = len(pts)
         cut = [0.0] * n                     # how far each corner eats into its runs
         info = [None] * n
@@ -211,17 +222,20 @@ class Profile:
                 also = f" beside the {info[other][0]} on line {info[other][2]}" if info[other] else ""
                 raise ExprError(f"line {line}: {kind} {size:g} doesn't fit{also}: it needs "
                                 f"{cut[i] + cut[j]:.4g} of a straight run only {length:.4g} long")
-        out_p, out_h, out_n = [], [], []
+        out_p, out_h, out_n, out_o = [], [], [], []
         for i in range(n):
             if info[i] is None:
-                out_p.append(pts[i]); out_h.append(hard[i]); out_n.append(names[i])
+                out_p.append(pts[i]); out_h.append(hard[i]); out_n.append(names[i]); out_o.append(org[i])
                 continue
             kind, size, line, ua, ub, turn, side = info[i]
             t = cut[i]
             q1 = (pts[i][0] - ua[0] * t, pts[i][1] - ua[1] * t)
             q2 = (pts[i][0] + ub[0] * t, pts[i][1] + ub[1] * t)
+            self.corner_info[line] = {"prev": org[i - 1], "at": org[i], "next": org[(i + 1) % n],
+                                      "kind": kind, "steps": 1}
             if kind == "chamfer":
                 out_p += [q1, q2]; out_h += [True, True]; out_n += [names[i], names[i]]
+                out_o += [(line, "corner", 0), (line, "corner", 1)]
                 continue
             steps = steps_for(line, size, turn) if steps_for else None
             if steps is None:                   # no detail to go by: 6 pieces per quarter turn
@@ -236,7 +250,9 @@ class Profile:
             arc = [q1] + [(c[0] + size * math.cos(a0 + sweep * k / steps),
                            c[1] + size * math.sin(a0 + sweep * k / steps)) for k in range(1, steps)] + [q2]
             out_p += arc; out_h += [False] * len(arc); out_n += [names[i]] * len(arc)
-        self.points, self.hard, self.names = out_p, out_h, out_n
+            out_o += [(line, "corner", k) for k in range(steps + 1)]
+            self.corner_info[line]["steps"] = steps
+        self.points, self.hard, self.names, self.origin = out_p, out_h, out_n, out_o
         self.mods = [None] * len(out_p)
         return self
 
@@ -268,11 +284,13 @@ class Profile:
             steps = circle_steps(radius, a1 - a0, tolerance or 0.0)
         steps = max(2, int(steps))
         self.chosen = steps
+        self.arcs[self.op] = {"start": self.origin[-1], "steps": steps, "clockwise": bool(clockwise)}
         for k in range(1, steps + 1):
             a = a0 + (a1 - a0) * k / steps
             self.points.append((cx + abs(radius) * math.cos(a), cy + abs(radius) * math.sin(a)))
             self.hard.append(k == steps)
             self.names.append(name if k == steps else None)
+            self.origin.append((self.op, "arc", k))
         return self
 
     def curve(self, x_expr, y_expr, steps=24, scope=None, name=None, t=None, tolerance=None):
@@ -294,14 +312,17 @@ class Profile:
         if not (np.isfinite(xs).all() and np.isfinite(ys).all()):
             raise ExprError("the curve produced values that are not finite — check the maths")
         first = 1 if self.points else 0          # t=0 repeats where we already are
+        self.curves[self.op] = t
         if not self.points:
             self.points.append((float(xs[0]), float(ys[0])))
             self.hard.append(True)
             self.names.append(None)
+            self.origin.append((self.op, "curve", 0))
         for k in range(max(first, 1), len(t)):
             self.points.append((float(xs[k]), float(ys[k])))
             self.hard.append(k == len(t) - 1)
             self.names.append(name if k == len(t) - 1 else None)
+            self.origin.append((self.op, "curve", k))
         return self
 
     def close(self):
@@ -320,12 +341,14 @@ class Profile:
         if len(self.points) < 2:
             raise ExprError("a profile needs at least two points")
         names_in = self.names if len(self.names) == len(self.points) else [None] * len(self.points)
-        pts, hard, names = [self.points[0]], [self.hard[0]], [names_in[0]]
-        for p, h, nm in zip(self.points[1:], self.hard[1:], names_in[1:]):
+        org_in = self.origin if len(self.origin) == len(self.points) else [None] * len(self.points)
+        pts, hard, names, org = [self.points[0]], [self.hard[0]], [names_in[0]], [org_in[0]]
+        for p, h, nm, og in zip(self.points[1:], self.hard[1:], names_in[1:], org_in[1:]):
             if math.dist(p, pts[-1]) > 1e-9:
                 pts.append(p)
                 hard.append(h)
                 names.append(nm)
+                org.append(og)
             else:
                 if h:
                     hard[-1] = True
@@ -334,6 +357,7 @@ class Profile:
         if self.closed and math.dist(pts[0], pts[-1]) < 1e-9:
             pts.pop()
             hard.pop()
+            org.pop()
             nm = names.pop()
             if nm and not names[0]:
                 names[0] = nm
@@ -350,6 +374,8 @@ class Profile:
                 arr = arr[idx]
                 hard = [hard[i] for i in idx]
                 names = [names[i] for i in idx]
+                org = [org[i] for i in idx]
+        self.final_origin = org
         return arr, _corners(arr, np.array(hard, bool), self.closed), names, dropped
 
     def length(self):

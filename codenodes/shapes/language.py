@@ -672,6 +672,7 @@ def _build_profile(ops, scope, res=None, share=1.0):
         if word == "keep":
             p.keep = True
             continue
+        p.op = line_no                       # so every point knows which line made it
         positional, named = split_args(rest, KEYWORDS.get(word, ()))
         try:
             if word == "shell":

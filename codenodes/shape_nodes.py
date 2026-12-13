@@ -1,0 +1,1159 @@
+"""Code Shapes as Geometry Nodes: a shape compiled into a node tree that Blender runs itself.
+
+The add-on's Code Shape rebuilds the mesh in Python whenever a slider moves. This turns the
+same shape into an ordinary Geometry Nodes modifier instead: the sliders become the
+modifier's inputs, the maths becomes Math nodes, and the mesh is built by stock nodes every
+time Blender evaluates it. The result opens, edits, animates and renders in any Blender 5,
+without CodeNodes installed, and it can be instanced, scattered and stacked like any other
+Geometry Nodes object.
+
+How it stays the same shape: the Python kernel decides the topology once, at the sliders'
+defaults (how many segments a revolve gets, which t values a curve is sampled at, which
+points survive), exactly as it already does to keep topology stable while sliders move. The
+node tree is given those counts and computes every position from the sliders with the same
+maths. Rounds and chamfers, arcs, curves, noise() and voronoi() are rebuilt node for node
+(the noise uses the same uint32 hash, with Blender's integer and bit nodes). Booleans use
+Geometry Nodes' Mesh Boolean, the same exact solver the add-on uses.
+
+    from codenodes import shape_nodes
+    tree = shape_nodes.compile_shape(source, name="Knob")     # a node group
+    obj = shape_nodes.make_object(source, name="Knob")       # an object carrying it
+
+What has no node version yet raises NotInNodes naming the line: paths (sweep, helix),
+lofts, shells, and bevels that pick edges by name. A plain `finish › bevel`
+becomes a Bevel modifier after the node modifier, limited by angle like the add-on's.
+"""
+
+from __future__ import annotations
+
+import ast
+import math
+
+import numpy as np
+
+from .shapes import language, solids
+from .shapes.expr import ExprError
+from .shapes.language import (CLASSIC, KEYWORDS, ShapeError, _build_profile, _groups,
+                              _Resolution, split_args)
+
+PREFIX = "CS "
+PROFILE_WORDS = {"move", "line", "arc", "curve", "close", "keep"}
+PART_WORDS = {"profile", "revolve", "extrude", "translate", "rotate", "scale", "at", "mirror",
+              "array", "smooth"}
+FINISH_WORDS = {"smooth", "bevel", "normals"}
+CONSTANTS = {"pi": math.pi, "tau": math.tau, "e": math.e}
+SHARP_ANGLE = 30.0          # degrees: the add-on re-marks sharp edges by this angle after building
+SLIVER = 1e-5               # metres: what shape_build._weld_slivers merges after each boolean
+SEED, M1, M2 = 0x9E3779B1, 0x85EBCA77, 0xC2B2AE3D
+
+
+class NotInNodes(ShapeError):
+    """The shape uses something that has no Geometry Nodes version yet."""
+
+
+def _i32(u):
+    """An unsigned 32-bit constant as the signed int a Blender integer socket holds."""
+    u &= 0xFFFFFFFF
+    return u - (1 << 32) if u >= 1 << 31 else u
+
+
+# ---------------------------------------------------------------------------------------
+# a small builder: values are Python floats (constants, folded) or node sockets
+
+class Graph:
+    def __init__(self, tree):
+        self.tree, self.nodes, self.links = tree, tree.nodes, tree.links
+        self.inputs = {}                 # interface name -> socket on the Group Input node
+        self.gin = self.nodes.new("NodeGroupInput")
+        self.gout = self.nodes.new("NodeGroupOutput")
+        self._index = None
+
+    # -- plumbing --------------------------------------------------------------------
+    def node(self, kind, **props):
+        n = self.nodes.new(kind)
+        for k, v in props.items():
+            setattr(n, k, v)
+        return n
+
+    def put(self, socket, value):
+        if value is None:
+            return
+        if hasattr(value, "links") or hasattr(value, "is_output"):
+            self.links.new(value, socket)
+        elif isinstance(value, (tuple, list)):
+            socket.default_value = tuple(float(v) for v in value)
+        elif isinstance(value, bool) or isinstance(socket.default_value, bool):
+            socket.default_value = bool(value)
+        elif isinstance(socket.default_value, int):
+            socket.default_value = int(round(value))
+        else:
+            socket.default_value = float(value)
+
+    def input(self, name, kind="NodeSocketFloat", default=None, lo=None, hi=None):
+        """A group input, made on first use."""
+        if name not in self.inputs:
+            sock = self.tree.interface.new_socket(name, in_out="INPUT", socket_type=kind)
+            if default is not None:
+                sock.default_value = default
+            if lo is not None:
+                sock.min_value = lo
+            if hi is not None:
+                sock.max_value = hi
+            self.inputs[name] = self.gin.outputs[name]
+        return self.inputs[name]
+
+    def output(self, name, value, kind="NodeSocketGeometry"):
+        self.tree.interface.new_socket(name, in_out="OUTPUT", socket_type=kind)
+        self.links.new(value, self.gout.inputs[name])
+
+    @property
+    def index(self):
+        if self._index is None:
+            self._index = self.node("GeometryNodeInputIndex").outputs[0]
+        return self._index
+
+    # -- float maths -----------------------------------------------------------------
+    def math(self, op, *args):
+        if all(isinstance(a, (int, float)) for a in args):
+            return _fold(op, *args)
+        n = self.node("ShaderNodeMath", operation=op)
+        for sock, a in zip(n.inputs, args):
+            self.put(sock, a)
+        return n.outputs[0]
+
+    def add(self, a, b):
+        if isinstance(a, (int, float)) and a == 0:
+            return b
+        if isinstance(b, (int, float)) and b == 0:
+            return a
+        return self.math("ADD", a, b)
+
+    def sub(self, a, b):
+        if isinstance(b, (int, float)) and b == 0:
+            return a
+        return self.math("SUBTRACT", a, b)
+
+    def mul(self, a, b):
+        for x, y in ((a, b), (b, a)):
+            if isinstance(x, (int, float)):
+                if x == 0:
+                    return 0.0
+                if x == 1:
+                    return y
+        return self.math("MULTIPLY", a, b)
+
+    def div(self, a, b):
+        if isinstance(b, (int, float)) and b == 1:
+            return a
+        return self.math("DIVIDE", a, b)
+
+    def neg(self, a):
+        return self.mul(a, -1.0)
+
+    def truth(self, a):                  # 0/1: is it non-zero
+        return self.sub(1.0, self.math("COMPARE", a, 0.0, 0.0))
+
+    def mix(self, a, b, t):              # a*(1-t) + b*t, as expr.py writes it
+        return self.add(self.mul(a, self.sub(1.0, t)), self.mul(b, t))
+
+    # -- integer maths (for the hash) ------------------------------------------------
+    def imath(self, op, a, b=None):
+        n = self.node("FunctionNodeIntegerMath", operation=op)
+        self.put(n.inputs[0], a)
+        if b is not None:
+            self.put(n.inputs[1], b)
+        return n.outputs[0]
+
+    def bits(self, op, a, b=None, shift=None):
+        n = self.node("FunctionNodeBitMath", operation=op)
+        self.put(n.inputs["A"], a)
+        if b is not None:
+            self.put(n.inputs["B"], b)
+        if shift is not None:
+            self.put(n.inputs["Shift"], shift)
+        return n.outputs[0]
+
+    def to_int(self, a, mode="FLOOR"):
+        n = self.node("FunctionNodeFloatToInt", rounding_mode=mode)
+        self.put(n.inputs[0], a)
+        return n.outputs[0]
+
+    # -- vectors ---------------------------------------------------------------------
+    def xyz(self, x, y, z=0.0):
+        if all(isinstance(v, (int, float)) for v in (x, y, z)):
+            return (float(x), float(y), float(z))
+        n = self.node("ShaderNodeCombineXYZ")
+        for sock, v in zip(n.inputs, (x, y, z)):
+            self.put(sock, v)
+        return n.outputs[0]
+
+    def vector(self, vec):
+        """A socket for a vector, even a constant one (an implicit-field input such as Set
+        Position's Position ignores its default value)."""
+        if not isinstance(vec, tuple):
+            return vec
+        n = self.node("ShaderNodeCombineXYZ")
+        for sock, v in zip(n.inputs, vec):
+            sock.default_value = float(v)
+        return n.outputs[0]
+
+    def split(self, vec):
+        if isinstance(vec, tuple):
+            return vec
+        n = self.node("ShaderNodeSeparateXYZ")
+        self.links.new(vec, n.inputs[0])
+        return n.outputs[0], n.outputs[1], n.outputs[2]
+
+    def table(self, values, index):
+        """values[index] for a list of constants: an Index Switch (one constant per entry)."""
+        values = [float(v) for v in values]
+        if len(set(values)) == 1:
+            return values[0]
+        n = self.node("GeometryNodeIndexSwitch", data_type="FLOAT")
+        while len(n.index_switch_items) < len(values):
+            n.index_switch_items.new()
+        self.put(n.inputs["Index"], index)
+        for k, v in enumerate(values):
+            n.inputs[k + 1].default_value = v
+        return n.outputs[0]
+
+    def group(self, tree, **inputs):
+        n = self.node("GeometryNodeGroup")
+        n.node_tree = tree
+        for name, value in inputs.items():
+            self.put(n.inputs[name], value)
+        return n
+
+    # -- geometry --------------------------------------------------------------------
+    def geo(self, kind, geometry=None, **inputs):
+        n = self.node(kind)
+        if geometry is not None:
+            self.links.new(geometry, n.inputs[0])
+        for name, value in inputs.items():
+            self.put(n.inputs[name], value)
+        return n
+
+    def join(self, geometries):
+        if len(geometries) == 1:
+            return geometries[0]
+        n = self.node("GeometryNodeJoinGeometry")
+        # Join takes its inputs top to bottom, and a new link goes on top: link the last first
+        for g in reversed(geometries):
+            self.links.new(g, n.inputs[0])
+        return n.outputs[0]
+
+
+def _in(node, name):
+    """The input called `name` that is in use (nodes with typed sockets keep one per type)."""
+    found = [s for s in node.inputs if s.name == name]
+    return next((s for s in found if s.enabled), found[0])
+
+
+def _out(node, name=None):
+    found = [s for s in node.outputs if name is None or s.name == name]
+    return next((s for s in found if s.enabled), found[0])
+
+
+def _fold(op, *a):
+    f = {
+        "ADD": lambda x, y: x + y, "SUBTRACT": lambda x, y: x - y, "MULTIPLY": lambda x, y: x * y,
+        "DIVIDE": lambda x, y: x / y if y != 0 else 0.0, "POWER": _safe_pow,
+        "LOGARITHM": lambda x, b: math.log(x) / math.log(b) if x > 0 and b > 0 and b != 1 else 0.0,
+        "SQRT": lambda x: math.sqrt(x) if x > 0 else 0.0, "ABSOLUTE": abs, "EXPONENT": math.exp,
+        "MINIMUM": min, "MAXIMUM": max, "LESS_THAN": lambda x, y: float(x < y),
+        "GREATER_THAN": lambda x, y: float(x > y), "SIGN": lambda x: float(np.sign(x)),
+        "COMPARE": lambda x, y, e: float(abs(x - y) <= max(e, 1e-5) if e else x == y),
+        "ROUND": lambda x: math.floor(x + 0.5), "FLOOR": math.floor, "CEIL": math.ceil,
+        "FLOORED_MODULO": lambda x, y: x - y * math.floor(x / y) if y else 0.0,
+        "SINE": math.sin, "COSINE": math.cos, "TANGENT": math.tan,
+        "ARCSINE": lambda x: math.asin(max(-1.0, min(1.0, x))),
+        "ARCCOSINE": lambda x: math.acos(max(-1.0, min(1.0, x))),
+        "ARCTANGENT": math.atan, "ARCTAN2": math.atan2,
+        "RADIANS": math.radians, "DEGREES": math.degrees,
+    }[op]
+    return float(f(*[float(x) for x in a]))
+
+
+def _safe_pow(x, y):
+    try:
+        r = math.pow(x, y)
+    except (ValueError, OverflowError):
+        return 0.0
+    return r
+
+
+# ---------------------------------------------------------------------------------------
+# shared groups: the hash, value noise and Voronoi F1, the same as shapes/expr.py
+
+def _hash_group(parts):
+    """uint32 hash of `parts` integers -> 0..1, exactly as expr._hash01 (in float32)."""
+    import bpy
+    name = f"{PREFIX}Hash{parts}"
+    tree = bpy.data.node_groups.get(name)
+    if tree is not None:
+        return tree
+    tree = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    g = Graph(tree)
+    h = _i32(SEED)
+    for k in range(parts):
+        p = g.input("ABCDE"[k], "NodeSocketInt")
+        h = g.imath("MULTIPLY", g.bits("XOR", h, p), _i32(M1))
+        h = g.bits("XOR", h, g.bits("SHIFT", h, shift=-13))   # negative shift: logical right
+    h = g.imath("MULTIPLY", g.bits("XOR", h, g.bits("SHIFT", h, shift=-15)), _i32(M2))
+    h = g.bits("XOR", h, g.bits("SHIFT", h, shift=-13))
+    hi = g.bits("SHIFT", h, shift=-8)                          # top 24 bits: exact as a float
+    lo = g.bits("AND", h, 255)
+    value = g.add(g.div(hi, 16777216.0), g.div(lo, 4294967296.0))
+    g.output("Value", value, "NodeSocketFloat")
+    _layout(tree)
+    return tree
+
+
+def _fade(g, t):
+    return g.mul(g.mul(g.mul(t, t), t), g.add(g.mul(t, g.sub(g.mul(t, 6.0), 15.0)), 10.0))
+
+
+def _noise_group():
+    import bpy
+    name = f"{PREFIX}Noise"
+    tree = bpy.data.node_groups.get(name)
+    if tree is not None:
+        return tree
+    tree = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    g = Graph(tree)
+    hash5 = _hash_group(5)
+    coords = [g.input(a) for a in "XYZ"]
+    cells = [g.to_int(c) for c in coords]
+    fades = [_fade(g, g.sub(c, cell)) for c, cell in zip(coords, cells)]
+
+    def corner(dx, dy, dz):
+        parts = [cells[0] if not dx else g.imath("ADD", cells[0], 1),
+                 cells[1] if not dy else g.imath("ADD", cells[1], 1),
+                 cells[2] if not dz else g.imath("ADD", cells[2], 1)]
+        return g.group(hash5, A=parts[0], B=parts[1], C=parts[2], D=0, E=0).outputs[0]
+
+    def lerp(a, b, w):
+        return g.add(a, g.mul(g.sub(b, a), w))
+
+    ux, uy, uz = fades
+    x00 = lerp(corner(0, 0, 0), corner(1, 0, 0), ux)
+    x10 = lerp(corner(0, 1, 0), corner(1, 1, 0), ux)
+    x01 = lerp(corner(0, 0, 1), corner(1, 0, 1), ux)
+    x11 = lerp(corner(0, 1, 1), corner(1, 1, 1), ux)
+    g.output("Value", lerp(lerp(x00, x10, uy), lerp(x01, x11, uy), uz), "NodeSocketFloat")
+    _layout(tree)
+    return tree
+
+
+def _voronoi_group():
+    import bpy
+    name = f"{PREFIX}Voronoi"
+    tree = bpy.data.node_groups.get(name)
+    if tree is not None:
+        return tree
+    tree = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    g = Graph(tree)
+    hash4 = _hash_group(4)
+    coords = [g.input(a) for a in "XYZ"]
+    base = [g.to_int(c) for c in coords]
+    best = None
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                cx, cy, cz = (b if not d else g.imath("ADD", b, d) for b, d in zip(base, (dx, dy, dz)))
+                fx = g.add(cx, g.group(hash4, A=cx, B=cy, C=cz, D=0).outputs[0])
+                fy = g.add(cy, g.group(hash4, A=cy, B=cz, C=cx, D=0).outputs[0])
+                fz = g.add(cz, g.group(hash4, A=cz, B=cx, C=cy, D=0).outputs[0])
+                ex, ey, ez = g.sub(coords[0], fx), g.sub(coords[1], fy), g.sub(coords[2], fz)
+                d = g.math("SQRT", g.add(g.add(g.mul(ex, ex), g.mul(ey, ey)), g.mul(ez, ez)))
+                best = d if best is None else g.math("MINIMUM", best, d)
+    g.output("Value", best, "NodeSocketFloat")
+    _layout(tree)
+    return tree
+
+
+# ---------------------------------------------------------------------------------------
+# maths -> nodes
+
+class Exprs:
+    """Compile shape-language maths (expr.py's syntax) into Math nodes."""
+
+    def __init__(self, g, lookup):
+        self.g, self.lookup = g, lookup      # lookup(name) -> value, or None if unknown
+
+    def __call__(self, text, extra=None):
+        try:
+            tree = ast.parse(str(text).strip(), mode="eval")
+        except SyntaxError:
+            raise ExprError(f"can't read the maths {text!r}") from None
+        return self.walk(tree.body, extra or {}, text)
+
+    def name(self, ident, extra, text):
+        if ident in extra:
+            return extra[ident]
+        value = self.lookup(ident)
+        if value is not None:
+            return value
+        if ident in CONSTANTS:
+            return CONSTANTS[ident]
+        raise ExprError(f"unknown name '{ident}' in {text!r}")
+
+    def walk(self, node, extra, text):
+        g = self.g
+        if isinstance(node, ast.Constant):
+            return float(node.value)
+        if isinstance(node, ast.Name):
+            return self.name(node.id, extra, text)
+        if isinstance(node, ast.UnaryOp):
+            v = self.walk(node.operand, extra, text)
+            if isinstance(node.op, ast.USub):
+                return g.neg(v)
+            if isinstance(node.op, ast.Not):
+                return g.math("COMPARE", v, 0.0, 0.0)
+            return v
+        if isinstance(node, ast.BinOp):
+            a, b = self.walk(node.left, extra, text), self.walk(node.right, extra, text)
+            op = type(node.op)
+            if op is ast.Add:
+                return g.add(a, b)
+            if op is ast.Sub:
+                return g.sub(a, b)
+            if op is ast.Mult:
+                return g.mul(a, b)
+            if op is ast.Div:
+                return g.div(a, b)
+            if op is ast.Pow:
+                return g.math("POWER", a, b)
+            if op is ast.Mod:
+                return g.math("FLOORED_MODULO", a, b)
+            if op is ast.FloorDiv:
+                return g.math("FLOOR", g.div(a, b))
+            raise ExprError(f"that operator isn't allowed in {text!r}")
+        if isinstance(node, ast.Compare):
+            a, b = self.walk(node.left, extra, text), self.walk(node.comparators[0], extra, text)
+            op = type(node.ops[0])
+            if op is ast.Lt:
+                return g.math("LESS_THAN", a, b)
+            if op is ast.Gt:
+                return g.math("GREATER_THAN", a, b)
+            if op is ast.LtE:
+                return g.sub(1.0, g.math("GREATER_THAN", a, b))
+            if op is ast.GtE:
+                return g.sub(1.0, g.math("LESS_THAN", a, b))
+            if op is ast.Eq:
+                return g.math("COMPARE", a, b, 0.0)
+            return g.sub(1.0, g.math("COMPARE", a, b, 0.0))
+        if isinstance(node, ast.BoolOp):
+            values = [g.truth(self.walk(v, extra, text)) for v in node.values]
+            out = values[0]
+            for v in values[1:]:
+                out = g.mul(out, v) if isinstance(node.op, ast.And) else g.math("MAXIMUM", out, v)
+            return out
+        if isinstance(node, ast.IfExp):
+            test = g.truth(self.walk(node.test, extra, text))
+            return g.mix(self.walk(node.orelse, extra, text), self.walk(node.body, extra, text), test)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            args = [self.walk(a, extra, text) for a in node.args]
+            return self.call(node.func.id, args, text)
+        raise ExprError(f"{type(node).__name__} isn't allowed in an expression ({text!r})")
+
+    def call(self, fn, a, text):
+        g = self.g
+        simple = {"sin": "SINE", "cos": "COSINE", "tan": "TANGENT", "asin": "ARCSINE",
+                  "acos": "ARCCOSINE", "atan": "ARCTANGENT", "sqrt": "SQRT", "abs": "ABSOLUTE",
+                  "sign": "SIGN", "floor": "FLOOR", "ceil": "CEIL", "round": "ROUND",
+                  "exp": "EXPONENT", "radians": "RADIANS", "degrees": "DEGREES"}
+        if fn in simple and len(a) == 1:
+            return g.math(simple[fn], a[0])
+        if fn == "atan2" and len(a) == 2:
+            return g.math("ARCTAN2", a[0], a[1])
+        if fn == "log" and len(a) == 1:
+            return g.math("LOGARITHM", a[0], math.e)
+        if fn == "pow" and len(a) == 2:
+            return g.math("POWER", a[0], a[1])
+        if fn in ("min", "max") and len(a) == 2:
+            return g.math("MINIMUM" if fn == "min" else "MAXIMUM", a[0], a[1])
+        if fn == "mod" and len(a) == 2:
+            return g.math("FLOORED_MODULO", a[0], a[1])
+        if fn == "hypot" and len(a) == 2:
+            return g.math("SQRT", g.add(g.mul(a[0], a[0]), g.mul(a[1], a[1])))
+        if fn == "clamp" and 1 <= len(a) <= 3:
+            lo, hi = (a + [0.0, 1.0][len(a) - 1:])[1:3] if len(a) > 1 else (0.0, 1.0)
+            return g.math("MINIMUM", g.math("MAXIMUM", a[0], lo), hi)
+        if fn in ("mix", "lerp") and len(a) == 3:
+            return g.mix(a[0], a[1], a[2])
+        if fn == "smoothstep" and len(a) == 3:
+            span = g.sub(a[1], a[0])
+            t = g.math("MINIMUM", g.math("MAXIMUM", g.div(g.sub(a[2], a[0]), span), 0.0), 1.0)
+            return g.mul(g.mul(t, t), g.sub(3.0, g.mul(2.0, t)))
+        if fn == "fract" and len(a) == 1:
+            return g.sub(a[0], g.math("FLOOR", a[0]))
+        if fn == "step" and len(a) == 2:
+            return g.sub(1.0, g.math("LESS_THAN", a[1], a[0]))
+        if fn in ("noise", "voronoi") and 1 <= len(a) <= 3:
+            args = a + [0.0] * (3 - len(a))
+            tree = _noise_group() if fn == "noise" else _voronoi_group()
+            if all(isinstance(v, float) for v in args):
+                from .shapes import expr as shape_expr
+                return float(shape_expr.evaluate(f"{fn}({args[0]!r}, {args[1]!r}, {args[2]!r})", {}))
+            return g.group(tree, X=args[0], Y=args[1], Z=args[2]).outputs[0]
+        raise ExprError(f"{fn}() with {len(a)} argument(s) has no node version in {text!r}")
+
+
+# ---------------------------------------------------------------------------------------
+# profiles: the kernel's points, rebuilt from the same maths
+
+class ProfileNodes:
+    """Turns one `profile` block into a point cloud (one point per profile point, in order),
+    using the kernel's profile at the defaults to know which points exist."""
+
+    def __init__(self, g, ex, ops, kernel_profile):
+        self.g, self.ex, self.k = g, ex, kernel_profile
+        self.ops = {line: (word, *split_args(rest, KEYWORDS.get(word, ()))) for word, rest, line in ops}
+        self.closed = kernel_profile.closed
+        self.origins = kernel_profile.final_origin
+        self._cache = {}
+
+    def _op(self, line):
+        return self.ops[line]
+
+    # single values (not fields) for any point the kernel made before corners were cut
+    def point(self, origin):
+        if origin in self._cache:
+            return self._cache[origin]
+        line, kind, k = origin
+        word, pos, named = self._op(line)
+        if kind == "pt":
+            value = (self.ex(pos[0]), self.ex(pos[1]))
+        elif kind == "curve":
+            t = float(self.k.curves[line][k])
+            value = (self.ex(named["x"], {"t": t}), self.ex(named["y"], {"t": t}))
+        elif kind == "arc":
+            value = self.arc_point(line, float(k))
+        else:
+            raise NotInNodes(f"line {line}: a corner next to another corner's rounding has no node version")
+        self._cache[origin] = value
+        return value
+
+    def arc_geometry(self, line):
+        key = ("arcgeo", line)
+        if key in self._cache:
+            return self._cache[key]
+        g = self.g
+        info = self.k.arcs[line]
+        word, pos, named = self._op(line)
+        x0, y0 = self.point(info["start"])
+        x1, y1 = self.ex(pos[0]), self.ex(pos[1])
+        radius = self.ex(named["radius"])
+        dx, dy = g.sub(x1, x0), g.sub(y1, y0)
+        span = g.math("SQRT", g.add(g.mul(dx, dx), g.mul(dy, dy)))
+        half = g.mul(span, 0.5)
+        height = g.math("SQRT", g.math("MAXIMUM", g.sub(g.mul(radius, radius), g.mul(half, half)), 0.0))
+        side = -1.0 if info["clockwise"] else 1.0
+        mx, my = g.mul(g.add(x0, x1), 0.5), g.mul(g.add(y0, y1), 0.5)
+        nx, ny = g.div(g.neg(dy), span), g.div(dx, span)
+        cx, cy = g.add(mx, g.mul(nx, g.mul(height, side))), g.add(my, g.mul(ny, g.mul(height, side)))
+        a0 = g.math("ARCTAN2", g.sub(y0, cy), g.sub(x0, cx))
+        a1 = g.math("ARCTAN2", g.sub(y1, cy), g.sub(x1, cx))
+        if info["clockwise"]:
+            a1 = g.sub(a1, g.mul(math.tau, g.math("GREATER_THAN", a1, a0)))
+        else:
+            a1 = g.add(a1, g.mul(math.tau, g.math("LESS_THAN", a1, a0)))
+        geo = (cx, cy, g.math("ABSOLUTE", radius), a0, g.sub(a1, a0), info["steps"])
+        self._cache[key] = geo
+        return geo
+
+    def arc_point(self, line, k):
+        g = self.g
+        cx, cy, r, a0, sweep, steps = self.arc_geometry(line)
+        a = g.add(a0, g.mul(sweep, g.div(k, float(steps))))
+        return g.add(cx, g.mul(r, g.math("COSINE", a))), g.add(cy, g.mul(r, g.math("SINE", a)))
+
+    def corner_geometry(self, line):
+        key = ("corner", line)
+        if key in self._cache:
+            return self._cache[key]
+        g = self.g
+        info = self.k.corner_info[line]
+        word, pos, named = self._op(line)
+        size = self.ex(named[info["kind"]])
+        (px, py), (cx, cy), (nx, ny) = (self.point(info[w]) for w in ("prev", "at", "next"))
+
+        def unit(x, y):
+            length = g.math("SQRT", g.add(g.mul(x, x), g.mul(y, y)))
+            return g.div(x, length), g.div(y, length)
+
+        uax, uay = unit(g.sub(cx, px), g.sub(cy, py))
+        ubx, uby = unit(g.sub(nx, cx), g.sub(ny, cy))
+        cosine = g.math("MINIMUM", g.math("MAXIMUM", g.add(g.mul(uax, ubx), g.mul(uay, uby)), -1.0), 1.0)
+        turn = g.math("ARCCOSINE", cosine)
+        cut = g.mul(size, g.math("TANGENT", g.mul(turn, 0.5))) if info["kind"] == "round" else size
+        q1 = (g.sub(cx, g.mul(uax, cut)), g.sub(cy, g.mul(uay, cut)))
+        q2 = (g.add(cx, g.mul(ubx, cut)), g.add(cy, g.mul(uby, cut)))
+        if info["kind"] == "chamfer":
+            geo = ("chamfer", q1, q2)
+        else:
+            bx, by = unit(g.sub(ubx, uax), g.sub(uby, uay))
+            reach = g.div(size, g.math("COSINE", g.mul(turn, 0.5)))
+            ox, oy = g.add(cx, g.mul(bx, reach)), g.add(cy, g.mul(by, reach))
+            a0 = g.math("ARCTAN2", g.sub(q1[1], oy), g.sub(q1[0], ox))
+            side = g.sub(g.mul(uax, uby), g.mul(uay, ubx))
+            sweep = g.mul(turn, g.sub(g.mul(2.0, g.math("GREATER_THAN", side, 0.0)), 1.0))
+            geo = ("round", ox, oy, size, a0, sweep, info["steps"])
+        self._cache[key] = geo
+        return geo
+
+    # the run of points, as fields over a Points node's index
+    def run(self, line, kind, ks):
+        g = self.g
+        contiguous = all(b - a == 1 for a, b in zip(ks, ks[1:]))
+        kf = g.add(g.index, float(ks[0])) if contiguous else g.table(ks, g.index)
+        word, pos, named = self._op(line) if line in self.ops else (None, [], {})
+        if kind == "pt":
+            x, y = self.point((line, kind, ks[0]))
+        elif kind == "curve":
+            t = g.table([float(self.k.curves[line][k]) for k in ks], g.index)
+            x, y = self.ex(named["x"], {"t": t}), self.ex(named["y"], {"t": t})
+        elif kind == "arc":
+            x, y = self.arc_point(line, kf)
+        else:
+            geo = self.corner_geometry(line)
+            if geo[0] == "chamfer":
+                (x1, y1), (x2, y2) = geo[1], geo[2]
+                x, y = g.mix(x1, x2, kf), g.mix(y1, y2, kf)
+            else:
+                _kind, ox, oy, size, a0, sweep, steps = geo
+                a = g.add(a0, g.mul(sweep, g.div(kf, float(steps))))
+                x, y = g.add(ox, g.mul(size, g.math("COSINE", a))), g.add(oy, g.mul(size, g.math("SINE", a)))
+        pts = g.geo("GeometryNodePoints", Count=len(ks), Position=g.xyz(x, y, 0.0))
+        return pts.outputs[0]
+
+    def cloud(self):
+        runs, cur = [], None
+        for line, kind, k in self.origins:
+            if cur and cur[0] == line and cur[1] == kind:
+                cur[2].append(k)
+            else:
+                cur = [line, kind, [k]]
+                runs.append(cur)
+        return self.g.join([self.run(line, kind, ks) for line, kind, ks in runs]), len(self.origins)
+
+
+# ---------------------------------------------------------------------------------------
+# solids
+
+def _sample(g, cloud, field, index, kind="FLOAT_VECTOR"):
+    n = g.node("GeometryNodeSampleIndex", data_type=kind, domain="POINT")
+    g.links.new(cloud, _in(n, "Geometry"))
+    g.put(_in(n, "Value"), field)
+    g.put(_in(n, "Index"), index)
+    return _out(n, "Value")
+
+
+def _position(g):
+    return g.node("GeometryNodeInputPosition").outputs[0]
+
+
+def _orient_axis(g, geometry, axis):
+    """The kernel builds along +Z and swaps axes for `axis y` / `axis x` (solids._orient)."""
+    axis = str(axis or "z").lower().lstrip("+")
+    if axis == "z":
+        return geometry
+    x, y, z = g.split(_position(g))
+    vec = g.xyz(x, g.neg(z), y) if axis == "y" else g.xyz(z, y, g.neg(x))
+    return g.geo("GeometryNodeSetPosition", geometry, Position=g.vector(vec)).outputs[0]
+
+
+def _grid(g, columns, rows):
+    """A grid of columns x rows vertices with quads between them; (col, row) per vertex."""
+    grid = g.geo("GeometryNodeMeshGrid", **{"Vertices X": columns, "Vertices Y": rows})
+    col = g.imath("DIVIDE_FLOOR", g.index, rows)
+    row = g.imath("MODULO", g.index, rows)
+    return grid.outputs[0], col, row
+
+
+def _merge(g, geometry, distance):
+    return g.geo("GeometryNodeMergeByDistance", geometry, Distance=distance).outputs[0]
+
+
+def _revolve(g, cloud, n, closed, segments, axis, distance, degrees=None, cap=True):
+    """Spin the profile: a grid of profile points x rings, welded where the rings close and
+    on the axis. `degrees` (a value) makes a part turn, whose open profile ends get the
+    profile itself as a face, as solids.revolve does."""
+    columns = n + (1 if closed else 0)
+    rows = g.add(segments, 1) if not isinstance(segments, (int, float)) else int(segments) + 1
+    if not isinstance(rows, int):
+        rows = g.to_int(rows, "ROUND")
+    mesh, col, row = _grid(g, columns, rows)
+    prof = _sample(g, cloud, _position(g), g.imath("MODULO", col, n) if closed else col)
+    r, z, _ = g.split(prof)
+    sweep = math.tau if degrees is None else g.math("RADIANS", degrees)
+    angle = g.mul(row, g.div(sweep, segments))
+    pos = g.xyz(g.mul(r, g.math("COSINE", angle)), g.mul(r, g.math("SINE", angle)), z)
+    mesh = g.geo("GeometryNodeSetPosition", mesh, Position=g.vector(pos)).outputs[0]
+    pieces = [mesh]
+    if degrees is not None and cap and not closed:
+        # the side faces look in for an anticlockwise profile; Fill Curve's face looks up
+        # +Z, which the turn to the start plane points at -Y (out of the start end)
+        ccw = _counter_clockwise(g, cloud, n)
+        curve = g.geo("GeometryNodePointsToCurves", cloud).outputs[0]
+        curve = g.geo("GeometryNodeSetSplineCyclic", curve, Cyclic=True).outputs[0]
+        for end, theta in ((0, 0.0), (1, sweep)):
+            fill = g.geo("GeometryNodeFillCurve", curve)
+            _in(fill, "Mode").default_value = "N-gons"
+            x, y, _ = g.split(_position(g))
+            placed = g.geo("GeometryNodeSetPosition", fill.outputs[0],
+                           Position=g.vector(g.xyz(g.mul(x, g.math("COSINE", theta)),
+                                                   g.mul(x, g.math("SINE", theta)), y)))
+            flip = g.geo("GeometryNodeFlipFaces", placed.outputs[0])
+            g.put(flip.inputs["Selection"], ccw if end == 0 else g.sub(1.0, ccw))
+            pieces.append(flip.outputs[0])
+    return _merge(g, _orient_axis(g, g.join(pieces), axis), distance)
+
+
+def _counter_clockwise(g, cloud, n):
+    """1 if the closed outline runs anticlockwise (positive area), else 0."""
+    pos = _position(g)
+    nxt = _sample(g, cloud, pos, g.imath("MODULO", g.imath("ADD", g.index, 1), n))
+    bx, by, _ = g.split(pos)
+    nx, ny, _ = g.split(nxt)
+    stat = g.node("GeometryNodeAttributeStatistic", data_type="FLOAT", domain="POINT")
+    g.links.new(cloud, _in(stat, "Geometry"))
+    g.put(_in(stat, "Attribute"), g.sub(g.mul(bx, ny), g.mul(nx, by)))
+    return g.math("GREATER_THAN", _out(stat, "Sum"), 0.0)
+
+
+def _miters(g, cloud, n):
+    """Per point: the corner's inset direction for a unit inset (solids.inset), stored as
+    the attribute `cs_miter` on the cloud."""
+    pos = _position(g)
+    prev = _sample(g, cloud, pos, g.imath("FLOORED_MODULO", g.imath("ADD", g.index, -1), n))
+    nxt = _sample(g, cloud, pos, g.imath("MODULO", g.imath("ADD", g.index, 1), n))
+    px, py, _ = g.split(prev)
+    bx, by, _ = g.split(pos)
+    nx, ny, _ = g.split(nxt)
+    turn = g.sub(g.mul(2.0, _counter_clockwise(g, cloud, n)), 1.0)
+
+    def normal(ax, ay, cx, cy):
+        ex, ey = g.sub(cx, ax), g.sub(cy, ay)
+        length = g.math("SQRT", g.add(g.mul(ex, ex), g.mul(ey, ey)))
+        return g.mul(g.div(g.neg(ey), length), turn), g.mul(g.div(ex, length), turn)
+
+    n1x, n1y = normal(px, py, bx, by)
+    n2x, n2y = normal(bx, by, nx, ny)
+    k = g.add(1.0, g.add(g.mul(n1x, n2x), g.mul(n1y, n2y)))
+    miter = g.xyz(g.div(g.add(n1x, n2x), k), g.div(g.add(n1y, n2y), k), 0.0)
+    store = g.node("GeometryNodeStoreNamedAttribute", data_type="FLOAT_VECTOR", domain="POINT")
+    g.links.new(cloud, _in(store, "Geometry"))
+    _in(store, "Name").default_value = "cs_miter"
+    g.put(_in(store, "Value"), miter)
+    return _out(store, "Geometry")
+
+
+def _extrude_rows(g, ex, named, positional, scope, res, line_no, depth, taper):
+    """Row constants (a, b, c, e) so that, with L = |depth|, r = round radius:
+    z = (a*r + b*L) * sign(depth), inset = c*r, scale = 1 + (taper - 1)*e."""
+    rounding = float(language.number(named.get("round", 0.0), scope, "round"))
+    steps = language.integer(named.get("steps", 1), scope, "steps", 1, 4096)
+    if rounding <= 0:
+        rows = [(0.0, k / steps, 0.0, k / steps) for k in range(steps + 1)]
+        return rows, None
+    pieces = 4
+    if res is not None:
+        pieces = res.lookup(("round", line_no), "round") or solids.circle_steps(rounding, math.pi / 2, res.tolerance)
+    pieces = max(1, int(pieces))
+    length = abs(float(language.number(depth, scope, "depth")))
+    rows = []
+    for k in range(pieces + 1):
+        a = (math.pi / 2) * k / pieces
+        rows.append((1 - math.cos(a), 0.0, 1 - math.sin(a), 0.0))
+    if length - 2 * rounding > 1e-12 * length:
+        for k in range(1, steps):
+            rows.append((1.0 - 2.0 * k / steps, k / steps, 0.0, 0.0))     # r + (L - 2r) k/steps
+    top = []
+    for k in range(pieces, -1, -1):
+        a = (math.pi / 2) * k / pieces
+        top.append((-(1 - math.cos(a)), 1.0, 1 - math.sin(a), 0.0))      # L - r(1 - cos a)
+    if length - 2 * rounding <= 1e-12 * length:                          # meets the bottom
+        top = top[1:]
+    return rows + top, ex(named["round"])
+
+
+def _extrude(g, ex, cloud, n, closed, named, positional, scope, res, line_no, distance):
+    if named.get("taper") is not None and named.get("round") is not None:
+        raise NotInNodes(f"line {line_no}: an extrude can taper or round its ends, not both")
+    depth_text = positional[0] if positional else named.get("depth", 1.0)
+    depth = ex(depth_text)
+    taper = ex(named.get("taper", 1.0))
+    rows, radius = _extrude_rows(g, ex, named, positional, scope, res, line_no, depth_text, taper)
+    if radius is not None and not closed:
+        raise NotInNodes(f"line {line_no}: rounding the ends needs a closed profile")
+    length, sign = g.math("ABSOLUTE", depth), g.sub(g.mul(2.0, g.sub(1.0, g.math("LESS_THAN", depth, 0.0))), 1.0)
+    if radius is not None:
+        cloud = _miters(g, cloud, n)
+    columns = n + (1 if closed else 0)
+    mesh, col, row = _grid(g, columns, len(rows))
+    a, b, c, e = (g.table([r[i] for r in rows], row) for i in range(4))
+    rr = radius if radius is not None else 0.0
+
+    def ring_xy(index_field, cc, ee):
+        p = _sample(g, cloud, _position(g), index_field)
+        x, y, _ = g.split(p)
+        if radius is not None:
+            m = g.node("GeometryNodeInputNamedAttribute", data_type="FLOAT_VECTOR")
+            _in(m, "Name").default_value = "cs_miter"
+            mx, my, _ = g.split(_sample(g, cloud, _out(m, "Attribute"), index_field))
+            d = g.mul(cc, rr)
+            x, y = g.add(x, g.mul(mx, d)), g.add(y, g.mul(my, d))
+        s = g.add(1.0, g.mul(g.sub(taper, 1.0), ee))
+        return g.mul(x, s), g.mul(y, s)
+
+    x, y = ring_xy(g.imath("MODULO", col, n) if closed else col, c, e)
+    z = g.mul(g.add(g.mul(a, rr), g.mul(b, length)), sign)
+    mesh = g.geo("GeometryNodeSetPosition", mesh, Position=g.vector(g.xyz(x, y, z))).outputs[0]
+    pieces = [mesh]
+    capped = str(named.get("cap", "yes")).lower() not in ("0", "no", "false")
+    if closed and capped:
+        # Fill Curve's face always looks up +Z, while the sides face out for an anticlockwise
+        # outline and in for a clockwise one: flip the caps to match the sides (the whole part
+        # is turned outward at the end)
+        ccw = _counter_clockwise(g, cloud, n)
+        for which in (0, len(rows) - 1):
+            ra, rb, rc, re = rows[which]
+            cx, cy = ring_xy(g.index, rc, re)
+            flat = g.geo("GeometryNodeSetPosition", cloud, Position=g.vector(g.xyz(cx, cy, 0.0))).outputs[0]
+            curve = g.geo("GeometryNodePointsToCurves", flat).outputs[0]
+            curve = g.geo("GeometryNodeSetSplineCyclic", curve, Cyclic=True).outputs[0]
+            fill = g.geo("GeometryNodeFillCurve", curve)
+            _in(fill, "Mode").default_value = "N-gons"
+            cz = g.mul(g.add(g.mul(ra, rr), g.mul(rb, length)), sign)
+            cap = g.geo("GeometryNodeSetPosition", fill.outputs[0], Offset=g.xyz(0.0, 0.0, cz)).outputs[0]
+            flip = g.geo("GeometryNodeFlipFaces", cap)
+            g.put(flip.inputs["Selection"], g.sub(1.0, ccw) if which else ccw)
+            pieces.append(flip.outputs[0])
+    mesh = _merge(g, g.join(pieces), distance)
+    return _orient_axis(g, mesh, named.get("axis", "z"))
+
+
+def _euler(g, x, y, z):
+    n = g.node("FunctionNodeEulerToRotation")
+    g.put(n.inputs[0], g.xyz(x, y, z))
+    return n.outputs[0]
+
+
+def _transform(g, geometry, move=(0.0, 0.0, 0.0), rotate=(0.0, 0.0, 0.0), scale=(1.0, 1.0, 1.0)):
+    n = g.geo("GeometryNodeTransform", geometry)
+    g.put(n.inputs["Translation"], g.xyz(*move))
+    if any(not (isinstance(v, float) and v == 0.0) for v in rotate):
+        g.put(n.inputs["Rotation"], _euler(g, *(g.math("RADIANS", v) for v in rotate)))
+    g.put(n.inputs["Scale"], g.xyz(*scale))
+    out = n.outputs[0]
+    product = g.mul(g.mul(scale[0], scale[1]), scale[2])
+    if not (isinstance(product, float) and product > 0):
+        flip = g.geo("GeometryNodeFlipFaces", out)
+        g.put(flip.inputs["Selection"], g.math("LESS_THAN", product, 0.0))
+        out = flip.outputs[0]
+    return out
+
+
+def _outward(g, geometry):
+    """Flip the whole part if its faces point in (signed volume below zero), as the kernel's
+    orient_outward does."""
+    pos, normal = _position(g), g.node("GeometryNodeInputNormal").outputs[0]
+    area = g.node("GeometryNodeInputMeshFaceArea").outputs[0]
+    dot = g.node("ShaderNodeVectorMath", operation="DOT_PRODUCT")
+    g.links.new(pos, dot.inputs[0])
+    g.links.new(normal, dot.inputs[1])
+    stat = g.node("GeometryNodeAttributeStatistic", data_type="FLOAT", domain="FACE")
+    g.links.new(geometry, _in(stat, "Geometry"))
+    g.put(_in(stat, "Attribute"), g.mul(_out(dot, "Value"), area))
+    flip = g.geo("GeometryNodeFlipFaces", geometry)
+    g.put(flip.inputs["Selection"], g.math("LESS_THAN", _out(stat, "Sum"), 0.0))
+    return flip.outputs[0]
+
+
+def _vector_exprs(positional, named, default):
+    if positional:
+        if len(positional) == 1:
+            return (positional[0],) * 3
+        return tuple(positional)
+    return tuple(named.get(k) if named.get(k) is not None else d for k, d in zip("xyz", default))
+
+
+# ---------------------------------------------------------------------------------------
+# a whole shape
+
+def check(source):
+    """[(line, what)] for everything in the shape that has no node version yet."""
+    shape = language.parse(source)
+    problems = []
+    for name, _mode, ops in shape.parts:
+        for word, rest, line in ops:
+            if word == "profile":
+                problems += [(ln, w) for w, _r, ln in rest if w not in PROFILE_WORDS]
+            elif word == "bevel":
+                problems.append((line, "bevel on a part (put it under finish)"))
+            elif word not in PART_WORDS:
+                problems.append((line, word))
+    for word, rest, line in shape.finish:
+        if word not in FINISH_WORDS:
+            problems.append((line, word))
+        elif word == "bevel":
+            head = split_args(rest, KEYWORDS["bevel"])[0]
+            if head and any(not _is_number(w) for w in head[0].split()):
+                problems.append((line, "a bevel that picks edges by name"))
+    return problems
+
+
+def _is_number(word):
+    try:
+        float(word)
+        return True
+    except ValueError:
+        return False
+
+
+def compile_shape(source, name="Code Shape", smooth=True):
+    """The shape as a Geometry Nodes group: one input per `param`, a Geometry output.
+    `smooth` shades it smooth with sharp edges by angle, as the add-on does (False: flat).
+    Raises NotInNodes (naming the line) if it uses something with no node version."""
+    import bpy
+    problems = check(source)
+    if problems:
+        line, what = problems[0]
+        raise NotInNodes(f"line {line}: {what} has no Geometry Nodes version yet "
+                         "(keep this one as an add-on Code Shape)")
+    shape = language.parse(source)
+    plan, tolerance, at_defaults, _label, _chosen, _notes = shape._resolution()
+    scope = shape.values()
+    res = _Resolution("use", tolerance, plan) if tolerance is not None else None
+    size = max((float(np.ptp(p.solid.verts, axis=0).max()) for p in at_defaults if len(p.solid.verts)),
+               default=1.0) or 1.0
+    distance = max(size * 1e-6, 1e-9)
+
+    tree_name = f"{PREFIX}{name}"
+    old = bpy.data.node_groups.get(tree_name)
+    if old is not None:
+        bpy.data.node_groups.remove(old)
+    tree = bpy.data.node_groups.new(tree_name, "GeometryNodeTree")
+    tree["codenodes_shape"] = source
+    g = Graph(tree)
+    values = {}
+    for pname, default, lo, hi in shape.params:
+        values[pname] = g.input(pname, "NodeSocketFloat", default, lo, hi)
+    ex = Exprs(g, lambda ident: values.get(ident))
+    for lname, text, _line in shape.lets:
+        values[lname] = ex(text)
+
+    parts = []
+    for pname, mode, ops in shape.parts:
+        geometry = _part(g, ex, pname, ops, scope, res, distance)
+        parts.append((pname, mode, geometry))
+
+    adds = [p for p in parts if p[1] == "add"]
+    if not adds:
+        raise ShapeError("there is nothing to subtract from: give the shape a part that adds")
+    cuts = [p for p in parts if p[1] != "add"]
+    # like the add-on: parts that only add are put together; once something cuts, the adds
+    # are unioned first (a cut through overlapping shells goes wrong) and then cut in order
+    result = adds[0][2] if cuts else g.join([p[2] for p in adds])
+    if cuts:
+        for pname, mode, geometry in adds[1:] + cuts:
+            op = {"add": "UNION", "subtract": "DIFFERENCE", "intersect": "INTERSECT"}[mode]
+            b = g.node("GeometryNodeMeshBoolean", operation=op, solver="EXACT")
+            b.label = f"{mode} {pname}"
+            first, second = b.inputs[0], b.inputs[1]          # Mesh 1, and Mesh 2 (takes many)
+            if op == "DIFFERENCE":
+                g.links.new(result, first)
+                g.links.new(geometry, second)
+            else:
+                g.links.new(result, second)
+                g.links.new(geometry, second)
+            # as the add-on does after every boolean: weld vertices it left a hair apart where
+            # two parts' seams line up (they'd be zero-length edges and holes otherwise)
+            result = _merge(g, _out(b, "Mesh"), SLIVER)
+
+    finish = shape.finish_options()
+    if smooth:
+        result = _shade(g, result, finish.get("smooth", False))
+    g.output("Geometry", result)
+    _layout(tree)
+    tree["codenodes_bevels"] = repr([(b["width"], b.get("segments", 1), b.get("angle", 30.0))
+                                     for b in finish.get("bevels", [])])
+    return tree
+
+
+def _shade(g, geometry, all_smooth):
+    faces = g.node("GeometryNodeSetShadeSmooth", domain="FACE")
+    g.links.new(geometry, faces.inputs[0])
+    faces.inputs["Shade Smooth"].default_value = True
+    if all_smooth:
+        return faces.outputs[0]
+    edges = g.node("GeometryNodeSetShadeSmooth", domain="EDGE")
+    g.links.new(faces.outputs[0], edges.inputs[0])
+    angle = g.node("GeometryNodeInputMeshEdgeAngle").outputs["Unsigned Angle"]
+    g.put(edges.inputs["Shade Smooth"], g.math("LESS_THAN", angle, math.radians(SHARP_ANGLE)))
+    return edges.outputs[0]
+
+
+def _part(g, ex, pname, ops, scope, res, distance):
+    solid = None
+    cloud = None
+    carried = any(w == "revolve" for w, _r, _l in ops)
+    for word, rest, line_no in ops:
+        if word == "profile":
+            curved = any(w in ("arc", "curve") for w, _r, _l in rest)
+            kp = _build_profile(rest, scope, res, share=0.5 if carried and curved else 1.0)
+            kp.finish_full()
+            pn = ProfileNodes(g, ex, rest, kp)
+            cloud, n = pn.cloud()
+            closed = kp.closed
+            kernel_profile = kp
+            continue
+        positional, named = split_args(rest, KEYWORDS.get(word, ()))
+        if word == "revolve":
+            if "segments" in named or res is None:
+                segments = ex(named.get("segments", CLASSIC["segments"]))
+                if isinstance(segments, float):
+                    segments = max(3, int(round(segments)))
+            else:
+                segments = res.lookup(line_no, "segments")
+                if segments is None:
+                    segments = solids.revolve_segments(kernel_profile.finish()[0], 360.0, res.tolerance)
+            angle_text = named.get("degrees", named.get("angle"))
+            partial = angle_text is not None and abs(language.number(angle_text, scope, "degrees")) < 359.999
+            solid = _revolve(g, cloud, n, closed, segments, named.get("axis", "z"), distance,
+                             degrees=ex(angle_text) if partial else None,
+                             cap=str(named.get("cap", "yes")).lower() not in ("0", "no", "false"))
+        elif word == "extrude":
+            solid = _extrude(g, ex, cloud, n, closed, named, positional, scope, res, line_no, distance)
+        elif word in ("translate", "rotate", "scale"):
+            vec = tuple(ex(v) if isinstance(v, str) else float(v) for v in
+                        _vector_exprs(positional, named, (1.0, 1.0, 1.0) if word == "scale" else (0.0, 0.0, 0.0)))
+            key = {"translate": "move", "rotate": "rotate", "scale": "scale"}[word]
+            solid = _transform(g, solid, **{key: vec})
+        elif word == "at":
+            spots = [tuple(ex(v) for v in grp) for grp in _groups(rest)]
+            solid = g.join([_transform(g, solid, move=s) for s in spots])
+        elif word == "mirror":
+            copies = [solid]
+            for axis in "".join(rest.replace(",", " ").split()).lower():
+                flip = tuple(-1.0 if a == axis else 1.0 for a in "xyz")
+                copies = copies + [_transform(g, c, scale=flip) for c in copies]
+            solid = g.join(copies)
+        elif word == "array":
+            count = ex(positional[0] if positional else named.get("count", 2))
+            count = g.to_int(count, "ROUND") if not isinstance(count, float) else max(1, int(round(count)))
+            pts = g.geo("GeometryNodePoints", Count=count)
+            around = named.get("around")
+            inst = g.node("GeometryNodeInstanceOnPoints")
+            g.links.new(solid, inst.inputs["Instance"])
+            if around is not None:
+                turn = g.div(g.mul(g.index, math.tau), count)
+                axis = str(around).lower()
+                rot = (turn if axis == "x" else 0.0, turn if axis == "y" else 0.0, turn if axis == "z" else 0.0)
+                g.put(inst.inputs["Rotation"], _euler(g, *rot))
+            else:
+                step = tuple(ex(named[k]) if named.get(k) is not None else 0.0 for k in "xyz")
+                g.put(pts.inputs["Position"], g.xyz(*(g.mul(g.index, s) for s in step)))
+            g.links.new(pts.outputs[0], inst.inputs["Points"])
+            solid = g.geo("GeometryNodeRealizeInstances", inst.outputs[0]).outputs[0]
+    if solid is None:
+        raise ShapeError(f"part '{pname}' never becomes a solid")
+    return _outward(g, solid)
+
+
+# ---------------------------------------------------------------------------------------
+# layout: columns by depth, so the tree reads left to right
+
+def _layout(tree):
+    nodes = list(tree.nodes)
+    depth = {n.name: 0 for n in nodes}
+    incoming = {n.name: [] for n in nodes}
+    for link in tree.links:
+        incoming[link.to_node.name].append(link.from_node.name)
+    for _ in range(len(nodes)):
+        changed = False
+        for n in nodes:
+            d = max((depth[m] + 1 for m in incoming[n.name]), default=0)
+            if d > depth[n.name]:
+                depth[n.name] = d
+                changed = True
+        if not changed:
+            break
+    rows = {}
+    for n in nodes:
+        if n.bl_idname == "NodeGroupOutput":
+            depth[n.name] = max(depth.values()) + 1
+    for n in sorted(nodes, key=lambda n: depth[n.name]):
+        d = depth[n.name]
+        y = rows.get(d, 0)
+        n.location = (d * 220.0, -y)
+        rows[d] = y + 60 + 22 * (len([s for s in n.inputs if s.enabled]) + len([s for s in n.outputs if s.enabled]))
+
+
+# ---------------------------------------------------------------------------------------
+# objects
+
+def convert(obj):
+    """Turn an add-on Code Shape object into a node-tree object, in place: its sliders move
+    to the modifier with their current values, the add-on stops rebuilding it (the code
+    text stays), and its stored mesh is emptied, since the modifier makes it now."""
+    s = obj.codenodes
+    if s.text is None or s.kind != 'SHAPE':
+        raise ShapeError(f"'{obj.name}' is not a Code Shape object")
+    source = s.text.as_string()
+    tree = compile_shape(source, obj.name, smooth=bool(s.smooth))
+    attach(obj, tree, {p.name: p.value for p in s.params})
+    s.enabled = False
+    s.animate = False
+    obj.data.clear_geometry()
+    obj.update_tag()
+    return tree
+
+
+def make_object(source, name="Code Shape", values=None, collection=None):
+    """A new object whose mesh comes from the shape's node tree: an empty mesh with a Nodes
+    modifier, plus a Bevel modifier for a plain `finish › bevel`."""
+    import bpy
+    tree = compile_shape(source, name)
+    mesh = bpy.data.meshes.new(name)
+    obj = bpy.data.objects.new(name, mesh)
+    (collection or bpy.context.scene.collection).objects.link(obj)
+    attach(obj, tree, values)
+    return obj
+
+
+def attach(obj, tree, values=None):
+    """Put the node tree on `obj` (replacing an earlier one) and set slider values."""
+    mod = next((m for m in obj.modifiers if m.type == 'NODES' and m.node_group is not None
+                and m.node_group.name.startswith(PREFIX)), None) or obj.modifiers.new("Code Shape", 'NODES')
+    mod.node_group = tree
+    set_values(obj, values or {})
+    for b in [m for m in obj.modifiers if m.type == 'BEVEL' and m.name.startswith("Code Shape bevel")]:
+        obj.modifiers.remove(b)
+    for k, (width, segments, angle) in enumerate(ast.literal_eval(tree.get("codenodes_bevels", "[]"))):
+        bev = obj.modifiers.new(f"Code Shape bevel {k + 1}", 'BEVEL')
+        bev.width = float(width)
+        bev.segments = int(segments)
+        bev.limit_method = 'ANGLE'
+        bev.angle_limit = math.radians(float(angle))
+        bev.harden_normals = False
+    return mod
+
+
+def set_values(obj, values):
+    """Set the node modifier's inputs by param name."""
+    mod = next((m for m in obj.modifiers if m.type == 'NODES' and m.node_group is not None
+                and m.node_group.name.startswith(PREFIX)), None)
+    if mod is None:
+        return
+    from . import mod_inputs
+    inputs = mod_inputs.of(mod)
+    for item in mod.node_group.interface.items_tree:
+        if getattr(item, "in_out", None) == "INPUT" and item.name in values:
+            inputs[item.identifier] = float(values[item.name])
+    obj.update_tag()
+
+
+__all__ = ["compile_shape", "convert", "make_object", "attach", "set_values", "check", "NotInNodes"]

@@ -139,6 +139,21 @@ genus, volume and area; `.polygons()` joins the triangles back into the faces th
 page cuts parts in the browser with the same engine as WebAssembly (`manifold-3d`), so the page
 shows the real model: same genus, triangle count, volume and area as Python.
 
+## In Geometry Nodes
+
+**Shape to Nodes** (the Code Shape panel, `api.shape_to_nodes(name)`, MCP `shape_to_nodes`) turns
+a shape into an ordinary Geometry Nodes modifier: each `param` becomes a modifier input with its
+range, the maths becomes Math nodes, and stock nodes build the mesh every time Blender evaluates
+it, so the file opens, edits, animates and renders without CodeNodes, and the object can be
+instanced and scattered like any other. It is the same mesh the add-on builds (same vertices,
+faces and volume; rounds, arcs, curves, `noise()`/`voronoi()`, part turns, arrays and mirrors
+included): the kernel fixes the topology at the sliders' defaults, as it already does, and the
+nodes compute every position from the sliders. Booleans use Mesh Boolean's exact solver, as the
+add-on does; the add-on also merges flat faces a boolean split, which nodes can't, so the
+node version of a cut shape has some more faces. A plain `finish › bevel` becomes a Bevel
+modifier after the node one. Paths (`sweep`, `helix`), `loft`, `shell` and bevels that pick
+edges by name have no node version yet; converting says which line.
+
 ## The live page
 
 `web.shape_page(path, source)` writes one HTML file that rebuilds the model as its sliders move.
