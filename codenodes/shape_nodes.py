@@ -20,7 +20,7 @@ Geometry Nodes' Mesh Boolean, the same exact solver the add-on uses.
     obj = shape_nodes.make_object(source, name="Knob")       # an object carrying it
 
 What has no node version yet raises NotInNodes naming the line: paths (sweep, helix),
-lofts, shells, bevels that pick edges by name, and repeat counts that follow a slider. A plain `finish › bevel`
+profile-to-profile lofts (a `surface` converts), shells, bevels that pick edges by name, and repeat counts that follow a slider. A plain `finish › bevel`
 becomes a Bevel modifier after the node modifier, limited by angle like the add-on's.
 """
 
@@ -34,12 +34,12 @@ import numpy as np
 from .shapes import language, solids
 from .shapes.expr import ExprError
 from .shapes.language import (CLASSIC, KEYWORDS, ShapeError, _build_profile, _groups,
-                              _Resolution, split_args)
+                              _Resolution, split_args, surface_setup)
 
 PREFIX = "CS "
 PROFILE_WORDS = {"move", "line", "arc", "curve", "follow", "spline", "repeat", "close", "keep"}
-PART_WORDS = {"profile", "revolve", "extrude", "translate", "rotate", "scale", "at", "mirror",
-              "array", "smooth"}
+PART_WORDS = {"profile", "revolve", "extrude", "surface", "translate", "rotate", "scale", "at",
+              "mirror", "array", "smooth"}
 FINISH_WORDS = {"smooth", "bevel", "normals"}
 CONSTANTS = {"pi": math.pi, "tau": math.tau, "e": math.e}
 SHARP_ANGLE = 30.0          # degrees: the add-on re-marks sharp edges by this angle after building
@@ -981,6 +981,54 @@ def _extrude(g, ex, cloud, n, closed, named, positional, scope, res, line_no, di
     return _orient_axis(g, mesh, named.get("axis", "z"))
 
 
+def _surface(g, ex, positional, named, scope, res, line_no, distance):
+    """A def of (u, v): a grid with one more column and row than the kernel's, every vertex
+    placed by the def; Merge by Distance joins the seams where it closes and an end that
+    shrinks to a point, as solids.surface does. An end of a loop gets an n-gon from Mesh
+    Circle (dropped by the merge where that end has shrunk to a point)."""
+    call, _columns_at, shape, cap = surface_setup(positional, named, scope, res, line_no)
+    closed_u, closed_v = shape["closed_u"], shape["closed_v"]
+
+    def count(key, closed):
+        if key not in named:
+            return int(shape[key])
+        value = ex(named[key])            # written out: follows its sliders
+        if isinstance(value, float):
+            return int(shape[key])
+        value = g.math("MAXIMUM", g.math("MINIMUM", g.math("ROUND", value), 4096.0), 3.0 if closed else 1.0)
+        return g.to_int(value, "ROUND")
+    n_u, n_v = count("around", closed_u), count("along", closed_v)
+
+    def plus_one(n):
+        return n + 1 if isinstance(n, int) else g.imath("ADD", n, 1)
+
+    def at(u, v):
+        point = ex(call, {"u": u, "v": v})
+        if not isinstance(point, tuple) or len(point) != 3:
+            raise ExprError(f"line {line_no}: the surface needs a point with three coordinates")
+        return g.xyz(*point)
+
+    mesh, col, row = _grid(g, plus_one(n_u), plus_one(n_v))
+    # where it closes, the last column (row) is worked out as the first, so the two meet exactly
+    u = g.div(g.imath("MODULO", col, n_u) if closed_u else col, float(n_u) if isinstance(n_u, int) else n_u)
+    v = g.div(g.imath("MODULO", row, n_v) if closed_v else row, float(n_v) if isinstance(n_v, int) else n_v)
+    mesh = g.geo("GeometryNodeSetPosition", mesh, Position=g.vector(at(u, v))).outputs[0]
+    pieces = [mesh]
+    if cap and closed_u and not closed_v:
+        # Mesh Grid's quads wind the other way from the kernel's, so the start end's n-gon is
+        # flipped and the far end's isn't (the whole part is turned outward at the end)
+        for end in (0, 1):
+            ring = g.geo("GeometryNodeMeshCircle", Vertices=n_u)
+            ring.fill_type = "NGON"
+            placed = g.geo("GeometryNodeSetPosition", ring.outputs[0],
+                           Position=g.vector(at(g.div(g.index, float(n_u) if isinstance(n_u, int) else n_u),
+                                                float(end)))).outputs[0]
+            if end == 0:
+                placed = g.geo("GeometryNodeFlipFaces", placed).outputs[0]
+            pieces.append(placed)
+    return _merge(g, g.join(pieces), distance)
+
+
 def _euler(g, x, y, z):
     n = g.node("FunctionNodeEulerToRotation")
     g.put(n.inputs[0], g.xyz(x, y, z))
@@ -1034,7 +1082,7 @@ def _vector_exprs(positional, named, default):
 # (an adapter modifier, a node group, a workflow); a test keeps the two lists in step.
 GAPS = {
     "path": "a path (sweep along it, helix)",
-    "loft": "a loft",
+    "loft": "a loft between profiles (write it as a `surface` instead)",
     "shell": "a shell (an open profile given thickness)",
     "part-bevel": "a bevel on a part, before the booleans (put it under finish)",
     "named-bevel": "a bevel that picks edges by name",
@@ -1222,6 +1270,8 @@ def _part(g, ex, pname, ops, scope, res, distance):
                              cap=str(named.get("cap", "yes")).lower() not in ("0", "no", "false"))
         elif word == "extrude":
             solid = _extrude(g, ex, cloud, n, closed, named, positional, scope, res, line_no, distance)
+        elif word == "surface":
+            solid = _surface(g, ex, positional, named, scope, res, line_no, distance)
         elif word in ("translate", "rotate", "scale"):
             vec = tuple(ex(v) if isinstance(v, str) else float(v) for v in
                         _vector_exprs(positional, named, (1.0, 1.0, 1.0) if word == "scale" else (0.0, 0.0, 0.0)))

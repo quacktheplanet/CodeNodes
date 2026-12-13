@@ -429,6 +429,40 @@ part cable
       line 0.2 + 0.01 * (k + 1), 0, 0.08
   sweep
 """, [{}, {"turns": 5}]),
+    "lofts: surfaces of u and v (a twisting column, a ball, a donut, an open sheet)": ("""param height 0.3 0.1 0.5
+param twist 90 0 360
+param bulge 0.01 0 0.03
+def rim(a, p) = (abs(cos(a)) ** p + abs(sin(a)) ** p) ** (-1 / p)
+def width(v) = 0.04 + bulge * sin(v * pi)
+def column(u, v) = (rim(u * tau, 4 - 2 * v) * width(v) * cos(u * tau + radians(twist) * v), rim(u * tau, 4 - 2 * v) * width(v) * sin(u * tau + radians(twist) * v), height * v)
+part column
+  surface column
+param r 0.05 0.02 0.1
+def ball(u, v) = (r * sin(v * pi) * cos(u * tau), r * sin(v * pi) * sin(u * tau), -r * cos(v * pi))
+def donut(u, v) = ((0.06 + 0.02 * cos(v * tau)) * cos(u * tau), (0.06 + 0.02 * cos(v * tau)) * sin(u * tau), 0.02 * sin(v * tau))
+def sheet(u, v) = (u * 0.1, v * 0.1, 0.01 * sin(u * tau) * sin(v * pi))
+part ball
+  surface ball around 20 along 10
+part ball2
+  surface ball
+part donut
+  surface donut
+  translate 0.2, 0, 0
+part sheet
+  surface sheet
+  translate -0.2, 0, 0
+""", [{}, {"twist": 300, "bulge": 0.025, "r": 0.08}]),
+    "lofts: a cone whose tip opens, a count on a slider, a call written out": ("""
+param a 0.0 0 0.02
+param n 16 6 40
+def cone(u, v) = ((0.05 - 0.05 * v + a * v) * cos(u * tau), (0.05 - 0.05 * v + a * v) * sin(u * tau), 0.1 * v)
+def tube(s, u, v) = (s * cos(u * tau), s * sin(u * tau), 0.1 * v + 0.01 * sin(u * tau * 3))
+part cone
+  surface cone
+part tube
+  surface tube(0.02 + a, u, v) around n cap no
+  translate 0.2, 0, 0
+""", [{}, {"a": 0.02, "n": 7}, {"a": 0.01, "n": 33}]),
     "v3 classic detail rounds": ("""
 detail classic
 part tile
@@ -456,6 +490,8 @@ part ring
 }
 
 ERRORS = {
+    "lofts: a surface def that isn't a 3D point": "def flat(u, v) = (u, v)\npart a\n  surface flat",
+    "lofts: surface without a def": "part a\n  surface",
     "curves: a point used as a number": "def p(t) = (t, 2 * t)\npart a\n  profile\n    move 0, 0\n    line p(1), 1\n    line 1, 0\n    close\n  extrude 1",
     "curves: a def given the wrong inputs": "def w(x, y) = x * y\npart a\n  profile\n    move 0, 0\n    line w(1), 1\n    line 1, 0\n    close\n  extrude 1",
     "curves: a def that calls itself": "def f(x) = f(x) + 1\npart a\n  profile\n    move 0, 0\n    line f(1), 1\n    line 1, 0\n    close\n  extrude 1",
@@ -630,6 +666,9 @@ part block intersect
   translate 0, 0, -0.02
 """,
 }
+
+with open(os.path.join(ROOT, "examples", "shapes", "column.shape"), encoding="utf-8") as _fh:
+    CSG_SOURCES["twisted column (a surface with a bore cut)"] = _fh.read()
 
 CSG_NODE = r"""
 import fs from "node:fs";

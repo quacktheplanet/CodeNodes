@@ -35,6 +35,12 @@
       bevel vertical 0.002 segments 3        # ...or picked by where they are
       bevel cut 0.0005               # ...or the rims a subtract left behind
 
+A part can also be one function of u (around) and v (along) giving a point, a dynamic loft:
+
+    def hull(u, v) = (r(v) * cos(u * tau), r(v) * sin(u * tau), 0.3 * v)
+    part body
+      surface hull                   # around n / along m / cap no
+
 Every number can be maths (`height * 0.45`, `sin(t * tau)`), so a shape is a formula,
 not a list of coordinates. Nothing here can run code: the words below are the whole
 language, and numbers go through the expression evaluator.
@@ -82,6 +88,7 @@ KEYWORDS = {
     "arc": ("radius", "steps", "clockwise", "as"),
     "curve": ("x", "y", "z", "steps", "as"),
     "follow": ("from", "to", "steps", "as"),
+    "surface": ("around", "along", "cap"),
     "spline": ("steps", "as"),
     "repeat": (),
     "helix": ("radius", "pitch", "turns", "steps", "start"),
@@ -122,14 +129,14 @@ def _key(line_no, rounds):
     """What a profile or path command is known by in the plan and in point origins: its line,
     or its line and the repeat rounds it sits in."""
     return (line_no,) + tuple(rounds) if rounds else line_no
-SOLID_WORDS = ("revolve", "extrude", "sweep", "loft", "translate", "rotate", "scale",
+SOLID_WORDS = ("revolve", "extrude", "sweep", "loft", "surface", "translate", "rotate", "scale",
                "array", "smooth", "bevel", "at", "mirror")
 
 # How finely to cut curves when no count is given: the most a facet may stray from the
 # true curve, as a fraction of the whole shape's size. `classic` is the old fixed counts.
 DETAIL_PRESETS = {"draft": 0.003, "normal": 0.001, "fine": 0.0003}
 CLASSIC = {"segments": 48, "arc": 12, "curve": 24, "path": 32}
-DRAFT = {"segments": 8, "arc": 2, "curve": 8, "path": 8, "round": 2, "spline": 8}
+DRAFT = {"segments": 8, "arc": 2, "curve": 8, "path": 8, "round": 2, "spline": 8, "around": 8, "along": 4}
 
 # Edge sets a bevel can pick by name, besides the names given with `as` and part names.
 SELECTORS = {
@@ -865,6 +872,54 @@ def spline_points(positional, line_no, scope, dims):
     return [tuple(number(v, scope, name="spline point") for v in g) for g in groups]
 
 
+def surface_call(positional, line_no):
+    """`surface hull` -> hull(u, v); a call written out (`surface hull(0.3, u, v)`) as written."""
+    if not positional:
+        _fail(line_no, "surface needs a def of u (around) and v (along) giving a point: "
+                       "`def hull(u, v) = (x, y, z)` then `surface hull`")
+    text = ", ".join(positional).strip()
+    return f"{text}(u, v)" if re.match(r"^[A-Za-z_]\w*$", text) else text
+
+
+def surface_setup(positional, named, scope, res, line_no):
+    """(the call as maths, columns_at(u, v) for the current values, the planned shape, cap?)"""
+    call = surface_call(positional, line_no)
+    exprs = [f"({call})[{k}]" for k in range(3)]
+
+    def columns_at(u, v):
+        names = dict(scope)
+        names["u"], names["v"] = u, v
+        return np.stack([np.broadcast_to(np.asarray(evaluate(e, names), float), u.shape) for e in exprs], axis=-1)
+
+    given = {k: integer(named[k], scope, k, 1, 4096) for k in ("around", "along") if k in named}
+    key = ("surface", line_no)
+    shape = res.lookup(key, "surface") if res is not None and res.mode == "use" else None
+    if shape is None:
+        tolerance = None if res is None or res.tolerance is None else res.tolerance
+        if res is not None and res.mode == "draft":
+            given = {"around": given.get("around", DRAFT["around"]), "along": given.get("along", DRAFT["along"])}
+        shape = solids.surface_shape(columns_at, tolerance, given.get("around"), given.get("along"))
+        if res is not None and res.mode == "plan":
+            res.plan[key] = shape
+            for k in ("around", "along"):
+                if k not in given:
+                    res.chosen.append((line_no, k, shape[k]))
+    # a count written out follows its sliders; one worked out from `detail` stays as planned
+    shape = dict(shape)
+    for k, closed in (("around", "closed_u"), ("along", "closed_v")):
+        if k in given:
+            shape[k] = max(3 if shape[closed] else 1, given[k])
+    cap = str(named.get("cap", "yes")).lower() not in ("0", "no", "false")
+    return call, columns_at, shape, cap
+
+
+def _build_surface(positional, named, scope, res, line_no):
+    _call, columns_at, shape, cap = surface_setup(positional, named, scope, res, line_no)
+    pts, us, vs = solids.surface_points(columns_at, shape["around"], shape["along"],
+                                        shape["closed_u"], shape["closed_v"])
+    return solids.surface(pts, us, vs, shape["closed_u"], shape["closed_v"], cap=cap)
+
+
 def _curved(ops):
     """Does a profile have arcs or curves (at any depth of repeats)? Then a spin shares its tolerance."""
     return any(w in ("arc", "curve", "follow", "spline") or (w == "repeat" and _curved(r.body))
@@ -950,6 +1005,9 @@ def _build_part(name, mode, ops, scope, res=None):
                     cap=str(named.get("cap", "yes")).lower() not in ("0", "no", "false"),
                     round=rounding, round_steps=pieces)
                 profiles = []
+            elif word == "surface":
+                solid = _build_surface(positional, named, scope, res, line_no)
+                profiles = []
             elif word == "sweep":
                 if profile is None:
                     _fail(line_no, "sweep needs a profile above it")
@@ -1026,7 +1084,7 @@ def _build_part(name, mode, ops, scope, res=None):
 
     if solid is None:
         raise ShapeError(f"part '{name}' never becomes a solid: add a revolve, extrude, "
-                         "sweep or loft")
+                         "sweep, loft or surface")
     if smooth_only:
         solid.sharp = set()
     for bevel in bevels:                 # names have to exist on this part

@@ -139,6 +139,27 @@ part rock
 
 CLASSIC = "detail classic\n" + PLATE
 
+SURFACES = """
+param r 0.05 0.02 0.1
+param a 0.0 0 0.02
+param n 16 6 40
+def ball(u, v) = (r * sin(v * pi) * cos(u * tau), r * sin(v * pi) * sin(u * tau), -r * cos(v * pi))
+def donut(u, v) = ((0.06 + 0.02 * cos(v * tau)) * cos(u * tau), (0.06 + 0.02 * cos(v * tau)) * sin(u * tau), 0.02 * sin(v * tau))
+def sheet(u, v) = (u * 0.1, v * 0.1, 0.01 * sin(u * tau) * sin(v * pi))
+def cone(u, v) = ((0.05 - 0.05 * v + a * v) * cos(u * tau), (0.05 - 0.05 * v + a * v) * sin(u * tau), 0.1 * v)
+part ball
+  surface ball
+part donut
+  surface donut around n
+  translate 0.2, 0, 0
+part sheet
+  surface sheet
+  translate -0.2, 0, 0
+part cone
+  surface cone
+  translate 0, 0.2, 0
+"""
+
 CURVES = """
 param module 0.002 0.001 0.004
 param belly 0.07 0.04 0.1
@@ -190,11 +211,13 @@ def arrays(me):
 
 
 def volume(v, faces):
+    """Signed volume, each face fanned from its centre: a quad that isn't flat (a twisting
+    surface) then counts the same whichever corner its loop starts at."""
     total = 0.0
     for f in faces:
-        a = v[f[0]]
-        for i in range(1, len(f) - 1):
-            total += np.dot(a, np.cross(v[f[i]], v[f[i + 1]]))
+        c = v[f].mean(axis=0)
+        for i in range(len(f)):
+            total += np.dot(c, np.cross(v[f[i]], v[f[(i + 1) % len(f)]]))
     return total / 6
 
 
@@ -302,7 +325,8 @@ def run():
     same_mesh("rock", ROCK, [{}, {"rough": 0.009}, {"rough": 0.0}])
     same_mesh("curves as code", CURVES, [{}, {"module": 0.003, "belly": 0.09, "lift": 0.011},
                                           {"module": 0.0012, "belly": 0.05, "lift": 0.0}])
-    for name in ("knob", "fitting", "housing", "pebble"):
+    same_mesh("surfaces", SURFACES, [{}, {"r": 0.08, "a": 0.02, "n": 9}, {"r": 0.03, "a": 0.01, "n": 30}])
+    for name in ("knob", "fitting", "housing", "pebble", "column"):
         src = example(name)
         parts = src.split("\npart ")
         head = parts[0]
@@ -311,7 +335,7 @@ def run():
             same_mesh(f"{name} › {part}", head + "\npart " + block.replace(" subtract", "", 1), [{}])
 
     print("shapes with booleans: the same solid")
-    for name in ("knob", "fitting", "housing", "pebble"):
+    for name in ("knob", "fitting", "housing", "pebble", "column"):
         src = example(name)
         sh = language.parse(src)
         same_mesh(name, src, [{}, {p[0]: p[3] for p in sh.params}, {p[0]: p[2] for p in sh.params}],
@@ -353,7 +377,7 @@ def run():
         said = str(exc)
     check(said is not None and said.startswith("line 7") and "path" in said,
           f"a sweep says it has no node version yet, naming the line ({said})")
-    check(shape_nodes.check(example("pebble")) == [], "the examples have no unsupported parts")
+    check(all(shape_nodes.check(example(n)) == [] for n in ("pebble", "column")), "the examples have no unsupported parts")
     sliding = CURVES.replace("let teeth = 14", "param teeth 14 8 30")
     said = shape_nodes.check(sliding)
     check(said and "count follows a slider" in said[0][1],

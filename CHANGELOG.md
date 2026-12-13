@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased: Surfaces — dynamic lofts
+
+- **`surface name`**: a def of `u` (around) and `v` (along) giving a point `(x, y, z)` is a whole
+  skin, so a section can morph, twist and swell as it goes (`surface hull(0.3, u, v)` passes more
+  inputs). An even grid of quads with u and v as the UVs.
+- Whether it closes around u or along v is worked out at the defaults; a tube's open ends get one
+  face each (`cap no` leaves them open); an end that shrinks to a point is welded while it is one.
+- Counts from `detail`: enough equal steps that no facet strays more than the tolerance at the
+  tightest bend (a circle gets what a revolve would). Or `around n` / `along m`, which can follow
+  a slider.
+- Runs the same in the browser and converts to Geometry Nodes (counts on sliders included):
+  a grid placed by the def, seams and poles merged, caps from Mesh Circle.
+- Example: `examples/shapes/column.shape`, a fluted rounded square that twists into a circle, with
+  a bore cut into it.
+- Gaps list: `loft` points to `surface` as the convertible way; new rows `quad-start` (a non-flat
+  quad may split along the other diagonal in nodes) and an idea to plan counts across the
+  sliders' ranges; a *Closed* table.
+- The node parity test's volume fans each face from its centre, so it doesn't depend on which
+  corner a face's loop starts at.
+- Tests: tests/test_shapes_surface.py (24), 2 JS parity shapes, the column through the JS boolean
+  parity and 2 error cases (77), surfaces and the column in tests/test_shape_nodes_blender.py (64).
+
 ## Unreleased: Curves as code — def, follow, spline, repeat
 
 - **`def name(a, b) = maths`**: your own functions, usable in any maths. A body written as a point

@@ -88,6 +88,34 @@ part vase
   can draw the whole thing.
 - A slider that lines points up (a curve made straight) keeps them: the topology holds.
 
+## Surfaces: dynamic lofts
+
+A def of `u` (around, 0 to 1) and `v` (along, 0 to 1) that gives a point `(x, y, z)` is a whole
+skin; `surface` meshes it. The section can morph, twist and swell as it goes, which a loft
+between fixed profiles can't:
+
+```
+param twist 90 0 360
+param flutes 0.04 0 0.1
+def rim(a, p) = (abs(cos(a)) ** p + abs(sin(a)) ** p) ** (-1 / p)
+def radius(u, v) = rim(u * tau, 4 - 2 * v) * 0.04 * (1 + flutes * cos(u * tau * 12))
+def column(u, v) = (radius(u, v) * cos(u * tau + radians(twist) * v), radius(u, v) * sin(u * tau + radians(twist) * v), 0.3 * v)
+
+part column
+  surface column                  # or: surface column around 64 along 24 / cap no
+```
+
+- An even grid of quads; the UVs are u and v.
+- Whether it closes around u (a tube) or along v (a donut) is worked out at the sliders'
+  defaults and kept. The open ends of a tube get one face each (`cap no` leaves them open).
+- An end that shrinks to a point (a ball's poles, a cone's tip) is welded to one vertex while it
+  is one; if a slider opens it, it gets a cap.
+- Counts: from `detail` (enough that no facet strays more than the tolerance at the tightest
+  bend, worked out at the defaults), or `around n` / `along m`, which may follow a slider. Give
+  `along` by hand when a slider (a twist, say) can bend it much more than the default does.
+- Pass more than u and v by writing the call out: `surface hull(0.3, u, v)`.
+- A surface is a part like any other: transforms, arrays, booleans and bevels all apply.
+
 ## Rounds and chamfers
 
 Put `round r` or `chamfer d` after a profile point to round or cut that corner:
@@ -194,9 +222,10 @@ included): the kernel fixes the topology at the sliders' defaults, as it already
 nodes compute every position from the sliders. Booleans use Mesh Boolean's exact solver, as the
 add-on does; the add-on also merges flat faces a boolean split, which nodes can't, so the
 node version of a cut shape has some more faces. A plain `finish › bevel` becomes a Bevel
-modifier after the node one. Paths (`sweep`, `helix`), `loft`, `shell`, bevels that pick
-edges by name, and `repeat` counts that follow a slider have no node version yet; converting
-says which line. `def`, `follow`, `spline` and fixed-count repeats convert. The running list of
+modifier after the node one. Paths (`sweep`, `helix`), `loft` between profiles, `shell`, bevels
+that pick edges by name, and `repeat` counts that follow a slider have no node version yet;
+converting says which line. `def`, `follow`, `spline`, fixed-count repeats and `surface` (counts on
+sliders included) convert. The running list of
 gaps, with how each could be closed, is [docs/shape-nodes-gaps.md](../../../docs/shape-nodes-gaps.md).
 
 ## The live page
