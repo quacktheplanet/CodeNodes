@@ -196,7 +196,8 @@ add-on does; the add-on also merges flat faces a boolean split, which nodes can'
 node version of a cut shape has some more faces. A plain `finish › bevel` becomes a Bevel
 modifier after the node one. Paths (`sweep`, `helix`), `loft`, `shell`, bevels that pick
 edges by name, and `repeat` counts that follow a slider have no node version yet; converting
-says which line. `def`, `follow`, `spline` and fixed-count repeats convert.
+says which line. `def`, `follow`, `spline` and fixed-count repeats convert. The running list of
+gaps, with how each could be closed, is [docs/shape-nodes-gaps.md](../../../docs/shape-nodes-gaps.md).
 
 ## The live page
 

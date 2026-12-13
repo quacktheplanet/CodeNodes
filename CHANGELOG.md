@@ -18,6 +18,9 @@
   points (each spline span its own run), and fixed-count repeats unroll. A repeat whose count
   follows a slider says it has no node version yet.
 - Examples: `examples/shapes/gear.shape`, `examples/shapes/vase.shape`.
+- `docs/shape-nodes-gaps.md`: the running list of what Shape to Nodes refuses or builds differently,
+  with an adapter, node group or workflow idea for each; refusals come from `shape_nodes.GAPS`, and
+  tests/test_shape_nodes_gaps.py keeps the list and the converter in step.
 - Tests: tests/test_shapes_curves.py (27), 4 more JS parity shapes and 6 error cases (68),
   a curves shape in tests/test_shape_nodes_blender.py at three slider settings (56).
 

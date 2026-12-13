@@ -362,7 +362,8 @@ and anything turned or extruded. Add › Mesh › **Code Shape**, or `api.code_t
 **Shape to Nodes** (on the Code Shape panel, or `api.shape_to_nodes(name)`) turns a shape into a
 plain Geometry Nodes modifier: the sliders become the modifier's inputs and stock nodes build the
 same mesh the add-on does, so the file opens, animates and renders without CodeNodes. Paths,
-lofts, shells and bevels picked by name can't convert yet.
+lofts, shells and bevels picked by name can't convert yet; [docs/shape-nodes-gaps.md](docs/shape-nodes-gaps.md)
+keeps the list of gaps and how each could be closed.
 
 Leave `segments` and `steps` out and the counts are worked out from `detail` (the most a facet may
 stray from the true curve; `normal` is 0.1% of the shape's size), once, at the sliders' defaults, so
@@ -705,6 +706,7 @@ python tests/test_shapes_v2.py                                 # caps, detail, n
 python tests/test_shape_js.py                                  # the browser's copy builds exactly what Python does (58; booleans need manifold3d + manifold-3d)
 python tests/test_shapes_v3.py                                 # rounds, chamfers, noise, booleans without Blender (44)
 python tests/test_shapes_curves.py                             # def, follow, spline, repeat (27)
+python tests/test_shape_nodes_gaps.py                          # the gaps list matches what Shape to Nodes refuses (14)
 python tests/test_rpc.py                                       # the MCP wire protocol, and the MCP server matches the add-on (31)
 python tests/test_factory.py                                   # spec, planner, generators, layout, verifier, edits (129)
 blender --factory-startup --python tests/test_blender.py       # needs a window: the GPU isn't available with -b (29)

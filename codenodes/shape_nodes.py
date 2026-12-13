@@ -1029,41 +1029,61 @@ def _vector_exprs(positional, named, default):
 # ---------------------------------------------------------------------------------------
 # a whole shape
 
-def check(source):
-    """[(line, what)] for everything in the shape that has no node version yet."""
+# What a shape can use that has no node version yet: an id, and what the refusal says.
+# docs/shape-nodes-gaps.md lists every id with what happens now and how it could be closed
+# (an adapter modifier, a node group, a workflow); a test keeps the two lists in step.
+GAPS = {
+    "path": "a path (sweep along it, helix)",
+    "loft": "a loft",
+    "shell": "a shell (an open profile given thickness)",
+    "part-bevel": "a bevel on a part, before the booleans (put it under finish)",
+    "named-bevel": "a bevel that picks edges by name",
+    "slider-repeat": "a repeat whose count follows a slider",
+}
+_WORD_GAPS = {"path": "path", "sweep": "path", "helix": "path", "loft": "loft", "shell": "shell"}
+
+
+def check(source, ids=False):
+    """[(line, what)] for everything in the shape that has no node version yet (with
+    `ids=True`, [(line, gap id)]: the ids in GAPS)."""
     shape = language.parse(source)
-    problems = []
+    found = []
     varying = _varying(shape)
 
+    def gap(line, word):
+        found.append((line, _WORD_GAPS.get(word, word)))
+
     def profile_problems(ops):
-        found = []
         for w, r, ln in ops:
             if w not in PROFILE_WORDS:
-                found.append((ln, w))
+                gap(ln, w)
             elif w == "repeat":
                 _var, count = language.repeat_header(r, ln)
                 from .shapes.expr import names_used
                 if names_used(count) & varying:
-                    found.append((ln, "a repeat whose count follows a slider"))
-                found += profile_problems(r.body)
-        return found
+                    found.append((ln, "slider-repeat"))
+                profile_problems(r.body)
 
-    for name, _mode, ops in shape.parts:
+    for _name, _mode, ops in shape.parts:
+        paths = False
         for word, rest, line in ops:
             if word == "profile":
-                problems += profile_problems(rest)
+                profile_problems(rest)
             elif word == "bevel":
-                problems.append((line, "bevel on a part (put it under finish)"))
+                found.append((line, "part-bevel"))
+            elif word == "sweep" and paths:
+                continue                 # the path block above already said so
             elif word not in PART_WORDS:
-                problems.append((line, word))
+                paths = paths or word == "path"
+                gap(line, word)
     for word, rest, line in shape.finish:
         if word not in FINISH_WORDS:
-            problems.append((line, word))
+            gap(line, word)
         elif word == "bevel":
             head = split_args(rest, KEYWORDS["bevel"])[0]
             if head and any(not _is_number(w) for w in head[0].split()):
-                problems.append((line, "a bevel that picks edges by name"))
-    return problems
+                found.append((line, "named-bevel"))
+    return found if ids else [(line, GAPS.get(g, g)) for line, g in found]
 
 
 def _varying(shape):
