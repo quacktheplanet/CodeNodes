@@ -308,6 +308,79 @@ part hull
     close
   loft steps 4 axis x
 """, [{}, {"w": 0.35}]),
+    "v3 rounded and chamfered corners, rounded extrude ends": ("""
+param w 0.1 0.05 0.2
+part plate
+  profile
+    move -w / 2, -0.03      round 0.008
+    line w / 2, -0.03       round 0.008
+    line w / 2, 0.03        chamfer 0.006
+    line -w / 2, 0.03       round 0.008
+    close
+  extrude 0.012 round 0.003
+part knob
+  profile
+    move 0, 0.012
+    line 0.012, 0.012
+    line 0.012, 0.03       round 0.004
+    line 0, 0.03
+  revolve
+part rail
+  profile
+    move -0.004, 0         chamfer 0.001
+    line 0.004, 0          chamfer 0.001
+    line 0.004, 0.006      round 0.002
+    line -0.004, 0.006     round 0.002
+    close
+  extrude 0.05 axis y
+""", [{}, {"w": 0.18}]),
+    "v3 noise and voronoi in curves and paths": ("""
+param rough 0.004 0 0.01
+part rock
+  profile
+    move 0, 0
+    curve x = 0.05 + rough * noise(t * 12, 3.5) - 0.002 * voronoi(t * 9, 1.5)  y = 0.12 * t
+    line 0, 0.12
+  revolve
+part vine
+  profile
+    move 0.003, 0
+    line 0, 0.003
+    line -0.003, 0
+    line 0, -0.003
+    close
+  path
+    move 0, 0, 0
+    curve x = 0.06 * cos(t * tau) * (0.7 + 0.3 * noise(t * 4))  y = 0.06 * sin(t * tau)  z = 0.1 * t + 0.01 * fract(t * 3) * step(0.5, t)
+  sweep
+""", [{}, {"rough": 0.009}]),
+    "v3 function calls with commas inside points": ("""
+param s 0.07 0.04 0.11
+part pebble
+  profile
+    move s * (1 + 0.2 * (noise(1.4, 0) - 0.5)), 0
+    curve x = s * (1 + 0.2 * (noise(1.4 * cos(t * tau), 1.4 * sin(t * tau)) - 0.5)) * cos(t * tau)  y = s * 0.7 * sin(t * tau)
+    close
+  extrude 0.02 round 0.006
+part notch
+  profile
+    move atan2(1, 50), max(0.001, 0.002)
+    line 0.01, 0.002
+    line 0.01, min(0.02, 0.03)    round 0.003
+    line 0, 0.02
+  revolve
+""", [{}, {"s": 0.1}]),
+    "v3 classic detail rounds": ("""
+detail classic
+part tile
+  profile
+    move 0, 0            round 0.01
+    line 0.05, 0         round 0.01
+    line 0.05, 0.05      round 0.01
+    line 0, 0.05         round 0.01
+    close
+  extrude 0.01 round 0.002 steps 2
+""", [{}]),
     "v2 classic detail, a part's own named bevel": ("""
 detail classic
 part ring
@@ -334,6 +407,9 @@ ERRORS = {
     "v2 let with an unknown name": "let a = nope * 2\npart b\n  profile\n    move 0, 0\n    line a, 0\n    line 1, 1\n    close\n  extrude 1",
     "v2 at missing a number": "part a\n  profile\n    move 0, 0\n    line 1, 0\n    line 1, 1\n    close\n  extrude 1\n  at (1, 2), (3, 4, 5)",
     "v2 a name that is a selector": "part a\n  profile\n    move 0, 0\n    line 1, 0  as top\n    line 1, 1\n    close\n  extrude 1",
+    "v3 a round that doesn't fit": "part a\n  profile\n    move 0, 0\n    line 1, 0  round 0.8\n    line 1, 1  round 0.8\n    line 0, 1\n    close\n  extrude 1",
+    "v3 a round on an open end": "part a\n  profile\n    move 0, 0  round 0.1\n    line 1, 0\n    line 1, 1\n  revolve",
+    "v3 an end round too big": "part a\n  profile\n    move 0, 0\n    line 1, 0\n    line 1, 1\n    line 0, 1\n    close\n  extrude 0.1 round 0.2",
 }
 
 _checks = 0
@@ -418,7 +494,163 @@ def main():
         check(len(verts) == len(want.verts) and same_faces and err <= 2e-6 * scale,
               f"{key}: {len(verts)} verts, {len(py_polys)} faces, same order; largest difference "
               f"{err:.1e} ({mine['ms']:.1f} ms in js)")
+    csg_parity(node)
     print(("\nFAIL" if _failed else f"\nALL {_checks} CHECKS PASSED"), flush=True)
+
+
+CSG_SOURCES = {
+    "flanged fitting": """
+param flange_r 0.08 0.04 0.15
+param neck_r   0.035 0.02 0.06
+let bolt_r = flange_r * 0.75
+part body
+  profile
+    move 0, 0
+    line flange_r, 0
+    line flange_r, 0.016   round 0.003
+    line neck_r, 0.016     round 0.004
+    line neck_r, 0.12
+    line neck_r * 1.7, 0.12
+    line neck_r * 1.7, 0.136  round 0.002
+    line 0, 0.136
+    close
+  revolve
+part bore subtract
+  profile
+    move 0, -0.01
+    line neck_r * 0.7, -0.01
+    line neck_r * 0.7, 0.15
+    line 0, 0.15
+    close
+  revolve
+part bolts subtract
+  profile
+    move 0, -0.01
+    line 0.0065, -0.01
+    line 0.0065, 0.03
+    line 0, 0.03
+    close
+  revolve
+  at (bolt_r, 0, 0), (-bolt_r, 0, 0), (0, bolt_r, 0), (0, -bolt_r, 0)
+""",
+    "L bracket with holes (concave ends)": """
+part body
+  profile
+    move 0, 0
+    line 0.08, 0
+    line 0.08, 0.006
+    line 0.012, 0.006
+    arc 0.006, 0.012 radius 0.006 clockwise yes
+    line 0.006, 0.05
+    line 0, 0.05
+    close
+  extrude 0.04 axis y
+part holes subtract
+  profile
+    move 0, -0.01
+    line 0.003, -0.01
+    line 0.003, 0.02
+    line 0, 0.02
+    close
+  revolve
+  at (0.055, -0.01, 0), (0.055, -0.03, 0)
+part block intersect
+  profile
+    move -0.01, -0.05
+    line 0.07, -0.05
+    line 0.07, 0.01
+    line -0.01, 0.01
+    close
+  extrude 0.1 axis z
+  translate 0, 0, -0.02
+""",
+}
+
+CSG_NODE = r"""
+import fs from "node:fs";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const CodeShapes = require(process.argv[2]);
+const Module = (await import(process.argv[3])).default;
+const wasm = await Module(); wasm.setup();
+const cases = JSON.parse(fs.readFileSync(process.argv[4], "utf8")), out = {};
+for (const [key, src] of Object.entries(cases)) {
+  try {
+    const r = CodeShapes.combine(CodeShapes.parse(src).buildParts(), wasm);
+    const faces = CodeShapes.polygonsOf(r);
+    out[key] = { verts: Array.from(r.verts), tris: Array.from(r.tris), parts: Array.from(r.partOfTri), genus: r.genus, volume: r.volume, ms: r.ms,
+                 polys: faces.polys, owners: faces.owners };
+  } catch (e) { out[key] = { error: String(e.message) }; }
+}
+fs.writeFileSync(process.argv[5], JSON.stringify(out));
+"""
+
+
+def _area_by_part(verts, tris, parts):
+    v = np.asarray(verts, np.float64).reshape(-1, 3)
+    t = np.asarray(tris, np.int64).reshape(-1, 3)
+    a = 0.5 * np.linalg.norm(np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]]), axis=1)
+    parts = np.asarray(parts)
+    return {int(k): float(a[parts == k].sum()) for k in sorted(set(parts.tolist()))}
+
+
+def csg_parity(node):
+    """The same booleans in Python (manifold3d) and in the browser's engine (manifold-3d,
+    WebAssembly): the same solid — genus, triangle count, volume, each part's area and the
+    bounds. (The two builds can keep different points along a straight edge, or split a
+    flat region along different diagonals; the surface is the same.)"""
+    from codenodes.shapes import csg
+    module = os.environ.get("CODENODES_MANIFOLD_JS") or os.path.join(ROOT, "node_modules", "manifold-3d", "manifold.js")
+    if not csg.available() or not os.path.exists(module):
+        print("  skipped: boolean parity (needs `pip install manifold3d` and manifold-3d from npm; "
+              "set CODENODES_MANIFOLD_JS to its manifold.js)")
+        return
+    work = tempfile.mkdtemp(prefix="codenodes_csgjs_")
+    try:
+        with open(os.path.join(work, "run.mjs"), "w", encoding="utf-8") as fh:
+            fh.write(CSG_NODE)
+        with open(os.path.join(work, "cases.json"), "w", encoding="utf-8") as fh:
+            json.dump(CSG_SOURCES, fh)
+        subprocess.run([node, os.path.join(work, "run.mjs"), os.path.join(ROOT, "codenodes", "shapes", "shapes.js"),
+                        "file://" + os.path.abspath(module), os.path.join(work, "cases.json"),
+                        os.path.join(work, "out.json")], check=True)
+        with open(os.path.join(work, "out.json"), encoding="utf-8") as fh:
+            got = json.load(fh)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    for key, src in CSG_SOURCES.items():
+        mine, want = got[key], csg.combine(language.parse(src).build_parts())
+        if "error" in mine:
+            check(False, f"booleans, {key}: js failed: {mine['error']}")
+            continue
+        verts = np.asarray(mine["verts"], np.float32).reshape(-1, 3)
+        exact = verts.shape == want.verts.shape and np.array_equal(verts, want.verts)
+        areas_js = _area_by_part(verts, mine["tris"], mine["parts"])
+        areas_py = _area_by_part(want.verts, want.tris, want.part_of_tri)
+        same_areas = areas_js.keys() == areas_py.keys() and all(
+            abs(areas_js[k] - areas_py[k]) <= 1e-9 * max(areas_py[k], 1e-12) for k in areas_py)
+        same_box = np.allclose(verts.min(axis=0), want.verts.min(axis=0), atol=1e-9) and \
+            np.allclose(verts.max(axis=0), want.verts.max(axis=0), atol=1e-9)
+        check(len(mine["tris"]) // 3 == len(want.tris) and mine["genus"] == want.genus
+              and abs(mine["volume"] - want.volume) <= 1e-9 * max(want.volume, 1e-12) and same_areas and same_box,
+              f"booleans, {key}: the same solid in python and js — genus {want.genus}, {len(want.tris)} "
+              f"triangles, volume, each part's area, bounds"
+              f"{' and every vertex bit for bit' if exact else ''} ({mine['ms']:.1f} ms in js, {want.ms:.1f} ms in python)")
+        # faces rebuilt from the triangles: the same faces wherever the triangles are the same
+        polys, owners = want.polygons()
+        sizes = lambda ps, os_: sorted((o, len(p)) for p, o in zip(ps, os_))
+        if exact and mine["tris"] == want.tris.reshape(-1).tolist():
+            check(mine["polys"] == [list(map(int, p)) for p in polys] and mine["owners"] == owners,
+                  f"booleans, {key}: python and js join the triangles into the same {len(polys)} faces")
+        else:
+            # the triangles differ (another diagonal across a flat face), so a face with a hole
+            # in it can be split into different convex pieces; both must still be watertight
+            def tight(ps):
+                e = {(p[i], p[(i + 1) % len(p)]) for p in ps for i in range(len(p))}
+                return all((y, x) in e for x, y in e)
+            check(tight(mine["polys"]) and tight(polys) and abs(len(mine["polys"]) - len(polys)) <= 0.1 * len(polys),
+                  f"booleans, {key}: python and js both join the triangles into watertight faces "
+                  f"({len(polys)} and {len(mine['polys'])}; the triangles differ, so holed faces may split differently)")
 
 
 main()

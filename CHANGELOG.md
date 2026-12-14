@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased: Code Shapes v3 — rounds, noise, and everything live in the browser
+
+The whole model now lives in the browser, booleans included, and the language gains exact
+fillets and organic detail that come out the same in Blender, Python and the browser.
+
+- **Rounds and chamfers in the profile.** `line x, y  round r` / `chamfer d` rounds or cuts that
+  corner in the 2D outline before it is spun, pushed or swept: an exact arc tangent to both sides,
+  clean quads, counts from `detail` that stay put as sliders move. Rounds too big for their sides
+  are an error naming both lines; two rounds that use up a side make a full round.
+- **`extrude depth round r`** rounds the outline of both ends.
+- **`noise()` and `voronoi()`** (with `fract` and `step`): ExpressNode's reference definitions,
+  bit-identical in Python, JavaScript and ExpressNode, for knurling, wear and rock faces.
+- **Booleans anywhere.** `codenodes.shapes.csg` cuts parts with Manifold (`pip install manifold3d`)
+  without Blender, and the live page cuts them in the browser with the same engine as
+  WebAssembly, so shapes with `subtract`/`intersect` are no longer refused. Each triangle keeps
+  its part and face, and `polygons()` / `CodeShapes.polygonsOf()` join them back into the faces
+  they were cut from: quads and n-gons, watertight (a fitting: 1,184 triangles → 452 faces, 0
+  triangles). `csg.obj_text()` writes OBJ.
+- **The live page is an editor.** "Edit the model" rebuilds as you type, sliders follow the
+  `param` lines and keep values you've set, mistakes show their line and keep the last good
+  model; "OBJ" downloads what's on screen; the model is framed in the space the panel leaves free
+  (and the panel no longer runs off a phone's screen).
+- **Fixed:** a `sweep` along a path `curve` with no `steps` crashed under relative detail.
+- Tests: tests/test_shapes_v3.py (44), tests/test_shape_v3_blender.py (15, Blender's booleans
+  against Manifold), 14 more JS parity checks including boolean parity (needs manifold3d and the
+  manifold-3d npm package; set CODENODES_MANIFOLD_JS to its manifold.js).
+
 ## Unreleased: Code Shapes v2 — lighter, cleaner, pickable
 
 Hard-surface geometry that is lighter, shades cleanly and stays easy to work on by hand, with

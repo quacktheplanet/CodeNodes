@@ -350,9 +350,9 @@ and anything turned or extruded. Add › Mesh › **Code Shape**, or `api.code_t
 | `let name = maths` | a worked-out value (not a slider) |
 | `detail draft\|normal\|fine\|classic\|<metres>` | how finely curves are cut when no count is given |
 | `part name [add\|subtract\|intersect]` | a piece, and how it combines with the others |
-| `profile [keep]` › `move` `line` `arc` `curve` `close` `shell` | a 2D outline; `shell` gives an open one thickness; `as name` after a point names the edge it traces |
+| `profile [keep]` › `move` `line` `arc` `curve` `close` `shell` | a 2D outline; `shell` gives an open one thickness; `as name` after a point names the edge it traces; `round r` / `chamfer d` after a point rounds or cuts that corner |
 | `path` › `move` `line` `curve` `helix` | a 3D route to carry a profile along |
-| `revolve` `extrude` `sweep` `loft` | turn the profile(s) into a solid |
+| `revolve` `extrude` `sweep` `loft` | turn the profile(s) into a solid; `extrude depth round r` rounds both end outlines |
 | `translate` `rotate` `scale` `array` | place and repeat it: `translate 0, 0, 1` or just `translate z 1`, `rotate x 90`, `scale 2` (even) or `scale z 2` |
 | `at (x, y, z), …` / `mirror x` | a copy at each position / the mirror image |
 | `bevel [names…] width segments n` | round the sharp edges, or only the ones the names pick |
@@ -595,7 +595,10 @@ four sliders, and [`examples/web_simple.py`](examples/web_simple.py) makes a sma
 **Code Shapes go live instead.** A shape is written in CodeNodes' own small language, so the browser
 can build it itself: `agent.web_shape` (MCP `web_shape`) writes a page carrying the shape's text and
 a JavaScript copy of the builder, and every slider rebuilds the mesh as it moves, at any value.
-Nothing is baked, and the page is about 60 KB. The lamp rebuilds in 5–10 ms.
+Nothing is baked, and the page is about 110 KB. The lamp rebuilds in 5–10 ms. **Edit the model**
+opens the source on the page itself: it rebuilds as you type, the sliders follow the `param` lines,
+and a mistake shows its line while the last good model stays up. **OBJ** downloads what is on
+screen as quads and n-gons.
 
 ```python
 agent.make("shape", TEMPLATE, name="Lamp")
@@ -607,8 +610,11 @@ agent.web_shape("lamp.html", object="Lamp", colors={"shade": [0.9, 0.55, 0.2]})
 The JavaScript (`codenodes/shapes/shapes.js`) is a line-for-line port, and `tests/test_shape_js.py`
 holds it to the Python: every command, at several slider values, gives the same vertices to float32
 precision and the same faces in the same order. Parts that cut other parts (`subtract`, `intersect`)
-need Blender's boolean solver, so those shapes are refused (bake them with `web_page`); bevels are
-left off.
+are cut in the browser by [Manifold](https://github.com/elalish/manifold) compiled to WebAssembly
+(`manifold-3d`, about 600 KB, loaded from jsdelivr only when a shape has cuts), the same engine
+`codenodes.shapes.csg` uses from Python, and the test holds the two to the same genus, triangle
+count, volume and area. Rounds and chamfers are in the profiles, so they show; bevels picked under
+`finish` are Blender's and are left off.
 
 The `web/` folder has a few standalone graphics showcases (a raymarched citadel, a procedural planet,
 a million-particle simulation, a raster flythrough, a mesh editor) made alongside CodeNodes; open
@@ -688,8 +694,10 @@ the web export, the render form, F12):
 ```bash
 python tests/test_mesher.py                                    # mesher, no Blender (17 checks)
 python tests/test_graph.py                                     # graph compiler, no Blender (16)
-python tests/test_shapes.py                                    # maths, the kernel, the language (98)
-python tests/test_shape_js.py                                  # the browser's copy builds exactly what Python does (23)
+python tests/test_shapes.py                                    # maths, the kernel, the language (115)
+python tests/test_shapes_v2.py                                 # caps, detail, named edges, lofts, the readout (54)
+python tests/test_shape_js.py                                  # the browser's copy builds exactly what Python does (58; booleans need manifold3d + manifold-3d)
+python tests/test_shapes_v3.py                                 # rounds, chamfers, noise, booleans without Blender (44)
 python tests/test_rpc.py                                       # the MCP wire protocol, and the MCP server matches the add-on (31)
 python tests/test_factory.py                                   # spec, planner, generators, layout, verifier, edits (129)
 blender --factory-startup --python tests/test_blender.py       # needs a window: the GPU isn't available with -b (29)
@@ -702,6 +710,7 @@ blender --factory-startup --python tests/test_particles.py     # GPU particle so
 blender --factory-startup --python tests/test_agent.py         # the assistant-facing surface (31)
 blender --factory-startup --python tests/test_live_preview.py  # template switching stress, safe errors, the paused preview (11)
 blender --factory-startup --python tests/test_shape_blender.py # shapes as Blender objects (36)
+blender --factory-startup --python tests/test_shape_v3_blender.py # rounds through Blender's booleans, against Manifold (15)
 blender --factory-startup --python tests/test_server.py        # a real socket client against Blender (26)
 blender -b --factory-startup --python tests/test_gn.py         # Geometry Nodes as data, both ways (60)
 blender -b --factory-startup --python tests/test_gn_library.py # every capability; editing real trees (72)

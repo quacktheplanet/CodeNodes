@@ -126,17 +126,24 @@ class Profile:
         self.points = []        # [(x, y)]
         self.hard = []          # was this point placed as a corner?
         self.names = []         # a name for the edge this point traces, or None
+        self.mods = []          # ("round", r, line) / ("chamfer", d, line) for that corner, or None
         self.closed = False
         self.keep = False       # keep points even when they sit on a straight line
         self.chosen = None      # the count (or t values) the last arc / curve used
 
     # -- building ---------------------------------------------------------------------
-    def move(self, x, y, name=None):
+    def _mod(self, corner):
+        while len(self.mods) < len(self.points) - 1:
+            self.mods.append(None)
+        self.mods.append(corner)
+
+    def move(self, x, y, name=None, corner=None):
         if self.points:
             raise ExprError("'move' can only start a profile; use line, arc or curve after that")
         self.points.append((float(x), float(y)))
         self.hard.append(True)
         self.names.append(name)
+        self._mod(corner)
         return self
 
     def _here(self, what):
@@ -144,11 +151,93 @@ class Profile:
             raise ExprError(f"'{what}' needs a starting point: put a 'move' first")
         return self.points[-1]
 
-    def line(self, x, y, name=None):
+    def line(self, x, y, name=None, corner=None):
         self._here("line")
         self.points.append((float(x), float(y)))
         self.hard.append(True)
         self.names.append(name)
+        self._mod(corner)
+        return self
+
+    def apply_corners(self, steps_for=None):
+        """Turn each corner marked `round r` into an arc tangent to both runs, and each
+        `chamfer d` into a straight cut, in the profile itself, so the fillet is exact,
+        made of clean quads once swept, and the same in Blender and in the browser.
+        `steps_for(line, radius, angle)` says how many pieces an arc gets."""
+        mods = list(self.mods) + [None] * (len(self.points) - len(self.mods))
+        if not any(mods):
+            return self
+        pts, hard, names, mm = [], [], [], []
+        for p, h, nm, md in zip(self.points, self.hard, self.names, mods):
+            if pts and math.dist(p, pts[-1]) <= 1e-9:
+                hard[-1] = hard[-1] or h
+                names[-1] = names[-1] or nm
+                mm[-1] = mm[-1] or md
+                continue
+            pts.append(p); hard.append(h); names.append(nm); mm.append(md)
+        if self.closed and len(pts) > 1 and math.dist(pts[0], pts[-1]) <= 1e-9:
+            pts.pop(); hard.pop(); names[0] = names[0] or names.pop(); mm[0] = mm[0] or mm.pop()
+        n = len(pts)
+        cut = [0.0] * n                     # how far each corner eats into its runs
+        info = [None] * n
+        for i, md in enumerate(mm):
+            if md is None:
+                continue
+            kind, size, line = md
+            if not self.closed and (i == 0 or i == n - 1):
+                raise ExprError(f"line {line}: `{kind}` needs a corner, but this is the end of an open profile")
+            a, b = pts[i - 1], pts[(i + 1) % n]
+            ax, ay = pts[i][0] - a[0], pts[i][1] - a[1]
+            bx, by = b[0] - pts[i][0], b[1] - pts[i][1]
+            la, lb = math.sqrt(ax * ax + ay * ay), math.sqrt(bx * bx + by * by)
+            ua, ub = (ax / la, ay / la), (bx / lb, by / lb)
+            cosine = min(1.0, max(-1.0, ua[0] * ub[0] + ua[1] * ub[1]))
+            turn = math.acos(cosine)
+            if turn < 1e-6:
+                raise ExprError(f"line {line}: `{kind}` needs a corner, but the outline runs straight on here")
+            if turn > math.pi - 1e-6:
+                raise ExprError(f"line {line}: the outline doubles back here, so there is no corner to {kind}")
+            size = float(size)
+            if size <= 0:
+                raise ExprError(f"line {line}: {kind} needs a size above 0")
+            cut[i] = size * math.tan(turn / 2) if kind == "round" else size
+            info[i] = (kind, size, line, ua, ub, turn, ua[0] * ub[1] - ua[1] * ub[0])
+        for i in range(n if self.closed else n - 1):
+            j = (i + 1) % n
+            length = math.dist(pts[i], pts[j])
+            if cut[i] + cut[j] > length * (1 + 1e-9) + 1e-12:
+                big, other = (i, j) if cut[i] >= cut[j] else (j, i)
+                kind, size, line = info[big][:3]
+                also = f" beside the {info[other][0]} on line {info[other][2]}" if info[other] else ""
+                raise ExprError(f"line {line}: {kind} {size:g} doesn't fit{also}: it needs "
+                                f"{cut[i] + cut[j]:.4g} of a straight run only {length:.4g} long")
+        out_p, out_h, out_n = [], [], []
+        for i in range(n):
+            if info[i] is None:
+                out_p.append(pts[i]); out_h.append(hard[i]); out_n.append(names[i])
+                continue
+            kind, size, line, ua, ub, turn, side = info[i]
+            t = cut[i]
+            q1 = (pts[i][0] - ua[0] * t, pts[i][1] - ua[1] * t)
+            q2 = (pts[i][0] + ub[0] * t, pts[i][1] + ub[1] * t)
+            if kind == "chamfer":
+                out_p += [q1, q2]; out_h += [True, True]; out_n += [names[i], names[i]]
+                continue
+            steps = steps_for(line, size, turn) if steps_for else None
+            if steps is None:                   # no detail to go by: 6 pieces per quarter turn
+                steps = math.ceil(turn / (math.pi / 2) * 6)
+            steps = max(2, int(steps))
+            bx, by = ub[0] - ua[0], ub[1] - ua[1]
+            bl = math.sqrt(bx * bx + by * by)
+            reach = size / math.cos(turn / 2)
+            c = (pts[i][0] + bx / bl * reach, pts[i][1] + by / bl * reach)
+            a0 = math.atan2(q1[1] - c[1], q1[0] - c[0])
+            sweep = turn if side > 0 else -turn
+            arc = [q1] + [(c[0] + size * math.cos(a0 + sweep * k / steps),
+                           c[1] + size * math.sin(a0 + sweep * k / steps)) for k in range(1, steps)] + [q2]
+            out_p += arc; out_h += [False] * len(arc); out_n += [names[i]] * len(arc)
+        self.points, self.hard, self.names = out_p, out_h, out_n
+        self.mods = [None] * len(out_p)
         return self
 
     def arc(self, x, y, radius, steps=16, clockwise=False, name=None, tolerance=None):
@@ -464,6 +553,72 @@ class Solid:
                      {k: set(v) for k, v in self.tags.items()})
 
 
+def _sign(v):
+    return 1.0 if v > 0 else (-1.0 if v < 0 else 0.0)
+
+
+def triangulate(verts, poly):
+    """Triangles for one face, by ear clipping in the face's own plane, so a concave end
+    (an L, a letter) is filled correctly; quads and triangles are fanned. The same steps,
+    in the same order, as CodeShapes.triangulate, so both feed a boolean the same mesh."""
+    poly = [int(v) for v in poly]
+    n = len(poly)
+    if n == 3:
+        return [poly[:]]
+    if n == 4:
+        return [[poly[0], poly[1], poly[2]], [poly[0], poly[2], poly[3]]]
+    V = np.asarray(verts, np.float64)
+    nx = ny = nz = 0.0
+    for k in range(n):
+        a, b = V[poly[k]], V[poly[(k + 1) % n]]
+        nx += (a[1] - b[1]) * (a[2] + b[2])
+        ny += (a[2] - b[2]) * (a[0] + b[0])
+        nz += (a[0] - b[0]) * (a[1] + b[1])
+    ax, ay, az = abs(nx), abs(ny), abs(nz)
+    if az >= ax and az >= ay:
+        u, w, sgn = 0, 1, _sign(nz)
+    elif ax >= ay:
+        u, w, sgn = 1, 2, _sign(nx)
+    else:
+        u, w, sgn = 2, 0, _sign(ny)
+    s = sgn or 1.0
+
+    def P(i):
+        return (float(V[i][u]), float(V[i][w]))
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    idx, out, guard = poly[:], [], 0
+    while len(idx) > 3 and guard < 4 * n * n:
+        guard += 1
+        clipped = False
+        for k in range(len(idx)):
+            i0, i1, i2 = idx[(k - 1) % len(idx)], idx[k], idx[(k + 1) % len(idx)]
+            a, b, c = P(i0), P(i1), P(i2)
+            if cross(a, b, c) * s <= 0:
+                continue
+            inside = False
+            for j in idx:
+                if j in (i0, i1, i2):
+                    continue
+                p = P(j)
+                if cross(a, b, p) * s >= 0 and cross(b, c, p) * s >= 0 and cross(c, a, p) * s >= 0:
+                    inside = True
+                    break
+            if inside:
+                continue
+            out.append([i0, i1, i2])
+            idx.pop(k)
+            clipped = True
+            break
+        if not clipped:
+            break
+    for k in range(1, len(idx) - 1):
+        out.append([idx[0], idx[k], idx[k + 1]])
+    return out
+
+
 def _check_size(rings, per_ring):
     if rings * per_ring > MAX_FACES:
         raise ExprError(f"that would make about {rings * per_ring:,} faces; "
@@ -512,8 +667,9 @@ def _add_polygon(solid, ring, uv=None):
             solid.ngon_uvs = None
 
 
-def _add_cap(solid, ring, pts2d, reverse):
-    """Close an end with one flat face whose boundary stays sharp and is tagged `cap`."""
+def _add_cap(solid, ring, pts2d, reverse, sharp=True):
+    """Close an end with one flat face whose boundary is tagged `cap` (and stays sharp,
+    unless the end was rounded into it)."""
     ring = np.asarray(ring, np.int32)
     if len(ring) < 3:
         return
@@ -524,7 +680,8 @@ def _add_cap(solid, ring, pts2d, reverse):
     cap = solid.tags.setdefault("cap", set())
     for i in range(len(ring)):
         e = _pair(int(ring[i]), int(ring[(i + 1) % len(ring)]))
-        solid.sharp.add(e)
+        if sharp:
+            solid.sharp.add(e)
         cap.add(e)
 
 
@@ -665,11 +822,88 @@ def _weld(solid, remap):
                  {k: cedges(edges(v)) for k, v in solid.tags.items()})
 
 
-def extrude(profile, depth=1.0, steps=1, axis="z", cap=True, taper=1.0):
-    """Push a profile along an axis. A closed profile gets a flat face at each end."""
+def inset(points, distance):
+    """A closed outline moved inward by `distance` (outward if negative), corner by corner
+    along the bisector, so straight runs stay parallel to themselves."""
+    pts = np.asarray(points, np.float64)
+    n = len(pts)
+    area = 0.0
+    for i in range(n):
+        j = (i + 1) % n
+        area += float(pts[i][0]) * float(pts[j][1]) - float(pts[j][0]) * float(pts[i][1])
+    turn = 1.0 if area > 0 else -1.0            # inward is to the left of a CCW outline
+    out = np.zeros_like(pts)
+    for i in range(n):
+        a, b, c = pts[i - 1], pts[i], pts[(i + 1) % n]
+        e1x, e1y = float(b[0] - a[0]), float(b[1] - a[1])
+        e2x, e2y = float(c[0] - b[0]), float(c[1] - b[1])
+        l1, l2 = math.sqrt(e1x * e1x + e1y * e1y), math.sqrt(e2x * e2x + e2y * e2y)
+        n1x, n1y = -e1y / l1 * turn, e1x / l1 * turn
+        n2x, n2y = -e2y / l2 * turn, e2x / l2 * turn
+        k = 1.0 + n1x * n2x + n1y * n2y
+        if k < 1e-6:
+            raise ExprError("the outline turns back on itself, so it can't be rounded")
+        out[i] = (float(b[0]) + (n1x + n2x) / k * distance, float(b[1]) + (n1y + n2y) / k * distance)
+    return out
+
+
+def _rounded_rings(points, depth, radius, steps, middle):
+    """(z, outline) for an extrusion whose two end outlines are rounded over by `radius`."""
+    length = abs(depth)
+    sign = 1.0 if depth >= 0 else -1.0
+    if radius * 2 > length * (1 + 1e-9):
+        raise ExprError(f"round {radius:g} is more than half the depth ({length:g})")
+    deepest = inset(points, radius)
+    for i in range(len(points)):
+        j = (i + 1) % len(points)
+        ox, oy = points[j][0] - points[i][0], points[j][1] - points[i][1]
+        nx, ny = deepest[j][0] - deepest[i][0], deepest[j][1] - deepest[i][1]
+        if ox * nx + oy * ny <= 1e-12 * (ox * ox + oy * oy):
+            raise ExprError(f"round {radius:g} is too big for this outline: a side would shrink to "
+                            "nothing (make the round smaller or the outline bigger)")
+    levels = []
+    for k in range(steps + 1):                      # up the bottom rounding
+        a = (math.pi / 2) * k / steps
+        levels.append((radius * (1 - math.cos(a)), radius * (1 - math.sin(a))))
+    flat = length - 2 * radius
+    if flat > 1e-12 * length:
+        for k in range(1, middle):
+            levels.append((radius + flat * k / middle, 0.0))
+    for k in range(steps, -1, -1):                  # and over the top
+        a = (math.pi / 2) * k / steps
+        z = length - radius * (1 - math.cos(a))
+        if levels and abs(z - levels[-1][0]) <= 1e-12 * length:
+            continue
+        levels.append((z, radius * (1 - math.sin(a))))
+    return [(z * sign, inset(points, d) if d > 0 else np.asarray(points, np.float64)) for z, d in levels]
+
+
+def extrude(profile, depth=1.0, steps=1, axis="z", cap=True, taper=1.0, round=0.0, round_steps=4):
+    """Push a profile along an axis. A closed profile gets a flat face at each end; with
+    `round` the two end outlines are rounded over (a quarter circle) into those faces."""
     points, sharp, names, _dropped = profile.finish_full()
     depth = float(depth)
     steps = max(1, int(steps))
+    if float(round) > 0:
+        if abs(float(taper) - 1.0) > 1e-12:
+            raise ExprError("an extrude can taper or round its ends, not both")
+        if not profile.closed:
+            raise ExprError("rounding the ends needs a closed profile (end it with `close`)")
+        rings = _rounded_rings(points, depth, float(round), max(1, int(round_steps)), steps)
+        count = len(points)
+        _check_size(len(rings), count)
+        verts = _orient(np.concatenate([np.column_stack([r[:, 0], r[:, 1], np.full(count, z)])
+                                        for z, r in rings]), axis)
+        t = np.array([z for z, _r in rings]) / (depth or 1.0)
+        along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
+        v = along / (along[-1] or 1.0)
+        faces, uvs, sharp_edges, tags = _stitch(len(rings), count, t, v, close_rings=False,
+                                                close_profile=True, sharp_along=sharp, names=names)
+        solid = Solid(verts, faces, uvs, sharp_edges, tags=tags)
+        if cap:
+            _add_cap(solid, np.arange(count), rings[0][1], reverse=False, sharp=False)
+            _add_cap(solid, np.arange(count) + (len(rings) - 1) * count, rings[-1][1], reverse=True, sharp=False)
+        return orient_outward(solid)
     rings = steps + 1
     _check_size(rings, len(points))
 

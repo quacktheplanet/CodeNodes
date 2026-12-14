@@ -119,8 +119,27 @@ def main():
         "part block\n  profile\n    move 0, 0\n    line 1, 0\n    line 1, 1\n    line 0, 1\n    close\n"
         "  extrude 1\npart hole subtract\n  profile\n    move 0, 0\n    line 0.2, 0\n    line 0, 0.2\n"
         "    close\n  extrude 1\n"))
-    check(not cut["ok"] and "'hole'" in cut["error"], "a shape that cuts is refused, with the reason")
+    cut_text = open(os.path.join(folder, "cut.html"), encoding="utf-8").read() if cut.get("ok") else ""
+    cut_found = re.search(r'id="shape-data">(.*?)</script>', cut_text, re.S)
+    cut_data = json.loads(cut_found.group(1).replace("<\\/", "</")) if cut_found else {}
+    check(cut["ok"] and cut.get("booleans") and cut_data.get("csg") and "manifold-3d" in cut_data.get("manifold", ""),
+          "a shape whose parts cut each other becomes a live page too, cut in the browser by Manifold")
     check(not agent.web_shape(page, object="Nope")["ok"], "and so is something that is not a shape")
+    from codenodes import web
+    block = "part b\n  profile\n    move 0, 0\n    line 1, 0    round 0.1\n    line 1, 1\n    line 0, 1\n    close\n  extrude 1\n"
+    many = os.path.join(folder, "many.html")
+    web.shape_page(many, TEMPLATE, title="Lamp", examples=[("Block", "a rounded block", block)])
+    many_text = open(many, encoding="utf-8").read()
+    many_data = json.loads(re.search(r'id="shape-data">(.*?)</script>', many_text, re.S).group(1).replace("<\\/", "</"))
+    check([e["title"] for e in many_data.get("examples", [])] == ["Lamp", "Block"]
+          and many_text.startswith("<!DOCTYPE html>") and 'name="viewport"' in many_text,
+          "a page can carry several models to pick from (and has a doctype and a phone viewport)")
+    try:
+        web.shape_page(many, TEMPLATE, examples=[("Broken", "", block.replace("extrude", "extrud"))])
+        broken = None
+    except Exception as exc:
+        broken = str(exc)
+    check(broken is not None and "Broken" in broken, f"an example that doesn't build is refused, by name ({broken})")
     print(f"SHAPE PAGE {page}")
 
     print(("\nFAIL" if _failed else f"\nALL {_checks} CHECKS PASSED"), flush=True)

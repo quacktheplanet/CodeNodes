@@ -45,6 +45,68 @@ def _smoothstep(edge0, edge1, x):
     return t * t * (3.0 - 2.0 * t)
 
 
+# ---- noise: the same definition as ExpressNode's reference evaluator --------------------
+# Value noise on an integer lattice with a quintic fade, and cellular (Voronoi F1) distance,
+# both built on one uint32 hash, so Python, the browser and ExpressNode's GPU backends all
+# give the same numbers. noise() is in 0..1; voronoi() is a distance (0 at a feature point).
+
+_U32 = np.uint32
+
+
+def _hash_u32(*parts):
+    with np.errstate(over="ignore"):
+        h = np.broadcast_to(_U32(0x9E3779B1), np.shape(parts[0])).copy()
+        for p in parts:
+            h = (h ^ np.asarray(p).astype(np.int64).astype(_U32)) * _U32(0x85EBCA77)
+            h ^= h >> _U32(13)
+        h = (h ^ (h >> _U32(15))) * _U32(0xC2B2AE3D)
+        h ^= h >> _U32(13)
+    return h
+
+
+def _hash01(*parts):
+    return _hash_u32(*parts).astype(np.float64) / 4294967296.0
+
+
+def _fade(t):
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+
+
+def _noise(x, y=0.0, z=0.0):
+    x, y, z = np.broadcast_arrays(*(np.asarray(v, np.float64) for v in (x, y, z)))
+    ix, iy, iz = (np.floor(v).astype(np.int64) for v in (x, y, z))
+    ux, uy, uz = _fade(x - ix), _fade(y - iy), _fade(z - iz)
+    zero = np.zeros_like(ix)
+
+    def corner(dx, dy, dz):
+        return _hash01(ix + dx, iy + dy, iz + dz, zero, zero)
+
+    def lerp(a, b, w):
+        return a + (b - a) * w
+
+    x00, x10 = lerp(corner(0, 0, 0), corner(1, 0, 0), ux), lerp(corner(0, 1, 0), corner(1, 1, 0), ux)
+    x01, x11 = lerp(corner(0, 0, 1), corner(1, 0, 1), ux), lerp(corner(0, 1, 1), corner(1, 1, 1), ux)
+    out = lerp(lerp(x00, x10, uy), lerp(x01, x11, uy), uz)
+    return out if out.shape else float(out)
+
+
+def _voronoi(x, y=0.0, z=0.0):
+    x, y, z = np.broadcast_arrays(*(np.asarray(v, np.float64) for v in (x, y, z)))
+    bx, by, bz = (np.floor(v).astype(np.int64) for v in (x, y, z))
+    best = np.full(x.shape, np.inf)
+    zero = np.zeros_like(bx)
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                cx, cy, cz = bx + dx, by + dy, bz + dz
+                fx = cx + _hash01(cx, cy, cz, zero)
+                fy = cy + _hash01(cy, cz, cx, zero)
+                fz = cz + _hash01(cz, cx, cy, zero)
+                ex, ey, ez = x - fx, y - fy, z - fz
+                best = np.minimum(best, np.sqrt(ex * ex + ey * ey + ez * ez))
+    return best if best.shape else float(best)
+
+
 FUNCTIONS = {
     "sin": np.sin, "cos": np.cos, "tan": np.tan,
     "asin": np.arcsin, "acos": np.arccos, "atan": np.arctan, "atan2": np.arctan2,
@@ -54,6 +116,8 @@ FUNCTIONS = {
     "min": np.minimum, "max": np.maximum, "mod": np.mod, "hypot": np.hypot,
     "clamp": _clamp, "mix": _mix, "lerp": _mix, "smoothstep": _smoothstep,
     "radians": np.radians, "degrees": np.degrees,
+    "fract": lambda x: np.asarray(x) - np.floor(x), "step": lambda edge, x: np.where(np.asarray(x) >= edge, 1.0, 0.0),
+    "noise": _noise, "voronoi": _voronoi,
 }
 
 CONSTANTS = {"pi": math.pi, "tau": math.tau, "e": math.e}

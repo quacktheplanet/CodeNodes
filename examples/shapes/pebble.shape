@@ -1,0 +1,18 @@
+# Pebble dish: an outline drawn by noise, rounded edges, a pocket cut in the browser
+param size   0.07 0.04 0.11       # Size
+param wobble 0.22 0 0.4           # Wobble
+param seed   3 0 24               # Seed
+let k = 1.4
+part dish
+  profile
+    move size * (1 + wobble * (noise(seed + k, 0) - 0.5)), 0
+    curve x = size * (1 + wobble * (noise(seed + k * cos(t * tau), k * sin(t * tau)) - 0.5)) * cos(t * tau)  y = size * 0.72 * (1 + wobble * (noise(seed + k * cos(t * tau), k * sin(t * tau)) - 0.5)) * sin(t * tau)
+    close
+  extrude 0.02 round 0.006
+part pocket subtract
+  profile
+    move 0.8 * size * (1 + wobble * (noise(seed + k, 0) - 0.5)), 0
+    curve x = 0.8 * size * (1 + wobble * (noise(seed + k * cos(t * tau), k * sin(t * tau)) - 0.5)) * cos(t * tau)  y = 0.8 * size * 0.72 * (1 + wobble * (noise(seed + k * cos(t * tau), k * sin(t * tau)) - 0.5)) * sin(t * tau)
+    close
+  extrude 0.03
+  translate z 0.007

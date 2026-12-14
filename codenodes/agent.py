@@ -51,7 +51,11 @@ def help(kind=None):
                   "`detail` (draft/normal/fine or metres) so small holes stay light and big rims "
                   "smooth. Place copies with `at (x, y, z), …` and `mirror x`. Name a profile corner "
                   "with `as lip` and bevel only those edges under `finish`: `bevel lip 0.002`, "
-                  "`bevel cut 0.0008` (hole rims), `bevel body top 0.001`. Check the readout: genus is "
+                  "`bevel cut 0.0008` (hole rims), `bevel body top 0.001`. For fillets that show "
+                  "everywhere (the browser too), put `round 0.004` or `chamfer 0.002` after a profile "
+                  "point, and `extrude 0.02 round 0.003` to round both end outlines. `noise(x, y, z)` "
+                  "(0..1) and `voronoi(x, y, z)` in a `curve` add knurling, wear or rock faces that "
+                  "match number for number everywhere. Check the readout: genus is "
                   "the number of holes through, so a part with 6 bolt holes and a bore reads genus 7."),
         "particles": ("Define `void spawn(inout Particle p)` and `void update(inout Particle p, "
                       "float dt)`. Particle has position, velocity, age, life, seed. Ageing and "

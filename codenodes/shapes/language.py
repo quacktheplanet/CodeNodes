@@ -46,6 +46,7 @@ parts can still cut differently).
 
 from __future__ import annotations
 
+import math
 import re
 
 import numpy as np
@@ -77,12 +78,12 @@ SINGLE_WORD = {"axis", "around", "clockwise", "cap", "as"}
 # What each command accepts. Knowing this is what lets `move shade_r * 0.45, height`
 # keep "height" as maths while `array 6 around z` reads "around z" as a keyword.
 KEYWORDS = {
-    "move": ("as",), "line": ("as",),
+    "move": ("as", "round", "chamfer"), "line": ("as", "round", "chamfer"),
     "arc": ("radius", "steps", "clockwise", "as"),
     "curve": ("x", "y", "z", "steps", "as"),
     "helix": ("radius", "pitch", "turns", "steps", "start"),
     "revolve": ("segments", "degrees", "angle", "axis", "cap"),
-    "extrude": ("depth", "steps", "axis", "taper", "cap"),
+    "extrude": ("depth", "steps", "axis", "taper", "cap", "round"),
     "sweep": ("twist", "scale", "cap"),
     "loft": ("steps", "axis", "cap"),
     "translate": ("x", "y", "z"), "rotate": ("x", "y", "z"), "scale": ("x", "y", "z"),
@@ -102,7 +103,7 @@ SOLID_WORDS = ("revolve", "extrude", "sweep", "loft", "translate", "rotate", "sc
 # true curve, as a fraction of the whole shape's size. `classic` is the old fixed counts.
 DETAIL_PRESETS = {"draft": 0.003, "normal": 0.001, "fine": 0.0003}
 CLASSIC = {"segments": 48, "arc": 12, "curve": 24, "path": 32}
-DRAFT = {"segments": 8, "arc": 2, "curve": 8, "path": 8}
+DRAFT = {"segments": 8, "arc": 2, "curve": 8, "path": 8, "round": 2}
 
 # Edge sets a bevel can pick by name, besides the names given with `as` and part names.
 SELECTORS = {
@@ -132,7 +133,7 @@ def split_args(text, keywords=()):
         return [], {}
     wanted = {k.lower() for k in keywords}
     if not wanted:
-        return [p.strip() for p in text.split(",") if p.strip()], {}
+        return [p.strip() for p in _top_level_split(text)], {}
 
     # A word only starts a keyword if it is outside brackets, is not the first token of
     # the previous keyword's value, and does not follow an operator. That last rule is
@@ -176,7 +177,7 @@ def split_args(text, keywords=()):
         else:
             named[word] = text[value:end].strip().rstrip(",").strip()
     head = text[:found[0][0]].strip().rstrip(",") if found else text
-    positional = [p.strip() for p in head.split(",") if p.strip()] if head else []
+    positional = [p.strip() for p in _top_level_split(head)] if head else []   # `atan2(a, b), 0` is two
     return positional, named
 
 
@@ -645,6 +646,28 @@ def _build_profile(ops, scope, res=None, share=1.0):
     more than `detail` allows."""
     p = solids.Profile()
     tolerance = None if res is None or res.tolerance is None else res.tolerance * share
+
+    def round_steps(line, radius, angle):
+        if res is None:
+            return None                     # classic: 6 pieces per quarter turn
+        key = ("round", line)
+        steps = res.lookup(key, "round")
+        if steps is None:
+            steps = solids.circle_steps(radius, angle, tolerance)
+        res.record(key, "round", steps)
+        return steps
+
+    def corners(profile, line):
+        try:
+            return profile.apply_corners(round_steps)
+        except ShapeError:
+            raise
+        except ExprError as exc:
+            text = str(exc)
+            if text.startswith("line "):
+                raise ShapeError(text) from None
+            _fail(line, text)
+
     for word, rest, line_no in ops:
         if word == "keep":
             p.keep = True
@@ -655,14 +678,20 @@ def _build_profile(ops, scope, res=None, share=1.0):
                 value = positional[0] if positional else named.get("thickness")
                 if value is None:
                     _fail(line_no, "shell needs a thickness, e.g. `shell 0.004`")
-                p = solids.shell(p, number(value, scope, "thickness"))
+                p = solids.shell(corners(p, line_no), number(value, scope, "thickness"))
             elif word == "close":
                 p.close()
             elif word in ("move", "line"):
                 if len(positional) != 2:
                     _fail(line_no, f"'{word}' needs two numbers: `{word} x, y`")
                 x, y = (number(v, scope, name=word) for v in positional)
-                (p.move if word == "move" else p.line)(x, y, name=_point_name(named, line_no))
+                corner = None
+                for kind in ("round", "chamfer"):
+                    if named.get(kind) is not None:
+                        if corner is not None:
+                            _fail(line_no, "a corner can be rounded or chamfered, not both")
+                        corner = (kind, number(named[kind], scope, kind), line_no)
+                (p.move if word == "move" else p.line)(x, y, name=_point_name(named, line_no), corner=corner)
             elif word == "arc":
                 if len(positional) != 2:
                     _fail(line_no, "'arc' needs `arc x, y radius r`")
@@ -694,7 +723,7 @@ def _build_profile(ops, scope, res=None, share=1.0):
             raise
         except ExprError as exc:
             _fail(line_no, str(exc))
-    return p
+    return corners(p, ops[-1][2] if ops else 0)
 
 
 def _build_part(name, mode, ops, scope, res=None):
@@ -756,13 +785,22 @@ def _build_part(name, mode, ops, scope, res=None):
                 if profile is None:
                     _fail(line_no, "extrude needs a profile above it")
                 depth = positional[0] if positional else named.get("depth", 1.0)
+                rounding = number(named.get("round", 0.0), scope, "round")
+                pieces = 4
+                if rounding > 0 and res is not None:
+                    key = ("round", line_no)
+                    pieces = res.lookup(key, "round")
+                    if pieces is None:
+                        pieces = solids.circle_steps(rounding, math.pi / 2, res.tolerance)
+                    res.record(key, "round", pieces)
                 solid = solids.extrude(
                     profile,
                     depth=number(depth, scope, "depth"),
                     steps=integer(named.get("steps", 1), scope, "steps", 1, 4096),
                     axis=named.get("axis", "z"),
                     taper=number(named.get("taper", 1.0), scope, "taper"),
-                    cap=str(named.get("cap", "yes")).lower() not in ("0", "no", "false"))
+                    cap=str(named.get("cap", "yes")).lower() not in ("0", "no", "false"),
+                    round=rounding, round_steps=pieces)
                 profiles = []
             elif word == "sweep":
                 if profile is None:
