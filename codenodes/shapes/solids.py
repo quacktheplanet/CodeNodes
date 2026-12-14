@@ -1064,6 +1064,98 @@ def extrude(profile, depth=1.0, steps=1, axis="z", cap=True, taper=1.0, round=0.
     return orient_outward(solid)
 
 
+# ---- surfaces: a def of (u, v) ------------------------------------------------------------
+
+def surface_points(columns_at, n_u, n_v, closed_u, closed_v):
+    """The grid of points: rows along v, columns around u, the closing column / row left
+    out where the surface joins itself. `columns_at(u, v)` -> (n, 3) for flat arrays."""
+    us = np.arange(n_u + (0 if closed_u else 1)) / n_u
+    vs = np.arange(n_v + (0 if closed_v else 1)) / n_v
+    uu, vv = np.meshgrid(us, vs)
+    pts = columns_at(uu.ravel(), vv.ravel())
+    if not np.isfinite(pts).all():
+        raise ExprError("the surface produced values that are not finite — check the maths")
+    return pts.reshape(len(vs), len(us), 3), us, vs
+
+
+def surface_shape(columns_at, tolerance, around=None, along=None):
+    """What a surface needs decided once (at the sliders' defaults): how many columns and rows
+    for `tolerance`, and whether it closes around u or along v."""
+    probe = np.linspace(0.0, 1.0, 9)
+    dense = np.linspace(0.0, 1.0, DENSE // 4 + 1)     # 9 lines each way: enough to size the grid
+    lines_u = [columns_at(dense, np.full_like(dense, v)) for v in probe]
+    lines_v = [columns_at(np.full_like(dense, u), dense) for u in probe]
+    pts = np.concatenate(lines_u + lines_v)
+    if not np.isfinite(pts).all():
+        raise ExprError("the surface produced values that are not finite — check the maths")
+    size = float(np.ptp(pts, axis=0).max()) or 1.0
+    near = 1e-6 * size
+    closed_u = all(np.linalg.norm(line[0] - line[-1]) <= near for line in lines_u)
+    closed_v = all(np.linalg.norm(line[0] - line[-1]) <= near for line in lines_v)
+
+    def count(lines, closed, given, least):
+        if given is not None:
+            return max(least, int(given))
+        if not tolerance:
+            return max(least, 24 if closed else 12)
+        return min(4096, max(least, max(uniform_steps(line, tolerance) for line in lines)))
+    n_u = count(lines_u, closed_u, around, 3 if closed_u else 1)
+    n_v = count(lines_v, closed_v, along, 3 if closed_v else 1)
+    return {"around": n_u, "along": n_v, "closed_u": closed_u, "closed_v": closed_v}
+
+
+def uniform_steps(line, tolerance):
+    """How many equal steps of the parameter keep a polyline through them within `tolerance`
+    of `line` (densely sampled at equal steps): a chord of length L across a bend of
+    curvature k strays L^2 k / 8, so the worst bend sets the count."""
+    pts = np.asarray(line, float)
+    e = pts[1:] - pts[:-1]
+    length = np.sqrt((e * e).sum(axis=1))
+    a, b = e[:-1], e[1:]
+    la, lb = length[:-1], length[1:]
+    ok = (la > 1e-15) & (lb > 1e-15)
+    if not ok.any():
+        return 0
+    cos = (a[ok] * b[ok]).sum(axis=1) / (la[ok] * lb[ok])
+    turn = np.arccos(np.clip(cos, -1.0, 1.0))
+    worst = float(np.max(np.sqrt(0.5 * (la[ok] + lb[ok]) * turn / (8.0 * tolerance))))
+    return int(math.ceil(len(e) * worst - 1e-9))
+
+
+def surface(points, us, vs, closed_u, closed_v, cap=True):
+    """Quads over the grid (UVs are u and v), joined where it closes, an end that shrinks to a
+    point (now) welded to one vertex, and the other ends of a closed loop capped with one face."""
+    rows, cols = points.shape[:2]
+    near = 1e-6 * (float(np.ptp(points.reshape(-1, 3), axis=0).max()) or 1.0)
+    poles = [not closed_v and float(np.ptp(points[row], axis=0).max()) <= near for row in (0, rows - 1)]
+    verts = points.reshape(-1, 3)
+    faces, uvs, sharp, tags = _stitch(rows, cols, np.asarray(vs, float), np.asarray(us, float),
+                                      close_rings=closed_v, close_profile=closed_u,
+                                      sharp_along=np.zeros(cols, bool))
+    solid = Solid(verts, faces, uvs, sharp, tags=tags)
+    if cap and closed_u and not closed_v:
+        for end, row, reverse in ((0, 0, False), (1, rows - 1, True)):
+            if poles[end]:
+                continue
+            ring = np.arange(cols) + row * cols
+            _add_cap(solid, ring, _flat2d(points[row]), reverse=reverse)
+    if not closed_v and any(poles):
+        remap = np.arange(len(solid.verts))
+        for end, row in ((0, 0), (1, rows - 1)):
+            if poles[end]:
+                remap[row * cols:(row + 1) * cols] = row * cols
+        solid = _weld(solid, remap)
+    return orient_outward(solid)
+
+
+def _flat2d(loop):
+    """A 3D loop laid flat on the plane it best fits, for a cap's UVs."""
+    pts = np.asarray(loop, float)
+    centred = pts - pts.mean(axis=0)
+    _u, _s, vt = np.linalg.svd(centred, full_matrices=False)
+    return centred @ vt[:2].T
+
+
 def _rotate_about(vector, axis, angle):
     c, s = math.cos(angle), math.sin(angle)
     return (vector * c + np.cross(axis, vector) * s +

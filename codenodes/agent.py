@@ -44,7 +44,8 @@ def help(kind=None):
                  "organic and blended forms; it rounds sharp corners and has no useful UVs."),
         "shape": ("Not GLSL — the shape language. Declare sliders with `param name default min max` "
                   "(and worked-out values with `let name = maths`), describe a 2D profile with "
-                  "move/line/arc/curve, then `revolve`, `extrude`, `sweep` or `loft` it. Any number can "
+                  "move/line/arc/curve, then `revolve`, `extrude`, `sweep` or `loft` it, or skip the profile and "
+                  "write `def hull(u, v) = (x, y, z)` then `surface hull` for a skin that morphs as it goes. Any number can "
                   "be maths. Exact edges, clean quads, flat ends as single faces and real UVs, so this "
                   "is the one for lamps, bottles, brackets, housings and anything turned or extruded "
                   "(hard-surface work). Leave `segments`/`steps` out: counts are worked out from "

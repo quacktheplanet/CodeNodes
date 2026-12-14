@@ -16,7 +16,7 @@ Status: **open** (not started), **idea** (an approach sketched, not tried), **do
 | id | in the code | how it could be closed | size | status |
 |---|---|---|---|---|
 | `path` | `path` blocks: `sweep` along a path, `helix` | Port the kernel's frames (`solids._frames`, parallel transport) to a **Repeat Zone** that walks the path points, turning the previous normal by each bend, then place the profile in each frame on a grid, as revolve does. Path sample counts come from the plan, so the topology is fixed. A quicker, inexact fallback: Curve to Mesh with Minimum Twist normals (its frames differ slightly from the kernel's). | medium | idea |
-| `loft` | `loft` between profiles | The plan already decides how many samples each profile gets, which land on corners, and how the rings line up. In nodes, resample each profile to that count by arc length (**Sample Curve** in Length mode, one run per corner-to-corner stretch), then blend ring by ring on a grid. Comes together with dynamic lofts. | medium | idea |
+| `loft` | `loft` between profiles | **Workaround now**: write it as a `surface` (a def of u and v), which converts. To convert `loft` itself: the plan already decides how many samples each profile gets, which land on corners, and how the rings line up. In nodes, resample each profile to that count by arc length (**Sample Curve** in Length mode, one run per corner-to-corner stretch), then blend ring by ring on a grid, as `surface` does. | medium | idea |
 | `shell` | `shell` (an open profile given thickness) | Offset the open outline along its normals, as `_miters` does for closed ones but with square ends, then stitch the two sides and the two ends. | small | idea |
 | `part-bevel` | `bevel` on a part (before the booleans) | Geometry Nodes has no bevel node, and a modifier can't run in the middle of a tree. Options: steer people to `round`/`chamfer` in the profile (exact everywhere already); or a **two-object workflow**: the part as its own object with Shape to Nodes + Bevel modifier, used by a Boolean modifier on the main one. | large | open |
 | `named-bevel` | `finish › bevel lip 0.002`, `bevel cut …`, `bevel top …` | **Adapter**: the tree writes each name as an edge attribute (`cn_tag_<name>`, as the add-on does) and one float attribute per bevel; one **Bevel modifier** per bevel after the node modifier, its *Edge Weight* set to that attribute (`BevelModifier.edge_weight`). Selector words (`top`, `vertical`, `cut`, `convex`, …) become edge-field tests in the tree. | medium | idea |
@@ -35,7 +35,8 @@ Status: **open** (not started), **idea** (an approach sketched, not tried), **do
 | `runtime-errors` | Where the add-on refuses ("round doesn't fit", "radius too small to reach that point"), the nodes build something wrong without saying so. | The **Warning** node: compute the same tests as fields and raise a warning on the modifier, as the add-on would. | medium | idea |
 | `round-half` | `round()` rounds halves away from zero in nodes, to even in Python and the browser: different only at exactly .5. | Build half-to-even from Floor and Compare. | small | idea |
 | `code-link` | After editing the code, Shape to Nodes has to run again (it rebuilds the tree and keeps the slider values). | The source is already stored on the tree (`tree["codenodes_shape"]`): an **Update from Code** button that recompiles in place and keeps links into the group. | small | idea |
-| `precision` | Nodes compute in 32-bit floats: vertices within about 1e-7 m of the add-on, noise within about 1e-6. | Nothing to do: well under any modelling tolerance. | — | accepted |
+| `precision` | Nodes compute in 32-bit floats: vertices within about 1e-7 m of the add-on, noise within about 1e-6. Maths that magnifies small errors loses more: `abs(cos(a)) ** 0.5` near cos = 0 is off by about 1e-5 m (a power below 1 of something near zero). | Nothing to do for ordinary maths; write such curves the well-behaved way (`(abs(cos(a)) ** p + abs(sin(a)) ** p) ** (-1 / p)` for a superellipse, as the column example does). | — | accepted |
+| `quad-start` | A `surface` quad starts its loop at a different corner in nodes (Mesh Grid's order) than in the add-on. Same vertices, same faces; but a quad that isn't flat (a twisting skin) can be split along the other diagonal when it is triangulated for rendering or export, which moves its middle by a hair. | Rotate each face's corners: not possible in stock nodes. If it ever matters, triangulate both the same way (a Triangulate node with *Beauty* in the tree, `triangulate` in the add-on), or raise the counts so the quads are flatter. | — | accepted |
 
 ## Directions (not gaps: ways to make the node version better)
 
@@ -49,6 +50,16 @@ Status: **open** (not started), **idea** (an approach sketched, not tried), **do
   whole thing.
 - **Keep repeats and arrays as instances** instead of realizing them, for lighter trees and
   scatter-friendly output.
+- **Plan counts across the sliders' ranges.** Counts are worked out at the defaults, so a slider
+  that bends a `surface` (or a curve) much more than its default does can leave it coarse; the
+  kernel and nodes agree, but both are coarse. The planner could also try each slider's ends and
+  take the most. Today: give `along` / `around` (or `steps`) by hand.
+
+## Closed
+
+| id | what | where |
+|---|---|---|
+| — | `surface` (dynamic lofts): a grid placed by the def, seams and poles merged, end caps from Mesh Circle; `around` / `along` on sliders | `shape_nodes._surface`; parity in `tests/test_shape_nodes_blender.py` (*surfaces*, *column*) |
 
 ## Adding to the list
 

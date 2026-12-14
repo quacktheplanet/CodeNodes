@@ -354,6 +354,7 @@ and anything turned or extruded. Add › Mesh › **Code Shape**, or `api.code_t
 | `profile [keep]` › `move` `line` `arc` `curve` `follow` `spline` `repeat` `close` `shell` | a 2D outline; `follow` walks a curve def, `spline` goes smoothly through points, `repeat k n` runs the lines indented under it n times; `shell` gives an open one thickness; `as name` after a point names the edge it traces; `round r` / `chamfer d` after a point rounds or cuts that corner |
 | `path` › `move` `line` `curve` `follow` `spline` `repeat` `helix` | a 3D route to carry a profile along |
 | `revolve` `extrude` `sweep` `loft` | turn the profile(s) into a solid; `extrude depth round r` rounds both end outlines |
+| `surface name [around n] [along m] [cap no]` | a dynamic loft: a def of `(u, v)` giving a point `(x, y, z)` is the whole skin, so a section can morph, twist and swell as it goes |
 | `translate` `rotate` `scale` `array` | place and repeat it: `translate 0, 0, 1` or just `translate z 1`, `rotate x 90`, `scale 2` (even) or `scale z 2` |
 | `at (x, y, z), …` / `mirror x` | a copy at each position / the mirror image |
 | `bevel [names…] width segments n` | round the sharp edges, or only the ones the names pick |
@@ -362,7 +363,7 @@ and anything turned or extruded. Add › Mesh › **Code Shape**, or `api.code_t
 **Shape to Nodes** (on the Code Shape panel, or `api.shape_to_nodes(name)`) turns a shape into a
 plain Geometry Nodes modifier: the sliders become the modifier's inputs and stock nodes build the
 same mesh the add-on does, so the file opens, animates and renders without CodeNodes. Paths,
-lofts, shells and bevels picked by name can't convert yet; [docs/shape-nodes-gaps.md](docs/shape-nodes-gaps.md)
+profile-to-profile lofts (write them as a `surface`), shells and bevels picked by name can't convert yet; [docs/shape-nodes-gaps.md](docs/shape-nodes-gaps.md)
 keeps the list of gaps and how each could be closed.
 
 Leave `segments` and `steps` out and the counts are worked out from `detail` (the most a facet may
@@ -382,6 +383,32 @@ makes springs and screw threads (a path that ends where it starts, such as a ful
 pitch, joins into a ring with no end caps), and `loft` blends one profile into another. **Profile as Curve**
 draws the outlines as a real curve object, which is far easier to judge by eye than a column of
 numbers.
+
+### Surfaces: dynamic lofts
+
+When the section itself should change as it goes (a rounded square that turns into a circle,
+twists and swells), write the skin as one function of `u` (around, 0 to 1) and `v` (along, 0 to 1)
+and `surface` it:
+
+```
+param twist 90 0 360
+param bulge 0.01 0 0.03
+def rim(a, p) = (abs(cos(a)) ** p + abs(sin(a)) ** p) ** (-1 / p)     # 4: a rounded square, 2: a circle
+def width(v) = 0.04 + bulge * sin(v * pi)
+def column(u, v) = (rim(u * tau, 4 - 2 * v) * width(v) * cos(u * tau + radians(twist) * v),
+                    rim(u * tau, 4 - 2 * v) * width(v) * sin(u * tau + radians(twist) * v), 0.3 * v)
+part column
+  surface column
+```
+
+(A def is one line; it is split here to fit.) The mesh is an even grid of quads with UVs that are
+`u` and `v`. Whether it closes around `u` (a tube) or along `v` (a donut) is worked out at the
+sliders' defaults; the open ends of a tube get one face each (`cap no` leaves them open), and an
+end that shrinks to a point (a ball's poles, a cone's tip) is welded to one vertex for as long as
+it is a point. The counts come from `detail` (enough that no facet strays further than the
+tolerance at the tightest bend), or `around n` / `along m`, which may follow a slider. Pass more
+than u and v by writing the call out: `surface hull(0.3, u, v)`. It runs the same in the browser
+and converts to Geometry Nodes. See [examples/shapes/column.shape](examples/shapes/column.shape).
 
 It is a language CodeNodes parses itself, not Python, so a description from anywhere is safe to
 build.
@@ -703,9 +730,10 @@ python tests/test_mesher.py                                    # mesher, no Blen
 python tests/test_graph.py                                     # graph compiler, no Blender (16)
 python tests/test_shapes.py                                    # maths, the kernel, the language (115)
 python tests/test_shapes_v2.py                                 # caps, detail, named edges, lofts, the readout (54)
-python tests/test_shape_js.py                                  # the browser's copy builds exactly what Python does (58; booleans need manifold3d + manifold-3d)
+python tests/test_shape_js.py                                  # the browser's copy builds exactly what Python does (77; booleans need manifold3d + manifold-3d)
 python tests/test_shapes_v3.py                                 # rounds, chamfers, noise, booleans without Blender (44)
 python tests/test_shapes_curves.py                             # def, follow, spline, repeat (27)
+python tests/test_shapes_surface.py                            # surface: dynamic lofts of u and v (24)
 python tests/test_shape_nodes_gaps.py                          # the gaps list matches what Shape to Nodes refuses (14)
 python tests/test_rpc.py                                       # the MCP wire protocol, and the MCP server matches the add-on (31)
 python tests/test_factory.py                                   # spec, planner, generators, layout, verifier, edits (129)
@@ -720,7 +748,7 @@ blender --factory-startup --python tests/test_agent.py         # the assistant-f
 blender --factory-startup --python tests/test_live_preview.py  # template switching stress, safe errors, the paused preview (11)
 blender --factory-startup --python tests/test_shape_blender.py # shapes as Blender objects (36)
 blender --factory-startup --python tests/test_shape_v3_blender.py # rounds through Blender's booleans, against Manifold (15)
-blender -b --factory-startup --python tests/test_shape_nodes_blender.py # Shape to Nodes builds the add-on's mesh (56)
+blender -b --factory-startup --python tests/test_shape_nodes_blender.py # Shape to Nodes builds the add-on's mesh (64)
 blender --factory-startup --python tests/test_server.py        # a real socket client against Blender (26)
 blender -b --factory-startup --python tests/test_gn.py         # Geometry Nodes as data, both ways (60)
 blender -b --factory-startup --python tests/test_gn_library.py # every capability; editing real trees (72)

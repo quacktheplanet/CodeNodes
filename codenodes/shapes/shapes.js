@@ -934,6 +934,105 @@ function revolve(profile, segments = 48, degrees = 360, axis = "z", cap = true) 
   return orientOutward(solid);
 }
 
+// ---- surfaces: a def of (u, v) (solids.surface_shape / surface_points / surface) ----------
+function surfaceShape(columnsAt, tolerance, around, along) {
+  const probe = linspace(0, 1, 9), dense = linspace(0, 1, Math.floor(DENSE / 4) + 1);
+  const full = (n, v) => new Float64Array(n).fill(v);
+  const linesU = Array.from(probe, (v) => columnsAt(dense, full(dense.length, v)));
+  const linesV = Array.from(probe, (u) => columnsAt(full(dense.length, u), dense));
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const line of linesU.concat(linesV)) for (const p of line) for (let k = 0; k < 3; k++) {
+    if (!isFinite(p[k])) throw new ExprError("the surface produced values that are not finite — check the maths");
+    lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]);
+  }
+  const size = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1, near = 1e-6 * size;
+  const gap = (line) => Math.hypot(line[0][0] - line[line.length - 1][0], line[0][1] - line[line.length - 1][1], line[0][2] - line[line.length - 1][2]);
+  const closedU = linesU.every((l) => gap(l) <= near), closedV = linesV.every((l) => gap(l) <= near);
+  const count = (lines, closed, given, least) => {
+    if (given !== null && given !== undefined) return Math.max(least, Math.trunc(given));
+    if (!tolerance) return Math.max(least, closed ? 24 : 12);
+    return Math.min(4096, Math.max(least, Math.max(...lines.map((l) => uniformSteps(l, tolerance)))));
+  };
+  return { around: count(linesU, closedU, around, closedU ? 3 : 1), along: count(linesV, closedV, along, closedV ? 3 : 1), closedU, closedV };
+}
+// how many equal steps of the parameter keep a polyline within `tolerance` of a densely
+// sampled line: a chord L across a bend of curvature k strays L^2 k / 8 (solids.uniform_steps)
+function uniformSteps(line, tolerance) {
+  const n = line.length - 1, ex = [], len = [];
+  for (let i = 0; i < n; i++) {
+    const e = [line[i + 1][0] - line[i][0], line[i + 1][1] - line[i][1], line[i + 1][2] - line[i][2]];
+    ex.push(e); len.push(Math.sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]));
+  }
+  let worst = -1;
+  for (let i = 0; i + 1 < n; i++) {
+    const la = len[i], lb = len[i + 1];
+    if (!(la > 1e-15 && lb > 1e-15)) continue;
+    const a = ex[i], b = ex[i + 1];
+    const c = Math.min(1, Math.max(-1, (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (la * lb)));
+    worst = Math.max(worst, Math.sqrt(0.5 * (la + lb) * Math.acos(c) / (8 * tolerance)));
+  }
+  return worst < 0 ? 0 : Math.ceil(n * worst - 1e-9);
+}
+function surfaceSolid(columnsAt, shape, cap) {
+  const { around: nU, along: nV, closedU, closedV } = shape;
+  const us = range(nU + (closedU ? 0 : 1)).map((k) => k / nU), vs = range(nV + (closedV ? 0 : 1)).map((j) => j / nV);
+  const U = new Float64Array(us.length * vs.length), V = new Float64Array(us.length * vs.length);
+  vs.forEach((v, j) => us.forEach((u, k) => { U[j * us.length + k] = u; V[j * us.length + k] = v; }));
+  const pts = columnsAt(U, V);
+  const verts = [];
+  for (const p of pts) {
+    if (!isFinite(p[0]) || !isFinite(p[1]) || !isFinite(p[2])) throw new ExprError("the surface produced values that are not finite — check the maths");
+    verts.push(p[0], p[1], p[2]);
+  }
+  const rows = vs.length, cols = us.length;
+  const spread = (from, to) => {
+    let most = 0;
+    for (let k = 0; k < 3; k++) { let a = Infinity, b = -Infinity; for (let i = from; i < to; i++) { a = Math.min(a, verts[3 * i + k]); b = Math.max(b, verts[3 * i + k]); } most = Math.max(most, b - a); }
+    return most;
+  };
+  const near = 1e-6 * (spread(0, rows * cols) || 1);
+  const poles = [0, rows - 1].map((row) => !closedV && spread(row * cols, (row + 1) * cols) <= near);
+  let solid = new Solid(verts, stitch(rows, cols, closedV, closedU), [], [], []);
+  if (cap && closedU && !closedV) {
+    if (!poles[0]) addCap(solid, range(cols), false);
+    if (!poles[1]) addCap(solid, range(cols, (rows - 1) * cols), true);
+  }
+  if (!closedV && (poles[0] || poles[1])) {
+    const remap = Int32Array.from(range(solid.verts.length / 3));
+    [[0, 0], [1, rows - 1]].forEach(([end, row]) => { if (poles[end]) for (let k = 0; k < cols; k++) remap[row * cols + k] = row * cols; });
+    solid = weld(solid, remap);
+  }
+  return orientOutward(solid);
+}
+function buildSurface(pos, named, scope, res, line) {
+  if (!pos.length) fail(line, "surface needs a def of u (around) and v (along) giving a point: `def hull(u, v) = (x, y, z)` then `surface hull`");
+  const text = pos.join(", ").trim();
+  const call = /^[A-Za-z_]\w*$/.test(text) ? `${text}(u, v)` : text;
+  const exprs = [0, 1, 2].map((k) => `(${call})[${k}]`);
+  const columnsAt = (u, v) => {
+    const names = Object.assign({}, scope, { u, v });
+    const cols = exprs.map((e) => broadcast(evaluate(e, names), u.length));
+    return Array.from(u, (_, i) => [cols[0][i], cols[1][i], cols[2][i]]);
+  };
+  const given = {};
+  for (const k of ["around", "along"]) if (named[k] !== undefined) given[k] = integer(named[k], scope, k, 1, 4096);
+  const key = "surface:" + line;
+  let shape = res && res.mode === "use" && res.plan.has(key) ? res.plan.get(key) : null;
+  if (!shape) {
+    if (res && res.mode === "draft") { given.around = given.around ?? DRAFT.around; given.along = given.along ?? DRAFT.along; }
+    shape = surfaceShape(columnsAt, res && res.tolerance !== null ? res.tolerance : null, given.around, given.along);
+    if (res && res.mode === "plan") {
+      res.plan.set(key, shape);
+      for (const k of ["around", "along"]) if (given[k] === undefined) res.chosen.push([line, k, shape[k]]);
+    }
+  }
+  // a count written out follows its sliders; one worked out from `detail` stays as planned
+  shape = Object.assign({}, shape);
+  if (given.around !== undefined) shape.around = Math.max(shape.closedU ? 3 : 1, given.around);
+  if (given.along !== undefined) shape.along = Math.max(shape.closedV ? 3 : 1, given.along);
+  return surfaceSolid(columnsAt, shape, !["0", "no", "false"].includes(String(named.cap ?? "yes").toLowerCase()));
+}
+
 // a closed outline moved inward by `distance`, corner by corner along the bisector (solids.inset)
 function inset(points, distance) {
   const n = points.length;
@@ -1287,7 +1386,7 @@ function mirror(solid, axes) {
 const SINGLE_WORD = new Set(["axis", "around", "clockwise", "cap", "as"]);
 const KEYWORDS = {
   move: ["as", "round", "chamfer"], line: ["as", "round", "chamfer"], arc: ["radius", "steps", "clockwise", "as"], curve: ["x", "y", "z", "steps", "as"],
-  follow: ["from", "to", "steps", "as"], spline: ["steps", "as"], repeat: [],
+  follow: ["from", "to", "steps", "as"], spline: ["steps", "as"], repeat: [], surface: ["around", "along", "cap"],
   helix: ["radius", "pitch", "turns", "steps", "start"],
   revolve: ["segments", "degrees", "angle", "axis", "cap"], extrude: ["depth", "steps", "axis", "taper", "cap", "round"],
   sweep: ["twist", "scale", "cap"], loft: ["steps", "axis", "cap"],
@@ -1308,10 +1407,10 @@ function repeatHeader(rest, line) {
 // what a profile or path command is known by in the plan: its line, or its line and repeat rounds
 const opKey = (line, rounds) => (rounds.length ? `${line}@${rounds.join(".")}` : line);
 const lineOf = (key) => String(key).split("@")[0];
-const SOLID_WORDS = ["revolve", "extrude", "sweep", "loft", "translate", "rotate", "scale", "array", "smooth", "bevel", "at", "mirror"];
+const SOLID_WORDS = ["revolve", "extrude", "sweep", "loft", "surface", "translate", "rotate", "scale", "array", "smooth", "bevel", "at", "mirror"];
 const DETAIL_PRESETS = { draft: 0.003, normal: 0.001, fine: 0.0003 };
 const CLASSIC = { segments: 48, arc: 12, curve: 24, path: 32 };
-const DRAFT = { segments: 8, arc: 2, curve: 8, path: 8, round: 2, spline: 8 };
+const DRAFT = { segments: 8, arc: 2, curve: 8, path: 8, round: 2, spline: 8, around: 8, along: 4 };
 const SELECTORS = ["all", "sharp", "vertical", "horizontal", "top", "bottom", "convex", "concave", "cap", "cut", "join"];
 const AFTER_BOOLEANS = ["cut", "join"];
 const RESERVED = ["t", "pi", "tau", "e"];
@@ -1665,6 +1764,9 @@ function buildPart(name, ops, scope, res = null) {
                         integer(named.steps ?? 1, scope, "steps", 1, 4096), named.axis ?? "z", yes(named.cap, "yes"),
                         number(named.taper ?? 1, scope, "taper"), rounding, pieces);
         profiles = [];
+      } else if (word === "surface") {
+        solid = buildSurface(pos, named, scope, res, line);
+        profiles = [];
       } else if (word === "sweep") {
         if (!profile) fail(line, "sweep needs a profile above it");
         if (!path) fail(line, "sweep needs a `path` block saying where to carry the profile");
@@ -1712,7 +1814,7 @@ function buildPart(name, ops, scope, res = null) {
       }
     });
   }
-  if (!solid) throw new ShapeError(`part '${name}' never becomes a solid: add a revolve, extrude, sweep or loft`);
+  if (!solid) throw new ShapeError(`part '${name}' never becomes a solid: add a revolve, extrude, sweep, loft or surface`);
   const allowed = new Set([...SELECTORS.filter((s) => !AFTER_BOOLEANS.includes(s)), ...solid.tagNames]);
   for (const b of bevels) checkSelectors(b, allowed);
   return { solid, bevel: bevels.length ? bevels : null };
