@@ -113,6 +113,33 @@ def bake_to_nodes(name):
             "made": measure(obj)}
 
 
+def shape_to_nodes(name):
+    """Turn a Code Shape into a native Geometry Nodes modifier: the sliders become the
+    modifier's inputs, the mesh is built by stock nodes every time Blender evaluates it, and
+    the file then opens, edits and renders without CodeNodes. The same mesh as the add-on
+    builds; booleans use Geometry Nodes' exact Mesh Boolean.
+
+    Shapes with paths (sweep, helix), profile-to-profile lofts (a `surface` converts), shells,
+    repeat counts on sliders or bevels picked by an `as` name, a part name, cap, cut or join
+    can't convert yet: the answer names the line, and the object is left as it was.
+    """
+    from . import shape_nodes
+    from .shapes import ShapeError
+    obj = bpy.data.objects.get(name)
+    if obj is None or obj.codenodes.text is None or obj.codenodes.kind != 'SHAPE':
+        return {"ok": False, "error": f"no Code Shape object named '{name}'"}
+    try:
+        tree = shape_nodes.convert(obj)
+    except ShapeError as exc:
+        return {"ok": False, "error": str(exc)}
+    from .agent import measure
+    return {"ok": True, "object": name, "group": tree.name,
+            "sliders": [i.name for i in tree.interface.items_tree
+                        if i.item_type == 'SOCKET' and i.in_out == 'INPUT'],
+            "modifiers": [m.name for m in obj.modifiers],
+            "made": measure(obj)}
+
+
 def code_to_shape(source, name="CodeShape", params=None, live_update=True):
     """A model built from a parametric description: profiles, revolve, extrude.
 

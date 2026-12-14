@@ -14,7 +14,7 @@ if ($Deps) { $env:PYTHONPATH = $Deps }
 $T = "$Repo\tests"
 New-Item -ItemType Directory -Force "$env:TEMP\codenodes-tests" | Out-Null
 function Want($s) { return ($Only.Count -eq 0) -or ($Only -contains $s) }
-foreach ($s in 'test_mesher.py', 'test_graph.py', 'test_rpc.py', 'test_shapes.py', 'test_shape_js.py', 'test_factory.py', 'test_decl.py') {
+foreach ($s in 'test_mesher.py', 'test_graph.py', 'test_rpc.py', 'test_shapes.py', 'test_shapes_v2.py', 'test_shapes_v3.py', 'test_shapes_curves.py', 'test_shapes_surface.py', 'test_shapes_finish.py', 'test_shape_nodes_gaps.py', 'test_shape_js.py', 'test_factory.py', 'test_decl.py') {
     if (-not (Want $s) -or -not (Test-Path "$T\$s")) { continue }
     $out = & $py "$T\$s" 2>&1 | Select-Object -Last 1
     "{0,-22} {1}" -f $s, $out
@@ -36,7 +36,7 @@ $windowed = 'test_blender.py', 'test_nodes.py', 'test_bake.py', 'test_volume.py'
             'test_server.py', 'test_shape_blender.py', 'test_bake_nodes.py', 'test_gn_link.py', 'test_link.py',
             'test_gpu_nodes.py', 'test_modular.py', 'test_graph_chains.py', 'test_gpu_cache.py', 'test_lights.py', 'test_live_preview.py', 'test_galaxy.py', 'test_render_f12.py',
             'test_uses.py', 'test_lists.py', 'test_explode.py', 'test_groups.py', 'test_explode_ui.py'
-$background = 'test_gn.py', 'test_gn_library.py', 'test_web.py', 'test_farm.py', 'test_factory_blender.py',
+$background = 'test_shape_v2_blender.py', 'test_shape_v3_blender.py', 'test_shape_nodes_blender.py', 'test_gn.py', 'test_gn_library.py', 'test_web.py', 'test_farm.py', 'test_factory_blender.py',
               'test_geonodes_library.py', 'test_node_reference.py', 'test_render_form.py'
 foreach ($v in $versions) {
     foreach ($s in $windowed) {

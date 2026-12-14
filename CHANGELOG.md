@@ -12,6 +12,186 @@
 - `tools/testing/run_all_linux.sh` and `run_all_cn.ps1` run ExpressNode's pytest suite (295 tests);
   the Linux script also runs its Blender suites when given Blenders (`-o expressnode_blender`).
 
+## Unreleased: Finishing — displace, distance, relax, drape, bevels in nodes
+
+- **`displace amount [refine k]`**: every vertex moves along its normal by maths of `x, y, z`.
+  Normals are worked out as Blender does (face normals weighted by corner angle), so the node
+  version matches. `refine k` (0–6) first splits each face k times (simple subdivision, the
+  Subdivide Mesh node in nodes).
+- **`distance(part)`** inside displace maths: how far each vertex is from a part written above
+  (as built, before its bevels and booleans). Exact point-to-triangle distances with quads split
+  along their shorter diagonal in every build; Geometry Proximity in nodes.
+- **`relax n [strength w]`**: Laplacian relaxing with Blender's Blur Attribute rule,
+  `(p + w·Σ neighbours) / (1 + w·count)` all at once; `w` can be maths of `x, y, z` (0 holds still).
+- **`drape onto part [rounds n] [gap g] [floor f]`**: a sheet laid over a part written above.
+  Each vertex keeps x and y and settles on the part (or the floor), then `rounds` of evening the
+  heights out and lifting them back onto the support make a stiffer cloth. In nodes: Raycast
+  straight down, then a Repeat Zone of Blur Attribute and a lift.
+- **Which way open parts face** is now the same in every build: the add-on keeps the kernel's
+  winding for an open part (it used to let bmesh guess), an open `surface` faces along u x v (a
+  sheet with x = u, y = v faces up), and open revolves and extrudes are turned by their signed
+  volume as they are made (nodes did that at the end of the part, after any transforms).
+- **Bevels in Geometry Nodes**: Blender 5.3's Mesh Bevel node. A part's `bevel` and `finish ›
+  bevel` convert when they pick edges by `all`, `sharp`, `vertical`, `horizontal`, `top`,
+  `bottom`, `convex` or `concave`; widths and segments can follow sliders. The `part-bevel` gap
+  is closed; `named-bevel` now covers only `as` names, part names, `cap`, `cut` and `join`.
+- **Bevels in the add-on (behaviour change)**:
+  - No clamping. bmesh shrank every bevel in the mesh to what its shortest neighbouring edge
+    allowed, so a sliver from a boolean silently thinned all of them (the knob's 0.5 mm finish
+    bevel came out at about 0.03 mm). The Mesh Bevel node doesn't clamp either.
+  - Before a `finish › bevel`, vertices closer than a quarter of the narrowest bevel are merged
+    (in both builds), so such a sliver doesn't make the bevel overlap itself.
+  - A bevel's faces now shade smooth. They used to inherit the sharp corner they replaced, so a
+    2-segment round showed as facets; weighted normals keep the flat faces beside them flat.
+  - `convex` / `concave` read the fold from the edge's direction in its face instead of the
+    neighbouring face's centre, which sat on the wrong side for a concave face (the cap of an L)
+    and picked the wrong edges.
+- **Edge cleanup in nodes**: a Decimate › Planar modifier after the node one does the add-on's
+  flat-face tidy (the examples now have the same face counts as the add-on: knob 507 / 507), and
+  the add-on's tidy also drops points left in the middle of straight runs, as Decimate does.
+- **Weighted normals in nodes**: `attach` adds the same Weighted Normal modifier the add-on uses;
+  corners shade within 0.05° of the add-on.
+- Examples: `examples/shapes/stone.shape`, a pebble whose grain fades by its distance to a
+  bevelled plinth, relaxed; `examples/shapes/cloth.shape`, a sheet draped over a ball.
+- docs/roadmap.md: where everything stands, what's left and what could be better.
+- Tests: tests/test_shapes_finish.py (35), 4 JS parity shapes, the stone and 2 error cases (90), and in
+  tests/test_shape_nodes_blender.py (85) displace and distance, relax, drape, bevels on parts,
+  finish bevels (convex, the knob), shading parity and the stone.
+
+## Unreleased: Surfaces — dynamic lofts
+
+- **`surface name`**: a def of `u` (around) and `v` (along) giving a point `(x, y, z)` is a whole
+  skin, so a section can morph, twist and swell as it goes (`surface hull(0.3, u, v)` passes more
+  inputs). An even grid of quads with u and v as the UVs.
+- Whether it closes around u or along v is worked out at the defaults; a tube's open ends get one
+  face each (`cap no` leaves them open); an end that shrinks to a point is welded while it is one.
+- Counts from `detail`: enough equal steps that no facet strays more than the tolerance at the
+  tightest bend (a circle gets what a revolve would). Or `around n` / `along m`, which can follow
+  a slider.
+- Runs the same in the browser and converts to Geometry Nodes (counts on sliders included):
+  a grid placed by the def, seams and poles merged, caps from Mesh Circle.
+- Example: `examples/shapes/column.shape`, a fluted rounded square that twists into a circle, with
+  a bore cut into it.
+- Gaps list: `loft` points to `surface` as the convertible way; new rows `quad-start` (a non-flat
+  quad may split along the other diagonal in nodes) and an idea to plan counts across the
+  sliders' ranges; a *Closed* table.
+- The node parity test's volume fans each face from its centre, so it doesn't depend on which
+  corner a face's loop starts at.
+- Tests: tests/test_shapes_surface.py (24), 2 JS parity shapes, the column through the JS boolean
+  parity and 2 error cases (77), surfaces and the column in tests/test_shape_nodes_blender.py (64).
+
+## Unreleased: Curves as code — def, follow, spline, repeat
+
+- **`def name(a, b) = maths`**: your own functions, usable in any maths. A body written as a point
+  `(x, y)` (or `(x, y, z)`) is a curve; pick a coordinate with `[0]`, `[1]`, `[2]`.
+- **`follow`** walks a curve def in a profile or a path (`from`/`to` for part of it, `steps`, or
+  counted from `detail`); `follow ring(0.02, t)` passes more inputs.
+- **`spline (x, y), ...`**: a centripetal Catmull-Rom curve through points, from where the
+  profile or path is (no loops where points bunch up).
+- **`repeat k n`** runs the lines indented under it n times (k = 0 .. n − 1), nested, with a
+  slider allowed as the count. A `line` with nothing before it now starts the outline.
+- **Topology holds when a slider lines points up**: which points to drop as redundant is decided
+  at the defaults, and a point is only dropped later if it is still on a straight line.
+- **Python and the browser pick the same points on symmetric curves**: the curve thinning breaks
+  near-ties the same way in both (the last digit of a sine can differ between maths libraries).
+- Geometry Nodes: defs are inlined, points and `[k]` compile, follow and splines become runs of
+  points (each spline span its own run), and fixed-count repeats unroll. A repeat whose count
+  follows a slider says it has no node version yet.
+- Examples: `examples/shapes/gear.shape`, `examples/shapes/vase.shape`.
+- `docs/shape-nodes-gaps.md`: the running list of what Shape to Nodes refuses or builds differently,
+  with an adapter, node group or workflow idea for each; refusals come from `shape_nodes.GAPS`, and
+  tests/test_shape_nodes_gaps.py keeps the list and the converter in step.
+- Tests: tests/test_shapes_curves.py (27), 4 more JS parity shapes and 6 error cases (68),
+  a curves shape in tests/test_shape_nodes_blender.py at three slider settings (56).
+
+## Unreleased: Shape to Nodes — Code Shapes as native Geometry Nodes
+
+- **Shape to Nodes** (Code Shape panel, `api.shape_to_nodes`, `agent.shape_to_nodes`, MCP
+  `shape_to_nodes`): a shape becomes an ordinary Geometry Nodes modifier. Each `param` is a
+  modifier input with its range, the maths is Math nodes, and stock nodes build the mesh every
+  evaluation, so the file works without CodeNodes. `codenodes/shape_nodes.py`.
+- **The same mesh as the add-on**: the kernel fixes the topology at the sliders' defaults (as it
+  already does) and records where every profile point came from; the nodes compute each position
+  from the sliders. Profiles (line, arc, curve, round, chamfer), revolve and part turns, extrude
+  (steps, taper, round, axis), translate/rotate/scale, `at`, `mirror`, `array` (a slider can set
+  the count), `let`, conditionals. `noise()`/`voronoi()` are the same uint32 hash built from
+  Blender's integer and bit nodes (within 1.3e-6 of Python).
+- Booleans use Mesh Boolean (exact) with the add-on's order and its sliver weld; a plain
+  `finish › bevel` becomes a Bevel modifier. Not yet: paths, lofts, shells, bevels by name.
+- Moving a slider is faster in nodes than rebuilding in the add-on (fitting 102 ms vs 149 ms,
+  knob 58 vs 96, pebble 25 vs 54).
+- Tests: tests/test_shape_nodes_blender.py (52): every part of every example and test shape
+  against build_into at several slider values (same vertex and face counts, every vertex within
+  2e-6 of size, same volume), booleans (same volume, genus, closed), noise parity, a saved file
+  reopening and rebuilding, and the panel button.
+
+## Unreleased: Code Shapes v3 — rounds, noise, and everything live in the browser
+
+The whole model now lives in the browser, booleans included, and the language gains exact
+fillets and organic detail that come out the same in Blender, Python and the browser.
+
+- **Rounds and chamfers in the profile.** `line x, y  round r` / `chamfer d` rounds or cuts that
+  corner in the 2D outline before it is spun, pushed or swept: an exact arc tangent to both sides,
+  clean quads, counts from `detail` that stay put as sliders move. Rounds too big for their sides
+  are an error naming both lines; two rounds that use up a side make a full round.
+- **`extrude depth round r`** rounds the outline of both ends.
+- **`noise()` and `voronoi()`** (with `fract` and `step`): ExpressNode's reference definitions,
+  bit-identical in Python, JavaScript and ExpressNode, for knurling, wear and rock faces.
+- **Booleans anywhere.** `codenodes.shapes.csg` cuts parts with Manifold (`pip install manifold3d`)
+  without Blender, and the live page cuts them in the browser with the same engine as
+  WebAssembly, so shapes with `subtract`/`intersect` are no longer refused. Each triangle keeps
+  its part and face, and `polygons()` / `CodeShapes.polygonsOf()` join them back into the faces
+  they were cut from: quads and n-gons, watertight (a fitting: 1,184 triangles → 452 faces, 0
+  triangles). `csg.obj_text()` writes OBJ.
+- **The live page is an editor.** "Edit the model" rebuilds as you type, sliders follow the
+  `param` lines and keep values you've set, mistakes show their line and keep the last good
+  model; "OBJ" downloads what's on screen; the model is framed in the space the panel leaves free
+  (and the panel no longer runs off a phone's screen).
+- **Fixed:** a `sweep` along a path `curve` with no `steps` crashed under relative detail.
+- Tests: tests/test_shapes_v3.py (44), tests/test_shape_v3_blender.py (15, Blender's booleans
+  against Manifold), 14 more JS parity checks including boolean parity (needs manifold3d and the
+  manifold-3d npm package; set CODENODES_MANIFOLD_JS to its manifold.js).
+
+## Unreleased: Code Shapes v2 — lighter, cleaner, pickable
+
+Hard-surface geometry that is lighter, shades cleanly and stays easy to work on by hand, with
+edges a bevel can pick by name. On six test parts (a flanged fitting, an L bracket, a vented
+housing, a bottle, a lofted nose, the lamp template) v2 builds 1.5–5× faster; five of them use
+36–74% fewer vertices and stay within the stated tolerance of a very fine reference. (The lofted
+nose uses 30% more: the old loft twisted through a pinch, 126 mm off on a 1 m part.)
+
+- **Flat ends are one face.** Extrude, sweep, loft and part-turn ends are a single quad or n-gon
+  (with UVs) instead of a fan of triangles around an extra vertex. Fixes concave profiles (an L,
+  a channel, a letter), whose fan spilled outside the outline and left a web across the inside.
+- **No wasted rings.** Profile points lying on a straight line between their neighbours are
+  dropped (`profile keep` keeps them). The lamp template's shade "curve" is a straight line, so
+  it is now one ring instead of twenty.
+- **Counts worked out from `detail`.** `revolve`, `arc` and `curve` without a count are cut to a
+  tolerance (`detail draft|normal|fine|classic|<metres>`, default 0.1% of the shape's size):
+  small holes get few segments, big rims many, curves get points only where they bend. The
+  tolerance holds for the whole surface (a curved profile that is spun shares the budget with
+  the spin). Counts are worked out at the sliders' defaults and kept, so a part's topology never
+  changes as a slider moves (booleans between parts can still cut differently). Written counts are kept exactly.
+- **Named edges and picked bevels.** `line x, y  as lip` names the edge loop a corner traces;
+  `bevel lip 0.002`, `bevel cut 0.0008` (rims a subtract left), `bevel bolts …` (a part's edges),
+  `vertical`, `horizontal`, `top`, `bottom`, `convex`, `concave`, `cap`, `join`; names narrow, and
+  as many bevels as you like run under `finish`. Names travel through the booleans as edge
+  attributes (`cn_tag_<name>`); every face carries `cn_part`.
+- **`at (x, y, z), …`, `mirror x`, `let name = maths`.**
+- **Lofts keep corners and don't twist.** Corners land exactly on samples, and closed profiles
+  are wound the same way and turned to line up before blending.
+- **Clean shading.** Flat faces a boolean split up are merged back; flat rings of a revolve get
+  flat UVs; normals are face-area weighted by default (`finish › normals smooth` to opt out).
+- **A readout and checks.** Every build reports vertices, faces by kind, closed, genus (holes
+  through), pieces, volume and size, and warns about parts that float free, cuts that remove
+  nothing and parts hidden inside others. Shown in the node's stats line.
+- **A failed build leaves the last good model.** Building happens in a scratch mesh.
+- **Fixed:** a part-turn revolve whose profile touches the axis crashed (IndexError).
+- The browser builder (shapes.js) does all of the above vertex for vertex, and fills concave ends
+  by ear clipping.
+- Tests: tests/test_shapes_v2.py (53 checks, no Blender), tests/test_shape_v2_blender.py (25),
+  17 more JS parity checks.
+
 ## 0.6.0 (2026-10-08): the first public release
 
 ### Code nodes on the web

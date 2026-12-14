@@ -125,9 +125,11 @@ def test_profiles_and_solids():
     counts = edge_counts(block)
     check(all(c == 2 for c in counts.values()),
           f"a capped extrusion is watertight ({sum(1 for c in counts.values() if c != 2)} bad edges)")
-    check(len(block.tris) == 8 and all(len(set(t)) == 3 for t in block.tris),
-          f"the caps are real triangles, not quads with a repeated corner ({len(block.tris)})")
-    check(all(len(set(f)) == 4 for f in block.faces), "and the sides are real quads")
+    check(len(block.tris) == 0 and len(block.faces) == 6 and len(block.verts) == 8,
+          f"a square extruded is a plain box: 6 quads on 8 corners, no fan triangles ({block})")
+    check(all(len(set(f)) == 4 for f in block.faces), "and every face is a real quad")
+    check(len(block.tags.get("cap", ())) == 8, "the edges around both ends are tagged `cap`")
+    check(block.has_uvs(), "and the ends have UVs too, not just the sides")
 
     tapered = solids.extrude(square, depth=1, taper=0.0)
     check(np.allclose(tapered.verts[np.isclose(tapered.verts[:, 2], 1)][:, :2], 0, atol=1e-6),
@@ -145,13 +147,20 @@ def test_profiles_and_solids():
     check(len(ring.faces) == 6 * len(tube.faces), "a radial array goes around")
 
     # limits
+    # (a wavy curve: a straight one would now be thinned to its two ends and be cheap)
     dense = solids.Profile()
-    dense.curve("1 + 0.1 * t", "t", steps=2000)
+    dense.curve("1 + 0.1 * sin(t * 300)", "t", steps=2000)
     check(raises(lambda: solids.revolve(dense, segments=2000), "faces"),
           "a profile and sweep that would make millions of faces is refused")
+    straight = solids.Profile()
+    straight.curve("1 + 0.1 * t", "t", steps=2000)
+    pts, _ = straight.finish()
+    check(len(pts) == 2, f"a 2000-step curve that is really a straight line keeps just its ends ({len(pts)})")
     check(raises(lambda: solids.revolve(solids.Profile().move(-1, 0).line(1, 0)), "negative x"),
           "a revolve profile crossing the axis is refused")
-    check(raises(lambda: solids.Profile().line(1, 1), "move"), "a profile must start with move")
+    opened = solids.Profile().line(0, 0).line(1, 0).line(1, 1).close()
+    check(len(opened.finish()[0]) == 3, "a line with nothing before it starts the outline (so a repeat can open one)")
+    check(raises(lambda: solids.Profile().line(1, 1).move(0, 0), "move"), "a move after the outline has started is refused")
     check(raises(lambda: solids.Profile().move(0, 0).arc(0, 0, 1), "somewhere else"),
           "an arc to the same point is refused")
     check(raises(lambda: solids.Profile().move(0, 0).arc(10, 0, 0.1), "too small"),
@@ -184,7 +193,9 @@ def test_language():
           "the lamp's sliders are read")
     check([n for n, _mode, _ops in shape.parts] == ["shade", "stem", "base"], "and its three parts")
     solid = shape.build()
-    check(len(solid.faces) > 1000, f"the lamp builds ({len(solid.faces):,} faces)")
+    # (the shade's `curve` is a straight line in t, so it is a cone: its 20 steps collapse
+    # to one ring instead of 20 that add nothing, which is why this is not over 1,000)
+    check(len(solid.faces) > 300, f"the lamp builds ({len(solid.faces):,} faces)")
     check(np.isfinite(solid.verts).all(), "with finite vertices")
     height = solid.verts[:, 2].max()
     check(abs(height - 0.34) < 1e-4, f"it is as tall as the parameter says ({height:.4f} m)")
@@ -353,7 +364,7 @@ revolve segments 32
         ("path\n move 0,0,0\n arc 1,1 radius 1\nsweep", "can't be used inside a `path`"),
         ("profile\n move 0,0\n helix radius 1 pitch 1 turns 1\nrevolve", "inside a `profile`"),
         ("profile\n move 0,0\n line 1,0\n close\nrevolve\nbevel", "needs a width"),
-        ("finish\n revolve segments 8", "only bevel and smooth"),
+        ("finish\n revolve segments 8", "only bevel, smooth and normals"),
     ]:
         check(raises(lambda s=source: language.parse(s).build_parts(), wanted),
               f"{wanted!r} is reported")
@@ -370,7 +381,8 @@ part rod
     move 0, 0, 0
     line 0, 0, 0.3 steps 4
   sweep""").build()
-    check(len(divided.verts) == 5 * 3 + 2, f"a path's line can be divided with steps ({len(divided.verts)} verts)")
+    check(len(divided.verts) == 5 * 3, f"a path's line can be divided with steps ({len(divided.verts)} verts: "
+          "5 rings of 3, the ends closed without an extra centre vertex)")
 
 
 CYLINDER = """
@@ -430,7 +442,7 @@ part ring
 def test_closed_sweeps():
     """A sweep along a path that ends where it starts joins into a ring with no end caps."""
     ring = language.parse(RING).build()
-    check(solids.is_closed(ring) and len(ring.tris) == 0,
+    check(solids.is_closed(ring) and not ring.tags.get("cap"),
           f"a ring on a full-turn, zero-pitch helix is one closed loop with no caps ({ring})")
     vol = solids._signed_volume(ring) / 6
     check(abs(vol - 0.01 * math.tau * 0.5) < 0.01 * math.tau * 0.5 * 0.02,
@@ -443,7 +455,8 @@ def test_closed_sweeps():
     check(np.abs(seam - step).max() < 1e-4,
           f"the seam is an ordinary step, not a twist (worst difference {np.abs(seam - step).max():.1e} m)")
     spring = language.parse(RING.replace("pitch 0", "pitch 0.3")).build()
-    check(solids.is_closed(spring) and len(spring.tris) > 0, "a helix that rises still gets its two caps")
+    check(solids.is_closed(spring) and len(spring.tags.get("cap", ())) == 2 * 4,
+          "a helix that rises still gets its two caps (one flat face each)")
     twisted = language.parse(RING.replace("  sweep", "  sweep twist 360")).build()
     check(solids.is_closed(twisted), "a ring with a full twist is still closed")
 

@@ -1,0 +1,21 @@
+# Twisted column: a fluted, rounded square at the foot turns into a circle at the top.
+# One def of u (around) and v (up) gives every point; `surface` makes the mesh.
+param height 0.3 0.1 0.5
+param twist 90 0 360          # degrees the section turns from foot to top
+param bulge 0.01 0 0.03       # how far the middle swells
+param flutes 0.04 0 0.1       # depth of the twelve flutes, as a share of the width
+def rim(a, p) = (abs(cos(a)) ** p + abs(sin(a)) ** p) ** (-1 / p)
+def width(v) = 0.04 + bulge * sin(v * pi)
+def radius(u, v) = rim(u * tau, 4 - 2 * v) * width(v) * (1 + flutes * cos(u * tau * 12))
+def column(u, v) = (radius(u, v) * cos(u * tau + radians(twist) * v), radius(u, v) * sin(u * tau + radians(twist) * v), height * v)
+
+part column
+  surface column along 24     # rows set by hand: enough for a full turn of the twist slider
+
+part bore subtract
+  profile
+    move 0, 0.02
+    line 0.025, 0.02
+    line 0.025, height + 0.01
+    line 0, height + 0.01
+  revolve

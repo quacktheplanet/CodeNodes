@@ -42,10 +42,27 @@ def help(kind=None):
         "mesh": ("Define `float sdf(vec3 p)` — negative inside the surface, positive outside, in "
                  "Blender units. Built with a GPU grid, so keep it a real distance field. Good for "
                  "organic and blended forms; it rounds sharp corners and has no useful UVs."),
-        "shape": ("Not GLSL — the shape language. Declare sliders with `param name default min max`, "
-                  "describe a 2D profile with move/line/arc/curve, then `revolve` or `extrude` it. "
-                  "Any number can be maths. Exact edges, clean quads and real UVs, so this is the "
-                  "one for lamps, bottles, columns, walls and anything turned or extruded."),
+        "shape": ("Not GLSL — the shape language. Declare sliders with `param name default min max` "
+                  "(and worked-out values with `let name = maths`), describe a 2D profile with "
+                  "move/line/arc/curve, then `revolve`, `extrude`, `sweep` or `loft` it, or skip the profile and "
+                  "write `def hull(u, v) = (x, y, z)` then `surface hull` for a skin that morphs as it goes; finish a part with "
+                  "`displace <maths of x, y, z> refine 2` (distance(other) measures to a part above) and `relax 5`; `drape onto other rounds 20` lays a sheet over a part. Any number can "
+                  "be maths. Exact edges, clean quads, flat ends as single faces and real UVs, so this "
+                  "is the one for lamps, bottles, brackets, housings and anything turned or extruded "
+                  "(hard-surface work). Leave `segments`/`steps` out: counts are worked out from "
+                  "`detail` (draft/normal/fine or metres) so small holes stay light and big rims "
+                  "smooth. Place copies with `at (x, y, z), …` and `mirror x`. Name a profile corner "
+                  "with `as lip` and bevel only those edges under `finish`: `bevel lip 0.002`, "
+                  "`bevel cut 0.0008` (hole rims), `bevel body top 0.001`. For fillets that show "
+                  "everywhere (the browser too), put `round 0.004` or `chamfer 0.002` after a profile "
+                  "point, and `extrude 0.02 round 0.003` to round both end outlines. `noise(x, y, z)` "
+                  "(0..1) and `voronoi(x, y, z)` in a `curve` add knurling, wear or rock faces that "
+                  "match number for number everywhere. `def polar(r, a) = (r * cos(a), r * sin(a))` "
+                  "names maths (a point body is a curve: `follow` it); `spline (x, y), ...` goes "
+                  "smoothly through points; `repeat k n` runs the indented lines n times (gear teeth). "
+                  "`shape_to_nodes(name)` hands a shape over as "
+                  "native Geometry Nodes (sliders on the modifier, no add-on needed). Check the readout: genus is "
+                  "the number of holes through, so a part with 6 bolt holes and a bore reads genus 7."),
         "particles": ("Define `void spawn(inout Particle p)` and `void update(inout Particle p, "
                       "float dt)`. Particle has position, velocity, age, life, seed. Ageing and "
                       "respawning happen for you. Shade with the `speed` attribute, not `velocity` "
@@ -65,6 +82,9 @@ def help(kind=None):
         "how": guides if kind is None else {kind: guides.get(kind, "unknown kind")},
         "helpers": helpers,
         "shape_language": {
+            "statements": ["param", "let", "detail", "part", "profile", "path", "finish"],
+            "bevel_names": dict(shapes.language.SELECTORS),
+            "detail": dict(shapes.language.DETAIL_PRESETS, classic="the old fixed counts (48 / 12 / 24)"),
             "commands": sorted(shapes.KEYWORDS),
             "keywords": {k: list(v) for k, v in sorted(shapes.KEYWORDS.items()) if v},
             "functions": sorted(shapes.expr.FUNCTIONS) if hasattr(shapes, "expr") else [],
@@ -105,6 +125,10 @@ def bake(name, frame_start=None, frame_end=None):
 
 def bake_to_nodes(name):
     return api.bake_to_nodes(name)
+
+
+def shape_to_nodes(name):
+    return api.shape_to_nodes(name)
 
 
 def scene():

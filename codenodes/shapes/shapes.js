@@ -7,7 +7,8 @@
  *   const shape = CodeShapes.parse(source);
  *   const parts = shape.buildParts({ height: 0.4 });   // [{name, mode, solid}]
  *   const solid = shape.build({ height: 0.4 });        // every part joined
- *   // solid.verts: Float64Array xyz (Z up), solid.quads / solid.tris: Int32Array
+ *   // solid.verts: Float64Array xyz (Z up), solid.quads / solid.tris: Int32Array,
+ *   // solid.ngons: [Int32Array] (flat ends); CodeShapes.triangulate(verts, poly) fills one
  *
  * Like the Python, it never runs code: expressions are parsed by hand and only numbers,
  * the names in scope and the functions below can appear. Booleans and bevels need
@@ -24,6 +25,7 @@ class ShapeError extends ExprError {}
 
 const isArr = (v) => v instanceof Float64Array;
 function map1(a, f) {
+  if (a instanceof Point) throw new ExprError(POINT_MATHS);
   if (!isArr(a)) return f(a);
   const out = new Float64Array(a.length);
   for (let i = 0; i < a.length; i++) out[i] = f(a[i]);
@@ -31,6 +33,7 @@ function map1(a, f) {
 }
 function mapN(args, f) {
   let n = -1;
+  for (const a of args) if (a instanceof Point) throw new ExprError(POINT_MATHS);
   for (const a of args) if (isArr(a)) {
     if (n >= 0 && a.length !== n) throw new ExprError(`values of different lengths (${n} and ${a.length})`);
     n = a.length;
@@ -67,13 +70,47 @@ const FN = {
     return t * t * (3 - 2 * t);
   }],
   radians: [1, (d) => d * Math.PI / 180], degrees: [1, (r) => r * 180 / Math.PI],
+  fract: [1, (x) => x - Math.floor(x)], step: [2, (edge, x) => (x >= edge ? 1 : 0)],
+  noise: [[1, 3], (x, y = 0, z = 0) => valueNoise(x, y, z)], voronoi: [[1, 3], (x, y = 0, z = 0) => voronoiF1(x, y, z)],
 };
+// noise: the same uint32 hash, fade and lattice as expr.py (and ExpressNode's reference)
+function hashU32(parts) {
+  let h = 0x9E3779B1 >>> 0;
+  for (const p of parts) { h = Math.imul((h ^ (p >>> 0)) >>> 0, 0x85EBCA77) >>> 0; h = (h ^ (h >>> 13)) >>> 0; }
+  h = Math.imul((h ^ (h >>> 15)) >>> 0, 0xC2B2AE3D) >>> 0;
+  return (h ^ (h >>> 13)) >>> 0;
+}
+const hash01 = (...parts) => hashU32(parts) / 4294967296;
+const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+function valueNoise(x, y, z) {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  const ux = fade(x - ix), uy = fade(y - iy), uz = fade(z - iz);
+  const c = (dx, dy, dz) => hash01(ix + dx, iy + dy, iz + dz, 0, 0);
+  const lerp = (a, b, w) => a + (b - a) * w;
+  const x00 = lerp(c(0, 0, 0), c(1, 0, 0), ux), x10 = lerp(c(0, 1, 0), c(1, 1, 0), ux);
+  const x01 = lerp(c(0, 0, 1), c(1, 0, 1), ux), x11 = lerp(c(0, 1, 1), c(1, 1, 1), ux);
+  return lerp(lerp(x00, x10, uy), lerp(x01, x11, uy), uz);
+}
+function voronoiF1(x, y, z) {
+  const bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
+  let best = Infinity;
+  for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) for (const dz of [-1, 0, 1]) {
+    const cx = bx + dx, cy = by + dy, cz = bz + dz;
+    const ex = x - (cx + hash01(cx, cy, cz, 0)), ey = y - (cy + hash01(cy, cz, cx, 0)), ez = z - (cz + hash01(cz, cx, cy, 0));
+    best = Math.min(best, Math.sqrt(ex * ex + ey * ey + ez * ez));
+  }
+  return best;
+}
 const CONSTANTS = { pi: Math.PI, tau: 2 * Math.PI, e: Math.E };
+// a point made by maths: (x, y) or (x, y, z); pick a coordinate with [0], [1], [2]
+class Point { constructor(v) { this.v = v; } }
+const POINT_MATHS = "a point (x, y) can't be used in arithmetic or a function: pick one coordinate with [0], [1] or [2]";
+const MAX_DEPTH = 32;
 const WORDS = new Set(["if", "else", "and", "or", "not", "in", "is", "lambda", "for"]);
 
 function tokens(text) {
   const out = [];
-  const re = /\s*(?:(\d[\d_]*\.?[\d_]*(?:[eE][+-]?\d+)?|\.\d[\d_]*(?:[eE][+-]?\d+)?)|([A-Za-z_]\w*)|(\*\*|\/\/|<=|>=|==|!=|[-+*\/%<>(),]))/y;
+  const re = /\s*(?:(\d[\d_]*\.?[\d_]*(?:[eE][+-]?\d+)?|\.\d[\d_]*(?:[eE][+-]?\d+)?)|([A-Za-z_]\w*)|(\*\*|\/\/|<=|>=|==|!=|[-+*\/%<>(),\[\]]))/y;
   let at = 0;
   while (at < text.length) {
     if (/^\s*$/.test(text.slice(at))) break;
@@ -158,8 +195,21 @@ function compile(text) {
     return power();
   }
   function power() {
-    const base = atom();
-    if (isOp("**")) { i++; const ex = factor(); return (s) => mapN([base(s), ex(s)], Math.pow); }
+    let base = atom();
+    while (isOp("[")) {                      // rim(t)[0]: one coordinate of a point
+      i++;
+      const t = toks[i++];
+      if (!t || t.k !== "num" || !Number.isInteger(t.v) || !isOp("]")) bad("pick a coordinate with [0], [1] or [2]");
+      i++;
+      const from = base, idx = t.v;
+      base = (s) => {
+        const v = from(s);
+        if (!(v instanceof Point)) throw new ExprError(`only a point can be picked from with [${idx}] (in '${text}')`);
+        if (idx >= v.v.length) throw new ExprError(`that point has ${v.v.length} coordinates, so [${idx}] isn't one (in '${text}')`);
+        return v.v[idx];
+      };
+    }
+    if (isOp("**")) { i++; const b = base, ex = factor(); return (s) => mapN([b(s), ex(s)], Math.pow); }
     return base;
   }
   function atom() {
@@ -168,6 +218,14 @@ function compile(text) {
     if (t.k === "num") { const v = t.v; return () => v; }
     if (t.k === "op" && t.v === "(") {
       const inner = expr();
+      if (isOp(",")) {                       // a point: (x, y) or (x, y, z)
+        const parts = [inner];
+        while (isOp(",")) { i++; if (isOp(")")) break; parts.push(expr()); }
+        if (!isOp(")")) bad("a bracket is not closed");
+        i++;
+        if (parts.length < 2 || parts.length > 3) throw new ExprError(`a point has two or three coordinates (in '${text}')`);
+        return (s) => new Point(parts.map((f) => { const v = f(s); if (v instanceof Point) throw new ExprError(`${POINT_MATHS} (in '${text}')`); return v; }));
+      }
       if (!isOp(")")) bad("a bracket is not closed");
       i++;
       return inner;
@@ -187,7 +245,20 @@ function compile(text) {
         if (!isOp(")")) bad("a function call is not closed");
         i++;
         const entry = FN[t.v];
-        if (!entry) throw new ExprError(`unknown function '${t.v}'. Available: ${Object.keys(FN).sort().join(", ")}`);
+        if (!entry) {                        // a def: its body, with its inputs bound to the arguments
+          const name = t.v;
+          return (s) => {
+            const d = s._defs && Object.prototype.hasOwnProperty.call(s._defs, name) ? s._defs[name] : null;
+            if (!d) throw new ExprError(`unknown function '${name}'. Available: ${Array.from(new Set(Object.keys(FN).concat(Object.keys(s._defs || {})))).sort().join(", ")}`);
+            if (args.length !== d.params.length)
+              throw new ExprError(`${name} takes ${d.params.length} input${d.params.length !== 1 ? "s" : ""} (${d.params.join(", ")}), got ${args.length} in '${text}'`);
+            const depth = s._depth || 0;
+            if (depth >= MAX_DEPTH) throw new ExprError(`${name} calls itself (or goes ${MAX_DEPTH} calls deep), which never finishes`);
+            const inner = Object.assign({}, s, { _depth: depth + 1 });
+            d.params.forEach((prm, k) => { inner[prm] = args[k](s); });
+            return compiledFn(d.body)(inner);
+          };
+        }
         const [arity, f] = entry;
         const [lo, hi] = Array.isArray(arity) ? arity : [arity, arity];
         if (args.length < lo || args.length > hi) throw new ExprError(`${t.v}: takes ${lo === hi ? lo : lo + " to " + hi} arguments, got ${args.length}`);
@@ -208,6 +279,22 @@ function compile(text) {
 }
 
 const compiled = new Map();
+function compiledFn(text) {
+  let fn = compiled.get(text);
+  if (!fn) { fn = compile(text); compiled.set(text, fn); }
+  return fn;
+}
+// `name(a, b) = body` (or `name(a, b): body`) -> {name, params, body}
+function parseDef(text) {
+  const m = /^\s*([A-Za-z_]\w*)\s*\(([^)]*)\)\s*[=:]\s*(.+)$/.exec(text);
+  if (!m) throw new ExprError("def gives maths a name: `def bump(x, w) = exp(-(x / w) ** 2)`, or a point: `def rim(t) = (0.05 * cos(t * tau), 0.05 * sin(t * tau))`");
+  const name = m[1], params = m[2].split(",").map((p) => p.trim()).filter(Boolean), body = m[3].trim();
+  for (const prm of params) if (!/^[A-Za-z_]\w*$/.test(prm)) throw new ExprError(`'${prm}' is not a usable name for an input of ${name}`);
+  if (new Set(params).size !== params.length) throw new ExprError(`${name} names an input twice`);
+  if (name in FN) throw new ExprError(`'${name}' is already a function`);
+  compiledFn(body);
+  return { name, params, body };
+}
 function evaluate(source, scope) {
   if (typeof source === "number" || isArr(source)) return source;
   const text = String(source).trim();
@@ -218,6 +305,7 @@ function evaluate(source, scope) {
 }
 function number(source, scope, name = "value") {
   const v = evaluate(source, scope);
+  if (v instanceof Point) throw new ExprError(`${name} is a point, not a number: pick one coordinate with [0] or [1]`);
   if (isArr(v)) throw new ExprError(`${name} must be a single number, got ${v.length} values`);
   if (!isFinite(v)) throw new ExprError(`${name} came out as ${v} — check the maths`);
   return v;
@@ -240,22 +328,203 @@ const broadcast = (v, n) => (isArr(v) ? v : new Float64Array(n).fill(v));
 // ---- solids -------------------------------------------------------------------------------
 
 const MAX_POINTS = 100000, MAX_FACES = 2000000;
+const CORNER_ANGLE = 25 * Math.PI / 180;
+const COLLINEAR = 1e-7, DENSE = 1024;
 const dist2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const f32 = (arr) => { for (let i = 0; i < arr.length; i++) arr[i] = Math.fround(arr[i]); return arr; };
+const range = (n, offset = 0) => Array.from({ length: n }, (_, k) => k + offset);
+
+// how many straight pieces an arc of `radius` through `span` radians needs to stay within `tolerance`
+function circleSteps(radius, span, tolerance, minimum = 2, multiple = 1, maximum = 4096) {
+  radius = Math.abs(radius); span = Math.abs(span);
+  let n;
+  if (radius <= 0 || tolerance <= 0 || span <= 0) n = minimum;
+  else {
+    const c = 1 - tolerance / radius;
+    const step = c <= -1 ? Math.PI : 2 * Math.acos(Math.min(1, c));
+    n = Math.max(minimum, Math.ceil(span / Math.max(step, 1e-9) - 1e-9));
+  }
+  n = Math.ceil(n / multiple) * multiple;
+  return Math.min(Math.max(n, minimum), maximum);
+}
+function revolveSegments(points, degrees, tolerance) {
+  let radius = 0;
+  for (const p of points) radius = Math.max(radius, p[0]);
+  if (!points.length) radius = 0;
+  const span = Math.abs(degrees) * Math.PI / 180;
+  if (span >= 2 * Math.PI - 1e-6) return circleSteps(radius, 2 * Math.PI, tolerance, 8, 4, 256);
+  return circleSteps(radius, span, tolerance, Math.max(2, Math.ceil(8 * span / (2 * Math.PI))), 1, 256);
+}
+// Douglas–Peucker with a stack: indices of the points to keep
+function simplify(pts, tolerance) {
+  const n = pts.length, keep = new Uint8Array(n);
+  if (!n) return [];
+  keep[0] = keep[n - 1] = 1;
+  const stack = [[0, n - 1]];
+  while (stack.length) {
+    const [i, j] = stack.pop();
+    if (j <= i + 1) continue;
+    const a = pts[i], b = pts[j], dim = a.length;
+    const ab = a.map((v, k) => b[k] - v);
+    let length2 = 0;
+    for (let k = 0; k < dim; k++) length2 += ab[k] * ab[k];
+    let best = -1, bestD = -Infinity;
+    const ds = new Float64Array(j - i - 1);
+    for (let m = i + 1; m < j; m++) {
+      const p = pts[m];
+      let t = 0;
+      if (length2 >= 1e-30) {
+        let dot = 0;
+        for (let k = 0; k < dim; k++) dot += (p[k] - a[k]) * ab[k];
+        t = Math.min(Math.max(dot / length2, 0), 1);
+      }
+      let d2 = 0;
+      for (let k = 0; k < dim; k++) { const q = length2 < 1e-30 ? p[k] - a[k] : p[k] - (a[k] + t * ab[k]); d2 += q * q; }
+      const d = Math.sqrt(d2);
+      ds[m - i - 1] = d;
+      if (d > bestD) bestD = d;
+    }
+    // the first of the (near-)furthest points, as solids.simplify picks it
+    const near = bestD * (1 - 1e-9) - 1e-15;
+    for (let m = i + 1; m < j; m++) if (ds[m - i - 1] >= near) { best = m; break; }
+    if (bestD > tolerance) { keep[best] = 1; stack.push([i, best]); stack.push([best, j]); }
+  }
+  const out = [];
+  for (let k = 0; k < n; k++) if (keep[k]) out.push(k);
+  return out;
+}
+function evalColumns(exprs, scope, t) {
+  const names = Object.assign({}, scope || {}, { t });
+  return exprs.map((e) => broadcast(evaluate(e, names), t.length));
+}
+function adaptiveT(exprs, scope, tolerance, dense = DENSE) {
+  const t = linspace(0, 1, dense + 1);
+  const cols = evalColumns(exprs, scope, t);
+  const pts = Array.from(t, (_, k) => cols.map((c) => c[k]));
+  for (const p of pts) for (const v of p) if (!isFinite(v)) throw new ExprError("the curve produced values that are not finite — check the maths");
+  return Float64Array.from(simplify(pts, tolerance).map((k) => t[k]));
+}
+
+// a centripetal Catmull-Rom spline through `points` (2D or 3D) at each t in 0..1, each span
+// taking an equal share of t, with a mirrored point added at each end (solids.spline_at)
+function splineAt(points, ts) {
+  const d = points[0].length, m = points.length - 1;
+  const first = points[0].map((v, k) => 2 * v - points[1][k]);
+  const last = points[m].map((v, k) => 2 * v - points[m - 1][k]);
+  const P = [first].concat(points, [last]);
+  return Array.from(ts, (t) => {
+    const s = Math.min(Math.max(t * m, 0), m);
+    const seg = Math.min(Math.floor(s), m - 1), u = s - seg;
+    return splineSpan(P[seg], P[seg + 1], P[seg + 2], P[seg + 3], u, d);
+  });
+}
+function splineSpan(p0, p1, p2, p3, u, d) {
+  const knot = (a, b) => { let q = 0; for (let k = 0; k < d; k++) { const e = b[k] - a[k]; q += e * e; } return Math.sqrt(Math.max(Math.sqrt(q), 1e-12)); };
+  const t1 = knot(p0, p1), t2 = t1 + knot(p1, p2), t3 = t2 + knot(p2, p3);
+  const tt = t1 + u * (t2 - t1);
+  const lerp = (a, b, ta, tb) => { const w = (tt - ta) / (tb - ta); return a.map((v, k) => v + (b[k] - v) * w); };
+  const a1 = lerp(p0, p1, 0, t1), a2 = lerp(p1, p2, t1, t2), a3 = lerp(p2, p3, t2, t3);
+  const b1 = lerp(a1, a2, 0, t2), b2 = lerp(a2, a3, t1, t3);
+  return lerp(b1, b2, t1, t2);
+}
+function splineAdaptive(ctrl, tolerance, dense = DENSE) {
+  const t = linspace(0, 1, dense + 1);
+  const pts = splineAt(ctrl, t);
+  for (const p of pts) for (const v of p) if (!isFinite(v)) throw new ExprError("the spline produced values that are not finite");
+  return Float64Array.from(simplify(pts, tolerance).map((k) => t[k]));
+}
 
 class Profile {
-  constructor() { this.points = []; this.hard = []; this.closed = false; }
-  move(x, y) {
+  constructor() { this.points = []; this.hard = []; this.names = []; this.mods = []; this.closed = false; this.keep = false; this.chosen = null; }
+  _mod(corner) { while (this.mods.length < this.points.length - 1) this.mods.push(null); this.mods.push(corner); }
+  move(x, y, name = null, corner = null) {
     if (this.points.length) throw new ExprError("'move' can only start a profile; use line, arc or curve after that");
-    this.points.push([x, y]); this.hard.push(true); return this;
+    this.points.push([x, y]); this.hard.push(true); this.names.push(name); this._mod(corner); return this;
   }
   _here(what) {
     if (!this.points.length) throw new ExprError(`'${what}' needs a starting point: put a 'move' first`);
     return this.points[this.points.length - 1];
   }
-  line(x, y) { this._here("line"); this.points.push([x, y]); this.hard.push(true); return this; }
-  arc(x, y, radius, steps = 16, clockwise = false) {
+  // with nothing before it, a line starts the outline (so a repeat can open a profile)
+  line(x, y, name = null, corner = null) { this.points.push([x, y]); this.hard.push(true); this.names.push(name); this._mod(corner); return this; }
+  spline(points, steps = null, name = null, t = null, tolerance = null) {
+    const ctrl = (this.points.length ? [this.points[this.points.length - 1]] : []).concat(points);
+    if (ctrl.length < 2) throw new ExprError("a spline needs at least two points to pass through");
+    if (t === null || t === undefined) {
+      if (steps === null || steps === undefined) t = splineAdaptive(ctrl, tolerance || 0);
+      else t = linspace(0, 1, Math.max(1, Math.trunc(steps)) + 1);
+    }
+    this.chosen = t;
+    const pts = splineAt(ctrl, t);
+    for (const q of pts) if (!isFinite(q[0]) || !isFinite(q[1])) throw new ExprError("the spline produced values that are not finite");
+    for (let k = this.points.length ? 1 : 0; k < t.length; k++) {
+      this.points.push([pts[k][0], pts[k][1]]); this.hard.push(k === t.length - 1 || k === 0); this.names.push(k === t.length - 1 ? name : null);
+    }
+    return this;
+  }
+  // `round r` corners become arcs tangent to both runs, `chamfer d` corners a straight cut (solids.apply_corners)
+  applyCorners(stepsFor = null) {
+    const mods = this.mods.concat(new Array(Math.max(0, this.points.length - this.mods.length)).fill(null));
+    if (!mods.some(Boolean)) return this;
+    let pts = [], hard = [], names = [], mm = [];
+    this.points.forEach((p, k) => {
+      if (pts.length && dist2(p, pts[pts.length - 1]) <= 1e-9) {
+        const e = pts.length - 1;
+        hard[e] = hard[e] || this.hard[k]; names[e] = names[e] || this.names[k]; mm[e] = mm[e] || mods[k];
+        return;
+      }
+      pts.push(p); hard.push(this.hard[k]); names.push(this.names[k]); mm.push(mods[k]);
+    });
+    if (this.closed && pts.length > 1 && dist2(pts[0], pts[pts.length - 1]) <= 1e-9) {
+      pts.pop(); hard.pop(); const nm = names.pop(); names[0] = names[0] || nm; const md = mm.pop(); mm[0] = mm[0] || md;
+    }
+    const n = pts.length, cut = new Array(n).fill(0), info = new Array(n).fill(null);
+    mm.forEach((md, i) => {
+      if (!md) return;
+      const [kind, size, line] = md;
+      if (!this.closed && (i === 0 || i === n - 1)) throw new ExprError(`line ${lineOf(line)}: \`${kind}\` needs a corner, but this is the end of an open profile`);
+      const a = pts[(i - 1 + n) % n], b = pts[(i + 1) % n];
+      const ax = pts[i][0] - a[0], ay = pts[i][1] - a[1], bx = b[0] - pts[i][0], by = b[1] - pts[i][1];
+      const la = Math.sqrt(ax * ax + ay * ay), lb = Math.sqrt(bx * bx + by * by);
+      const ua = [ax / la, ay / la], ub = [bx / lb, by / lb];
+      const turn = Math.acos(Math.min(1, Math.max(-1, ua[0] * ub[0] + ua[1] * ub[1])));
+      if (turn < 1e-6) throw new ExprError(`line ${lineOf(line)}: \`${kind}\` needs a corner, but the outline runs straight on here`);
+      if (turn > Math.PI - 1e-6) throw new ExprError(`line ${lineOf(line)}: the outline doubles back here, so there is no corner to ${kind}`);
+      if (size <= 0) throw new ExprError(`line ${lineOf(line)}: ${kind} needs a size above 0`);
+      cut[i] = kind === "round" ? size * Math.tan(turn / 2) : size;
+      info[i] = [kind, size, line, ua, ub, turn, ua[0] * ub[1] - ua[1] * ub[0]];
+    });
+    for (let i = 0; i < (this.closed ? n : n - 1); i++) {
+      const j = (i + 1) % n, length = dist2(pts[i], pts[j]);
+      if (cut[i] + cut[j] > length * (1 + 1e-9) + 1e-12) {
+        const [big, other] = cut[i] >= cut[j] ? [i, j] : [j, i];
+        const [kind, size, line] = info[big];
+        const also = info[other] ? ` beside the ${info[other][0]} on line ${lineOf(info[other][2])}` : "";
+        throw new ExprError(`line ${lineOf(line)}: ${kind} ${size} doesn't fit${also}: it needs ${(cut[i] + cut[j]).toPrecision(4)} of a straight run only ${length.toPrecision(4)} long`);
+      }
+    }
+    const outP = [], outH = [], outN = [];
+    for (let i = 0; i < n; i++) {
+      if (!info[i]) { outP.push(pts[i]); outH.push(hard[i]); outN.push(names[i]); continue; }
+      const [kind, size, line, ua, ub, turn, side] = info[i], t = cut[i];
+      const q1 = [pts[i][0] - ua[0] * t, pts[i][1] - ua[1] * t], q2 = [pts[i][0] + ub[0] * t, pts[i][1] + ub[1] * t];
+      if (kind === "chamfer") { outP.push(q1, q2); outH.push(true, true); outN.push(names[i], names[i]); continue; }
+      let steps = stepsFor ? stepsFor(line, size, turn) : null;
+      if (steps === null || steps === undefined) steps = Math.ceil(turn / (Math.PI / 2) * 6);
+      steps = Math.max(2, Math.trunc(steps));
+      const bx = ub[0] - ua[0], by = ub[1] - ua[1], bl = Math.sqrt(bx * bx + by * by), reach = size / Math.cos(turn / 2);
+      const c = [pts[i][0] + bx / bl * reach, pts[i][1] + by / bl * reach];
+      const a0 = Math.atan2(q1[1] - c[1], q1[0] - c[0]), sweep = side > 0 ? turn : -turn;
+      const arc = [q1];
+      for (let k = 1; k < steps; k++) arc.push([c[0] + size * Math.cos(a0 + sweep * k / steps), c[1] + size * Math.sin(a0 + sweep * k / steps)]);
+      arc.push(q2);
+      for (const q of arc) { outP.push(q); outH.push(false); outN.push(names[i]); }
+    }
+    this.points = outP; this.hard = outH; this.names = outN; this.mods = outP.map(() => null);
+    return this;
+  }
+  arc(x, y, radius, steps = 16, clockwise = false, name = null, tolerance = null) {
     const [x0, y0] = this._here("arc");
     const dx = x - x0, dy = y - y0, span = Math.hypot(dx, dy);
     if (span < 1e-12) throw new ExprError("an arc needs to end somewhere else than it starts");
@@ -269,43 +538,126 @@ class Profile {
     let a1 = Math.atan2(y - cy, x - cx);
     if (clockwise && a1 > a0) a1 -= 2 * Math.PI;
     if (!clockwise && a1 < a0) a1 += 2 * Math.PI;
+    if (steps === null || steps === undefined) steps = circleSteps(radius, a1 - a0, tolerance || 0);
     steps = Math.max(2, Math.trunc(steps));
+    this.chosen = steps;
     const r = Math.abs(radius);
     for (let k = 1; k <= steps; k++) {
       const a = a0 + (a1 - a0) * k / steps;
       this.points.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
-      this.hard.push(k === steps);
+      this.hard.push(k === steps); this.names.push(k === steps ? name : null);
     }
     return this;
   }
-  curve(xExpr, yExpr, steps = 24, scope = null) {
-    steps = Math.max(1, Math.trunc(steps));
-    const t = linspace(0, 1, steps + 1);
+  curve(xExpr, yExpr, steps = 24, scope = null, name = null, t = null, tolerance = null) {
+    if (t === null || t === undefined) {
+      if (steps === null || steps === undefined) t = adaptiveT([xExpr, yExpr], scope, tolerance || 0);
+      else t = linspace(0, 1, Math.max(1, Math.trunc(steps)) + 1);
+    }
+    this.chosen = t;
     const names = Object.assign({}, scope || {}, { t });
     const xs = broadcast(evaluate(xExpr, names), t.length), ys = broadcast(evaluate(yExpr, names), t.length);
     for (let k = 0; k < t.length; k++)
       if (!isFinite(xs[k]) || !isFinite(ys[k])) throw new ExprError("the curve produced values that are not finite — check the maths");
-    if (!this.points.length) { this.points.push([xs[0], ys[0]]); this.hard.push(true); }
-    for (let k = 1; k < t.length; k++) { this.points.push([xs[k], ys[k]]); this.hard.push(k === t.length - 1); }
+    if (!this.points.length) { this.points.push([xs[0], ys[0]]); this.hard.push(true); this.names.push(null); }
+    for (let k = 1; k < t.length; k++) {
+      this.points.push([xs[k], ys[k]]); this.hard.push(k === t.length - 1); this.names.push(k === t.length - 1 ? name : null);
+    }
     return this;
   }
   close() { this.closed = true; return this; }
-  finish() {
+  finish() { return this.finishFull().points; }
+  // {points, sharp, names, dropped}: repeats removed, and points on a straight line between
+  // their neighbours dropped (they trace nothing new when swept)
+  finishFull() {
     if (this.points.length < 2) throw new ExprError("a profile needs at least two points");
-    const pts = [this.points[0]], hard = [this.hard[0]];
+    const namesIn = this.names.length === this.points.length ? this.names : this.points.map(() => null);
+    let pts = [this.points[0]], hard = [this.hard[0]], names = [namesIn[0]];
     for (let i = 1; i < this.points.length; i++) {
-      if (dist2(this.points[i], pts[pts.length - 1]) > 1e-9) { pts.push(this.points[i]); hard.push(this.hard[i]); }
-      else if (this.hard[i]) hard[hard.length - 1] = true;
+      if (dist2(this.points[i], pts[pts.length - 1]) > 1e-9) { pts.push(this.points[i]); hard.push(this.hard[i]); names.push(namesIn[i]); }
+      else {
+        if (this.hard[i]) hard[hard.length - 1] = true;
+        if (namesIn[i] && !names[names.length - 1]) names[names.length - 1] = namesIn[i];
+      }
     }
-    if (this.closed && dist2(pts[0], pts[pts.length - 1]) < 1e-9) { pts.pop(); hard.pop(); }
+    if (this.closed && dist2(pts[0], pts[pts.length - 1]) < 1e-9) {
+      pts.pop(); hard.pop(); const nm = names.pop();
+      if (nm && !names[0]) names[0] = nm;
+    }
     if (pts.length < 2) throw new ExprError("a profile needs at least two points that aren't in the same place");
     if (pts.length > MAX_POINTS) throw new ExprError(`that profile has ${pts.length} points; keep it under ${MAX_POINTS}`);
-    return pts;
+    let dropped = 0;
+    this.keptIdx = range(pts.length);
+    if (!this.keep && pts.length >= 3) {
+      let idx = dropCollinear(pts, names, this.closed);
+      const plan = this.plannedKeep;
+      if (plan && (!plan.length || Math.max(...plan) < pts.length)) {
+        // drop only what the plan dropped and is still on a straight line now (solids.finish_full)
+        const planned = new Set(plan), now = new Set(idx);
+        idx = range(pts.length).filter((i) => planned.has(i) || now.has(i));
+      }
+      this.keptIdx = idx.slice();
+      dropped = pts.length - idx.length;
+      if (dropped) { pts = idx.map((i) => pts[i]); hard = idx.map((i) => hard[i]); names = idx.map((i) => names[i]); }
+    }
+    return { points: pts, sharp: corners(pts, hard, this.closed), names, dropped };
   }
 }
 
+function onSegment(a, p, b, tol) {
+  const abx = b[0] - a[0], aby = b[1] - a[1], length2 = abx * abx + aby * aby;
+  if (length2 < 1e-30) return false;
+  const t = ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / length2;
+  if (t <= 0 || t >= 1) return false;
+  const dx = p[0] - (a[0] + t * abx), dy = p[1] - (a[1] + t * aby);
+  return Math.sqrt(dx * dx + dy * dy) <= tol;
+}
+function dropCollinear(points, names, closed) {
+  const n = points.length;
+  let size = 0;
+  for (let k = 0; k < 2; k++) {
+    let lo = Infinity, hi = -Infinity;
+    for (const p of points) { lo = Math.min(lo, p[k]); hi = Math.max(hi, p[k]); }
+    size = Math.max(size, hi - lo);
+  }
+  const tol = COLLINEAR * (size || 1);
+  let keep = range(n);
+  for (let pass = 0; pass < n; pass++) {
+    const m = keep.length;
+    if (m <= (closed ? 3 : 2)) break;
+    const out = [];
+    let removed = false;
+    for (let k = 0; k < m; k++) {
+      const i = keep[k];
+      if ((!closed && (k === 0 || k === m - 1)) || names[i]) { out.push(i); continue; }
+      const prev = out.length ? out[out.length - 1] : keep[(k - 1 + m) % m];
+      const nxt = keep[(k + 1) % m];
+      if (onSegment(points[prev], points[i], points[nxt], tol)) { removed = true; continue; }
+      out.push(i);
+    }
+    keep = out;
+    if (!removed) break;
+  }
+  return keep;
+}
+function corners(points, hard, closed) {
+  const n = points.length, sharp = new Array(n).fill(false);
+  for (let i = 0; i < n; i++) {
+    if (!hard[i]) continue;
+    const prev = (i > 0 || closed) ? points[(i - 1 + n) % n] : null;
+    const nxt = (i < n - 1 || closed) ? points[(i + 1) % n] : null;
+    if (!prev || !nxt) { sharp[i] = true; continue; }
+    const ax = points[i][0] - prev[0], ay = points[i][1] - prev[1], bx = nxt[0] - points[i][0], by = nxt[1] - points[i][1];
+    const na = Math.sqrt(ax * ax + ay * ay), nb = Math.sqrt(bx * bx + by * by);
+    if (na < 1e-12 || nb < 1e-12) continue;
+    const cosine = (ax / na) * (bx / nb) + (ay / na) * (by / nb);
+    sharp[i] = Math.acos(Math.min(1, Math.max(-1, cosine))) > CORNER_ANGLE;
+  }
+  return sharp;
+}
+
 class Path {
-  constructor() { this.points = []; }
+  constructor() { this.points = []; this.chosen = null; }
   move(x, y, z) {
     if (this.points.length) throw new ExprError("'move' can only start a path");
     this.points.push([x, y, z]); return this;
@@ -320,15 +672,29 @@ class Path {
     }
     return this;
   }
-  curve(xe, ye, ze, steps = 32, scope = null) {
-    steps = Math.max(1, Math.trunc(steps));
-    const t = linspace(0, 1, steps + 1);
-    const names = Object.assign({}, scope || {}, { t });
-    const cols = [xe, ye, ze].map((e) => broadcast(evaluate(e, names), t.length));
+  curve(xe, ye, ze, steps = 32, scope = null, t = null, tolerance = null) {
+    if (t === null || t === undefined) {
+      if (steps === null || steps === undefined) t = adaptiveT([xe, ye, ze], scope, tolerance || 0);
+      else t = linspace(0, 1, Math.max(1, Math.trunc(steps)) + 1);
+    }
+    this.chosen = t;
+    const cols = evalColumns([xe, ye, ze], scope, t);
     for (let k = 0; k < t.length; k++)
       if (!isFinite(cols[0][k]) || !isFinite(cols[1][k]) || !isFinite(cols[2][k]))
         throw new ExprError("the path produced values that are not finite — check the maths");
     for (let k = this.points.length ? 1 : 0; k < t.length; k++) this.points.push([cols[0][k], cols[1][k], cols[2][k]]);
+    return this;
+  }
+  spline(points, steps = null, t = null, tolerance = null) {
+    const ctrl = (this.points.length ? [this.points[this.points.length - 1]] : []).concat(points);
+    if (ctrl.length < 2) throw new ExprError("a spline needs at least two points to pass through");
+    if (t === null || t === undefined) {
+      if (steps === null || steps === undefined) t = splineAdaptive(ctrl, tolerance || 0);
+      else t = linspace(0, 1, Math.max(1, Math.trunc(steps)) + 1);
+    }
+    this.chosen = t;
+    const pts = splineAt(ctrl, t);
+    for (let k = this.points.length ? 1 : 0; k < t.length; k++) this.points.push(pts[k].slice());
     return this;
   }
   helix(radius, pitch, turns, steps = null, start = 0) {
@@ -351,21 +717,66 @@ class Path {
   }
 }
 
-// A mesh: verts as flat xyz, quads (4 per face) and tris (3 per face), kept apart like the
-// Python so the polygon order — quads, then caps — is the same.
+// A mesh: verts as flat xyz, quads (4 per face), tris (3 per face) and n-gons (flat ends),
+// kept apart like the Python so the polygon order — quads, triangles, n-gons — is the same.
+// `tagNames` are the edge names it carries (for checking a part's own bevels).
 class Solid {
-  constructor(verts, quads, tris) {
+  constructor(verts, quads, tris, ngons, tagNames) {
     this.verts = f32(Float64Array.from(verts));
     this.quads = Int32Array.from(quads || []);
     this.tris = Int32Array.from(tris || []);
+    this.ngons = (ngons || []).map((g) => Int32Array.from(g));
+    this.tagNames = new Set(tagNames || []);
   }
-  get empty() { return this.quads.length === 0 && this.tris.length === 0; }
+  get empty() { return this.quads.length === 0 && this.tris.length === 0 && this.ngons.length === 0; }
+  get faceCount() { return this.quads.length / 4 + this.tris.length / 3 + this.ngons.length; }
   polygons() {
     const out = [];
     for (let i = 0; i < this.quads.length; i += 4) out.push([this.quads[i], this.quads[i + 1], this.quads[i + 2], this.quads[i + 3]]);
     for (let i = 0; i < this.tris.length; i += 3) out.push([this.tris[i], this.tris[i + 1], this.tris[i + 2]]);
+    for (const g of this.ngons) out.push(Array.from(g));
     return out;
   }
+}
+
+// Triangles for one face (indices into verts), by ear clipping in the face's own plane, so
+// a concave end (an L, a letter) is filled correctly; quads and triangles are fanned.
+function triangulate(verts, poly) {
+  const n = poly.length;
+  if (n === 3) return [poly.slice()];
+  if (n === 4) return [[poly[0], poly[1], poly[2]], [poly[0], poly[2], poly[3]]];
+  let nx = 0, ny = 0, nz = 0;
+  for (let k = 0; k < n; k++) {
+    const a = 3 * poly[k], b = 3 * poly[(k + 1) % n];
+    nx += (verts[a + 1] - verts[b + 1]) * (verts[a + 2] + verts[b + 2]);
+    ny += (verts[a + 2] - verts[b + 2]) * (verts[a] + verts[b]);
+    nz += (verts[a] - verts[b]) * (verts[a + 1] + verts[b + 1]);
+  }
+  const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+  const [u, v, sgn] = az >= ax && az >= ay ? [0, 1, Math.sign(nz)] : ax >= ay ? [1, 2, Math.sign(nx)] : [2, 0, Math.sign(ny)];
+  const P = (i) => [verts[3 * i + u], verts[3 * i + v]];
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const idx = poly.slice(), out = [];
+  let guard = 0;
+  while (idx.length > 3 && guard++ < 4 * n * n) {
+    let clipped = false;
+    for (let k = 0; k < idx.length; k++) {
+      const i0 = idx[(k - 1 + idx.length) % idx.length], i1 = idx[k], i2 = idx[(k + 1) % idx.length];
+      const a = P(i0), b = P(i1), c = P(i2);
+      if (cross(a, b, c) * (sgn || 1) <= 0) continue;           // reflex corner, not an ear
+      let inside = false;
+      for (const j of idx) {
+        if (j === i0 || j === i1 || j === i2) continue;
+        const p = P(j), s = sgn || 1;
+        if (cross(a, b, p) * s >= 0 && cross(b, c, p) * s >= 0 && cross(c, a, p) * s >= 0) { inside = true; break; }
+      }
+      if (inside) continue;
+      out.push([i0, i1, i2]); idx.splice(k, 1); clipped = true; break;
+    }
+    if (!clipped) break;                                         // degenerate: fan what is left
+  }
+  for (let k = 1; k < idx.length - 1; k++) out.push([idx[0], idx[k], idx[k + 1]]);
+  return out;
 }
 
 function checkSize(rings, perRing) {
@@ -398,28 +809,22 @@ function stitch(rings, count, closeRings, closeProfile) {
   }
   return quads;
 }
+function namesTraced(names) { return names.filter(Boolean); }
 
-function fan(solid, ring, wrap) {
-  const centre = solid.verts.length / 3;
-  let cx = 0, cy = 0, cz = 0;
-  for (const v of ring) { cx += solid.verts[3 * v]; cy += solid.verts[3 * v + 1]; cz += solid.verts[3 * v + 2]; }
-  const verts = new Float64Array(solid.verts.length + 3);
-  verts.set(solid.verts);
-  verts.set([Math.fround(cx / ring.length), Math.fround(cy / ring.length), Math.fround(cz / ring.length)], solid.verts.length);
-  const tris = Array.from(solid.tris);
-  const n = wrap ? ring.length : ring.length - 1;
-  for (let i = 0; i < n; i++) tris.push(centre, ring[i], ring[(i + 1) % ring.length]);
-  solid.verts = verts;
-  solid.tris = Int32Array.from(tris);
+function addPolygon(solid, ring) {
+  if (ring.length < 3) return;
+  if (ring.length === 3) solid.tris = Int32Array.from([...solid.tris, ...ring]);
+  else if (ring.length === 4) solid.quads = Int32Array.from([...solid.quads, ...ring]);
+  else solid.ngons.push(Int32Array.from(ring));
 }
-const range = (n, offset = 0) => Array.from({ length: n }, (_, k) => k + offset);
-function addFlatCaps(solid, rings, count) {
-  fan(solid, range(count), false);
-  fan(solid, range(count, (rings - 1) * count).reverse(), false);
+function addCap(solid, ring, reverse) {
+  if (ring.length < 3) return;
+  addPolygon(solid, reverse ? ring.slice().reverse() : ring);
+  solid.tagNames.add("cap");
 }
-function addFanCaps(solid, rings, count) {
-  fan(solid, range(count), true);
-  fan(solid, range(count, (rings - 1) * count).reverse(), true);
+function addEndCaps(solid, rings, count) {
+  addCap(solid, range(count), false);
+  addCap(solid, range(count, (rings - 1) * count), true);
 }
 
 function isClosed(solid) {
@@ -453,32 +858,45 @@ function reversed(flat, size) {
   for (let i = 0; i < flat.length; i += size) for (let k = 0; k < size; k++) out[i + k] = flat[i + size - 1 - k];
   return out;
 }
+function flipped(solid) {
+  return new Solid(solid.verts, reversed(solid.quads, 4), reversed(solid.tris, 3),
+                   solid.ngons.map((g) => Array.from(g).reverse()), solid.tagNames);
+}
+// faces point outward (signed volume above zero); an open part faces away from the origin on
+// balance by the same rule, and an open surface is wound along u x v instead (solids.orient_outward)
 function orientOutward(solid) {
-  if (!isClosed(solid) || signedVolume(solid) >= 0) return solid;
-  return new Solid(solid.verts, reversed(solid.quads, 4), reversed(solid.tris, 3));
+  if (signedVolume(solid) >= 0) return solid;
+  return flipped(solid);
 }
 
-function weldAxis(solid, rings, count, onAxis) {
-  const nv = solid.verts.length / 3;
-  const remap = Int32Array.from(range(nv));
-  onAxis.forEach((on, j) => { if (on) for (let r = 1; r < rings; r++) remap[r * count + j] = j; });
-  const quads = [], tris = [];
-  for (let i = 0; i < solid.quads.length; i += 4) {
-    const idx = [0, 1, 2, 3].map((k) => remap[solid.quads[i + k]]);
-    const collapsed = idx.filter((v, k) => v !== idx[(k + 3) % 4]);
-    if (collapsed.length === 4) quads.push(collapsed);
-    else if (collapsed.length === 3) tris.push(collapsed);
+// Merge vertices by `remap`, collapsing faces that lose a corner. Faces untouched by the
+// merge come first, then the collapsed ones, as solids._weld does.
+function weld(solid, remap) {
+  const quads = [], tris = [], ngons = [];
+  const route = (idx) => { if (idx.length === 3) tris.push(idx); else if (idx.length === 4) quads.push(idx); else if (idx.length > 4) ngons.push(idx); };
+  const collapse = (face) => {
+    const idx = face.map((v) => remap[v]);
+    const out = idx.filter((v, k) => v !== idx[(k - 1 + idx.length) % idx.length]);
+    if (new Set(out).size < 3) return;
+    route(out);
+  };
+  for (const [arr, size] of [[solid.quads, 4], [solid.tris, 3]]) {
+    const bad = [];
+    for (let i = 0; i < arr.length; i += size) {
+      const face = Array.from(arr.slice(i, i + size)), mapped = face.map((v) => remap[v]);
+      if (mapped.some((v, k) => v === mapped[(k - 1 + size) % size])) bad.push(face);
+      else route(mapped);
+    }
+    for (const face of bad) collapse(face);
   }
-  for (let i = 0; i < solid.tris.length; i += 3) {
-    const idx = [0, 1, 2].map((k) => remap[solid.tris[i + k]]);
-    if (new Set(idx).size === 3) tris.push(idx);
-  }
-  const used = Array.from(new Set([...quads.flat(), ...tris.flat()])).sort((a, b) => a - b);
-  const compact = new Int32Array(nv).fill(-1);
+  for (const g of solid.ngons) collapse(Array.from(g));
+  const used = Array.from(new Set([...quads.flat(), ...tris.flat(), ...ngons.flat()])).sort((a, b) => a - b);
+  const nv = solid.verts.length / 3, compact = new Int32Array(nv).fill(-1);
   used.forEach((v, k) => { compact[v] = k; });
   const verts = new Float64Array(used.length * 3);
   used.forEach((v, k) => { verts[3 * k] = solid.verts[3 * v]; verts[3 * k + 1] = solid.verts[3 * v + 1]; verts[3 * k + 2] = solid.verts[3 * v + 2]; });
-  return new Solid(verts, quads.flat().map((v) => compact[v]), tris.flat().map((v) => compact[v]));
+  return new Solid(verts, quads.flat().map((v) => compact[v]), tris.flat().map((v) => compact[v]),
+                   ngons.map((g) => g.map((v) => compact[v])), solid.tagNames);
 }
 
 function cumulative(points) {
@@ -488,7 +906,7 @@ function cumulative(points) {
 }
 
 function revolve(profile, segments = 48, degrees = 360, axis = "z", cap = true) {
-  const points = profile.finish();
+  const { points, names } = profile.finishFull();
   segments = Math.max(3, Math.trunc(segments));
   if (Math.abs(degrees) < 1e-6) throw new ExprError("revolve needs an angle to sweep through");
   const full = Math.abs(degrees) >= 359.999;
@@ -504,16 +922,407 @@ function revolve(profile, segments = 48, degrees = 360, axis = "z", cap = true) 
       raw[o] = points[j][0] * ca; raw[o + 1] = points[j][0] * sa; raw[o + 2] = points[j][1];
     }
   }
-  let solid = new Solid(orient(raw, axis), stitch(rings, n, full, profile.closed), []);
+  let solid = new Solid(orient(raw, axis), stitch(rings, n, full, profile.closed), [], [], namesTraced(names));
+  if (cap && !profile.closed && !full) {
+    addCap(solid, range(n), false);
+    addCap(solid, range(n, (rings - 1) * n), true);
+  }
   const onAxis = points.map((p) => p[0] < 1e-9);
-  if (onAxis.some(Boolean)) solid = weldAxis(solid, rings, n, onAxis);
-  if (cap && !profile.closed && !full) addFlatCaps(solid, rings, n);
+  if (onAxis.some(Boolean)) {
+    const remap = Int32Array.from(range(solid.verts.length / 3));
+    onAxis.forEach((on, j) => { if (on) for (let r = 1; r < rings; r++) remap[r * n + j] = j; });
+    solid = weld(solid, remap);
+  }
   return orientOutward(solid);
 }
 
-function extrude(profile, depth = 1, steps = 1, axis = "z", cap = true, taper = 1) {
-  const points = profile.finish();
+// ---- surfaces: a def of (u, v) (solids.surface_shape / surface_points / surface) ----------
+function surfaceShape(columnsAt, tolerance, around, along) {
+  const probe = linspace(0, 1, 9), dense = linspace(0, 1, Math.floor(DENSE / 4) + 1);
+  const full = (n, v) => new Float64Array(n).fill(v);
+  const linesU = Array.from(probe, (v) => columnsAt(dense, full(dense.length, v)));
+  const linesV = Array.from(probe, (u) => columnsAt(full(dense.length, u), dense));
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const line of linesU.concat(linesV)) for (const p of line) for (let k = 0; k < 3; k++) {
+    if (!isFinite(p[k])) throw new ExprError("the surface produced values that are not finite — check the maths");
+    lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]);
+  }
+  const size = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1, near = 1e-6 * size;
+  const gap = (line) => Math.hypot(line[0][0] - line[line.length - 1][0], line[0][1] - line[line.length - 1][1], line[0][2] - line[line.length - 1][2]);
+  const closedU = linesU.every((l) => gap(l) <= near), closedV = linesV.every((l) => gap(l) <= near);
+  const count = (lines, closed, given, least) => {
+    if (given !== null && given !== undefined) return Math.max(least, Math.trunc(given));
+    if (!tolerance) return Math.max(least, closed ? 24 : 12);
+    return Math.min(4096, Math.max(least, Math.max(...lines.map((l) => uniformSteps(l, tolerance)))));
+  };
+  return { around: count(linesU, closedU, around, closedU ? 3 : 1), along: count(linesV, closedV, along, closedV ? 3 : 1), closedU, closedV };
+}
+// how many equal steps of the parameter keep a polyline within `tolerance` of a densely
+// sampled line: a chord L across a bend of curvature k strays L^2 k / 8 (solids.uniform_steps)
+function uniformSteps(line, tolerance) {
+  const n = line.length - 1, ex = [], len = [];
+  for (let i = 0; i < n; i++) {
+    const e = [line[i + 1][0] - line[i][0], line[i + 1][1] - line[i][1], line[i + 1][2] - line[i][2]];
+    ex.push(e); len.push(Math.sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]));
+  }
+  let worst = -1;
+  for (let i = 0; i + 1 < n; i++) {
+    const la = len[i], lb = len[i + 1];
+    if (!(la > 1e-15 && lb > 1e-15)) continue;
+    const a = ex[i], b = ex[i + 1];
+    const c = Math.min(1, Math.max(-1, (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (la * lb)));
+    worst = Math.max(worst, Math.sqrt(0.5 * (la + lb) * Math.acos(c) / (8 * tolerance)));
+  }
+  return worst < 0 ? 0 : Math.ceil(n * worst - 1e-9);
+}
+function surfaceSolid(columnsAt, shape, cap) {
+  const { around: nU, along: nV, closedU, closedV } = shape;
+  const us = range(nU + (closedU ? 0 : 1)).map((k) => k / nU), vs = range(nV + (closedV ? 0 : 1)).map((j) => j / nV);
+  const U = new Float64Array(us.length * vs.length), V = new Float64Array(us.length * vs.length);
+  vs.forEach((v, j) => us.forEach((u, k) => { U[j * us.length + k] = u; V[j * us.length + k] = v; }));
+  const pts = columnsAt(U, V);
+  const verts = [];
+  for (const p of pts) {
+    if (!isFinite(p[0]) || !isFinite(p[1]) || !isFinite(p[2])) throw new ExprError("the surface produced values that are not finite — check the maths");
+    verts.push(p[0], p[1], p[2]);
+  }
+  const rows = vs.length, cols = us.length;
+  const spread = (from, to) => {
+    let most = 0;
+    for (let k = 0; k < 3; k++) { let a = Infinity, b = -Infinity; for (let i = from; i < to; i++) { a = Math.min(a, verts[3 * i + k]); b = Math.max(b, verts[3 * i + k]); } most = Math.max(most, b - a); }
+    return most;
+  };
+  const near = 1e-6 * (spread(0, rows * cols) || 1);
+  const poles = [0, rows - 1].map((row) => !closedV && spread(row * cols, (row + 1) * cols) <= near);
+  let solid = new Solid(verts, stitch(rows, cols, closedV, closedU), [], [], []);
+  if (cap && closedU && !closedV) {
+    if (!poles[0]) addCap(solid, range(cols), false);
+    if (!poles[1]) addCap(solid, range(cols, (rows - 1) * cols), true);
+  }
+  if (!closedV && (poles[0] || poles[1])) {
+    const remap = Int32Array.from(range(solid.verts.length / 3));
+    [[0, 0], [1, rows - 1]].forEach(([end, row]) => { if (poles[end]) for (let k = 0; k < cols; k++) remap[row * cols + k] = row * cols; });
+    solid = weld(solid, remap);
+  }
+  // an open skin can't be turned outward: wind it so its faces look along u x v (solids.surface)
+  if (!isClosed(solid)) return flipped(solid);
+  return orientOutward(solid);
+}
+function buildSurface(pos, named, scope, res, line) {
+  if (!pos.length) fail(line, "surface needs a def of u (around) and v (along) giving a point: `def hull(u, v) = (x, y, z)` then `surface hull`");
+  const text = pos.join(", ").trim();
+  const call = /^[A-Za-z_]\w*$/.test(text) ? `${text}(u, v)` : text;
+  const exprs = [0, 1, 2].map((k) => `(${call})[${k}]`);
+  const columnsAt = (u, v) => {
+    const names = Object.assign({}, scope, { u, v });
+    const cols = exprs.map((e) => broadcast(evaluate(e, names), u.length));
+    return Array.from(u, (_, i) => [cols[0][i], cols[1][i], cols[2][i]]);
+  };
+  const given = {};
+  for (const k of ["around", "along"]) if (named[k] !== undefined) given[k] = integer(named[k], scope, k, 1, 4096);
+  const key = "surface:" + line;
+  let shape = res && res.mode === "use" && res.plan.has(key) ? res.plan.get(key) : null;
+  if (!shape) {
+    if (res && res.mode === "draft") { given.around = given.around ?? DRAFT.around; given.along = given.along ?? DRAFT.along; }
+    shape = surfaceShape(columnsAt, res && res.tolerance !== null ? res.tolerance : null, given.around, given.along);
+    if (res && res.mode === "plan") {
+      res.plan.set(key, shape);
+      for (const k of ["around", "along"]) if (given[k] === undefined) res.chosen.push([line, k, shape[k]]);
+    }
+  }
+  // a count written out follows its sliders; one worked out from `detail` stays as planned
+  shape = Object.assign({}, shape);
+  if (given.around !== undefined) shape.around = Math.max(shape.closedU ? 3 : 1, given.around);
+  if (given.along !== undefined) shape.along = Math.max(shape.closedV ? 3 : 1, given.along);
+  return surfaceSolid(columnsAt, shape, !["0", "no", "false"].includes(String(named.cap ?? "yes").toLowerCase()));
+}
+
+// ---- displacement: vertex normals, simple subdivision, distance to a part (solids.*) ------
+function vertexNormals(solid) {
+  const v = solid.verts, acc = new Float64Array(v.length);
+  for (const poly of solid.polygons()) {
+    const n = poly.length, P = poly.map((i) => [v[3 * i], v[3 * i + 1], v[3 * i + 2]]);
+    let ax = 0, ay = 0, az = 0;
+    for (let k = 0; k < n; k++) {
+      const a = P[k], b = P[(k + 1) % n];
+      ax += a[1] * b[2] - a[2] * b[1]; ay += a[2] * b[0] - a[0] * b[2]; az += a[0] * b[1] - a[1] * b[0];
+    }
+    const len = Math.sqrt(ax * ax + ay * ay + az * az);
+    const nx = len > 0 ? ax / len : 0, ny = len > 0 ? ay / len : 0, nz = len > 0 ? az / len : 0;
+    for (let k = 0; k < n; k++) {
+      const c = P[k], pr = P[(k + n - 1) % n], nx2 = P[(k + 1) % n];
+      let p0 = pr[0] - c[0], p1 = pr[1] - c[1], p2 = pr[2] - c[2];
+      let q0 = nx2[0] - c[0], q1 = nx2[1] - c[1], q2 = nx2[2] - c[2];
+      const lp = Math.sqrt(p0 * p0 + p1 * p1 + p2 * p2), lq = Math.sqrt(q0 * q0 + q1 * q1 + q2 * q2);
+      if (lp > 0) { p0 /= lp; p1 /= lp; p2 /= lp; } else { p0 = p1 = p2 = 0; }
+      if (lq > 0) { q0 /= lq; q1 /= lq; q2 /= lq; } else { q0 = q1 = q2 = 0; }
+      const angle = Math.acos(Math.min(1, Math.max(-1, p0 * q0 + p1 * q1 + p2 * q2)));
+      const i = 3 * poly[k];
+      acc[i] += nx * angle; acc[i + 1] += ny * angle; acc[i + 2] += nz * angle;
+    }
+  }
+  const out = new Float64Array(v.length);
+  for (let i = 0; i < v.length; i += 3) {
+    const len = Math.sqrt(acc[i] ** 2 + acc[i + 1] ** 2 + acc[i + 2] ** 2);
+    if (len > 1e-30) { out[i] = acc[i] / len; out[i + 1] = acc[i + 1] / len; out[i + 2] = acc[i + 2] / len; }
+    else { const l = Math.max(Math.sqrt(v[i] ** 2 + v[i + 1] ** 2 + v[i + 2] ** 2), 1e-30); out[i] = v[i] / l; out[i + 1] = v[i + 1] / l; out[i + 2] = v[i + 2] / l; }
+  }
+  return out;
+}
+function subdivide(solid, levels) {
+  for (let l = 0; l < levels; l++) {
+    const v = solid.verts, verts = Array.from(v), mids = new Map(), quads = [];
+    const mid = (a, b) => {
+      const key = a < b ? a + "," + b : b + "," + a;
+      if (!mids.has(key)) { mids.set(key, verts.length / 3); verts.push(0.5 * (v[3 * a] + v[3 * b]), 0.5 * (v[3 * a + 1] + v[3 * b + 1]), 0.5 * (v[3 * a + 2] + v[3 * b + 2])); }
+      return mids.get(key);
+    };
+    for (const poly of solid.polygons()) {
+      const n = poly.length, centre = verts.length / 3;
+      let cx = 0, cy = 0, cz = 0;
+      for (const i of poly) { cx += v[3 * i]; cy += v[3 * i + 1]; cz += v[3 * i + 2]; }
+      verts.push(cx / n, cy / n, cz / n);
+      const m = poly.map((a, i) => mid(a, poly[(i + 1) % n]));
+      for (let i = 0; i < n; i++) quads.push(poly[i], m[i], centre, m[(i + n - 1) % n]);
+    }
+    solid = new Solid(verts, quads, [], [], solid.tagNames);
+  }
+  return solid;
+}
+function trianglesOf(solid) {
+  const v = solid.verts, out = [];
+  const P = (i) => [v[3 * i], v[3 * i + 1], v[3 * i + 2]];
+  for (const poly of solid.polygons()) {
+    let tris;
+    if (poly.length === 3) tris = [poly];
+    else if (poly.length === 4) {
+      // the shorter diagonal, so a quad that isn't flat splits the same wherever its loop starts
+      const [a, b, c, d] = poly, sq = (i, j) => (v[3 * i] - v[3 * j]) ** 2 + (v[3 * i + 1] - v[3 * j + 1]) ** 2 + (v[3 * i + 2] - v[3 * j + 2]) ** 2;
+      tris = sq(a, c) <= sq(b, d) ? [[a, b, c], [a, c, d]] : [[b, c, d], [b, d, a]];
+    } else tris = triangulate(v, poly);
+    for (const t of tris) out.push([P(t[0]), P(t[1]), P(t[2])]);
+  }
+  return out;
+}
+// distance from p to triangle (a, b, c): closest point by region (Ericson 5.1.5), as solids._point_triangle
+function pointTriangle(p, a, b, c) {
+  const sub = (x, y) => [x[0] - y[0], x[1] - y[1], x[2] - y[2]], dot = (x, y) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+  const ab = sub(b, a), ac = sub(c, a), ap = sub(p, a), bp = sub(p, b), cp = sub(p, c);
+  const d1 = dot(ab, ap), d2 = dot(ac, ap), d3 = dot(ab, bp), d4 = dot(ac, bp), d5 = dot(ab, cp), d6 = dot(ac, cp);
+  const va = d3 * d6 - d5 * d4, vb = d5 * d2 - d1 * d6, vc = d1 * d4 - d3 * d2;
+  const at = (o, d, t) => [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+  let q;
+  if (d1 <= 0 && d2 <= 0) q = a;
+  else if (d3 >= 0 && d4 <= d3) q = b;
+  else if (vc <= 0 && d1 >= 0 && d3 <= 0) q = at(a, ab, d1 / (d1 - d3));
+  else if (d6 >= 0 && d5 <= d6) q = c;
+  else if (vb <= 0 && d2 >= 0 && d6 <= 0) q = at(a, ac, d2 / (d2 - d6));
+  else if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) q = at(b, sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6)));
+  else {
+    const denom = va + vb + vc, w1 = vb / denom, w2 = vc / denom;
+    q = [a[0] + ab[0] * w1 + ac[0] * w2, a[1] + ab[1] * w1 + ac[1] * w2, a[2] + ab[2] * w1 + ac[2] * w2];
+    if (!q.every(isFinite)) q = a;
+  }
+  const d = sub(p, q);
+  return Math.sqrt(dot(d, d));
+}
+function distanceTo(verts, solid) {
+  const tris = trianglesOf(solid);
+  if (!tris.length) throw new ExprError("distance: that part has no faces");
+  // a sphere round each triangle: cheap bounds pick the few worth measuring exactly
+  const T = tris.length, cen = new Float64Array(3 * T), rad = new Float64Array(T), d = new Float64Array(T);
+  tris.forEach((t, j) => {
+    for (let k = 0; k < 3; k++) cen[3 * j + k] = (t[0][k] + t[1][k] + t[2][k]) / 3;
+    rad[j] = Math.max(...t.map((q) => Math.hypot(q[0] - cen[3 * j], q[1] - cen[3 * j + 1], q[2] - cen[3 * j + 2])));
+  });
+  const out = new Float64Array(verts.length / 3);
+  for (let i = 0; i < out.length; i++) {
+    const p = [verts[3 * i], verts[3 * i + 1], verts[3 * i + 2]];
+    let upper = Infinity;
+    for (let j = 0; j < T; j++) {
+      d[j] = Math.hypot(p[0] - cen[3 * j], p[1] - cen[3 * j + 1], p[2] - cen[3 * j + 2]);
+      upper = Math.min(upper, d[j] + rad[j]);
+    }
+    let best = Infinity;
+    for (let j = 0; j < T; j++) if (d[j] - rad[j] <= upper + 1e-12) best = Math.min(best, pointTriangle(p, ...tris[j]));
+    out[i] = best;
+  }
+  return out;
+}
+// even the mesh out as Blur Attribute does: (p + w * sum of neighbours) / (1 + w * count), all at once (solids.relax)
+function relaxSolid(solid, pos, named, scope, line) {
+  if (!pos.length) fail(line, "relax needs how many rounds: `relax 10`, or `relax 10 strength 0.5`");
+  const rounds = integer(pos[0], scope, "rounds", 0, 1000);
+  let v = Float64Array.from(solid.verts);
+  const n = v.length / 3;
+  let w = new Float64Array(n).fill(1);
+  if (named.strength !== undefined) {
+    const xs = new Float64Array(n), ys = new Float64Array(n), zs = new Float64Array(n);
+    for (let i = 0; i < n; i++) { xs[i] = v[3 * i]; ys[i] = v[3 * i + 1]; zs[i] = v[3 * i + 2]; }
+    w = Float64Array.from(broadcast(evaluate(named.strength, Object.assign({}, scope, { x: xs, y: ys, z: zs })), n));
+  }
+  for (let i = 0; i < n; i++) {
+    if (!isFinite(w[i])) throw new ExprError("relax: the strength is not finite — check the maths");
+    w[i] = Math.max(w[i], 0);
+  }
+  const seen = new Set(), edges = [];
+  for (const poly of solid.polygons()) for (let k = 0; k < poly.length; k++) {
+    const a = Math.min(poly[k], poly[(k + 1) % poly.length]), b = Math.max(poly[k], poly[(k + 1) % poly.length]);
+    const key = a * 4294967296 + b;
+    if (!seen.has(key)) { seen.add(key); edges.push(a, b); }
+  }
+  const deg = new Float64Array(n);
+  for (const i of edges) deg[i] += 1;
+  for (let r = 0; r < rounds; r++) {
+    const total = new Float64Array(3 * n);
+    for (let e = 0; e < edges.length; e += 2) {
+      const a = edges[e], b = edges[e + 1];
+      for (let k = 0; k < 3; k++) { total[3 * a + k] += v[3 * b + k]; total[3 * b + k] += v[3 * a + k]; }
+    }
+    const next = new Float64Array(3 * n);
+    for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) next[3 * i + k] = (v[3 * i + k] + w[i] * total[3 * i + k]) / (1 + w[i] * deg[i]);
+    v = next;
+  }
+  return new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tagNames);
+}
+// the highest face of `solid` straight above or below each point, or -Infinity (solids.tops)
+function tops(verts, solid) {
+  const tris = trianglesOf(solid), n = verts.length / 3, out = new Float64Array(n).fill(-Infinity);
+  const T = tris.length, lo = new Float64Array(2 * T), hi = new Float64Array(2 * T), det = new Float64Array(T);
+  tris.forEach(([a, b, c], j) => {
+    lo[2 * j] = Math.min(a[0], b[0], c[0]); hi[2 * j] = Math.max(a[0], b[0], c[0]);
+    lo[2 * j + 1] = Math.min(a[1], b[1], c[1]); hi[2 * j + 1] = Math.max(a[1], b[1], c[1]);
+    det[j] = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+  });
+  for (let i = 0; i < n; i++) {
+    const x = verts[3 * i], y = verts[3 * i + 1];
+    let best = -Infinity;
+    for (let j = 0; j < T; j++) {
+      if (!(Math.abs(det[j]) > 1e-30) || x < lo[2 * j] - 1e-12 || x > hi[2 * j] + 1e-12 || y < lo[2 * j + 1] - 1e-12 || y > hi[2 * j + 1] + 1e-12) continue;
+      const [a, b, c] = tris[j], d = det[j];
+      const w1 = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / d;
+      const w2 = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / d;
+      if (w1 >= -1e-12 && w2 >= -1e-12 && w1 + w2 <= 1 + 1e-12) best = Math.max(best, a[2] + w1 * (b[2] - a[2]) + w2 * (c[2] - a[2]));
+    }
+    out[i] = best;
+  }
+  return out;
+}
+// a cloth laid over another part: start on what's under each vertex, then even the heights out
+// and lift them back onto anything they sank into, `rounds` times (solids.drape)
+function drapeSolid(solid, named, scope, others, line) {
+  const name = String(named.onto ?? "").trim();
+  if (!name) fail(line, "drape needs something to lie on: `drape onto table`");
+  if (!others.has(name)) fail(line, `drape onto ${name}: there is no part called '${name}' above this one (a part can only lie on parts written before it)`);
+  const target = others.get(name);
+  const rounds = integer(named.rounds ?? 20, scope, "rounds", 0, 1000);
+  const gap = number(named.gap ?? 0, scope, "gap");
+  let floor = Infinity;
+  if (named.floor !== undefined) floor = number(named.floor, scope, "floor");
+  else for (let i = 2; i < target.verts.length; i += 3) floor = Math.min(floor, target.verts[i]);
+  const v = Float64Array.from(solid.verts), n = v.length / 3, top = tops(v, target);
+  const support = new Float64Array(n);
+  for (let i = 0; i < n; i++) support[i] = Math.max(top[i] + gap, floor);
+  const seen = new Set(), edges = [];
+  for (const poly of solid.polygons()) for (let k = 0; k < poly.length; k++) {
+    const a = Math.min(poly[k], poly[(k + 1) % poly.length]), b = Math.max(poly[k], poly[(k + 1) % poly.length]);
+    const key = a * 4294967296 + b;
+    if (!seen.has(key)) { seen.add(key); edges.push(a, b); }
+  }
+  const deg = new Float64Array(n);
+  for (const i of edges) deg[i] += 1;
+  let z = Float64Array.from(support);
+  for (let r = 0; r < rounds; r++) {
+    const total = new Float64Array(n);
+    for (let e = 0; e < edges.length; e += 2) { total[edges[e]] += z[edges[e + 1]]; total[edges[e + 1]] += z[edges[e]]; }
+    const next = new Float64Array(n);
+    for (let i = 0; i < n; i++) next[i] = Math.max((z[i] + total[i]) / (1 + deg[i]), support[i]);
+    z = next;
+  }
+  for (let i = 0; i < n; i++) v[3 * i + 2] = z[i];
+  return new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tagNames);
+}
+function displaceMaths(text, others, line) {
+  const needed = [];
+  text = text.replace(/\bdistance\s*\(\s*([A-Za-z_]\w*)\s*\)/g, (_m, name) => {
+    if (!others.has(name)) fail(line, `distance(${name}): there is no part called '${name}' above this one (a part can measure the distance to parts written before it)`);
+    if (!needed.includes(name)) needed.push(name);
+    return `_distance_${name}`;
+  });
+  if (/\bdistance\s*\(/.test(text)) fail(line, "distance takes the name of a part: `distance(handle)`");
+  return [text, needed];
+}
+function displaceSolid(solid, pos, named, scope, others, line) {
+  if (!pos.length) fail(line, "displace needs an amount, as maths of x, y and z: `displace 0.002 * noise(x * 40, y * 40, z * 40)`");
+  const [text, needed] = displaceMaths(pos.join(", "), others, line);
+  if (named.refine !== undefined) solid = subdivide(solid, integer(named.refine, scope, "refine", 0, 6));
+  const v = solid.verts, n = v.length / 3;
+  const xs = new Float64Array(n), ys = new Float64Array(n), zs = new Float64Array(n);
+  for (let i = 0; i < n; i++) { xs[i] = v[3 * i]; ys[i] = v[3 * i + 1]; zs[i] = v[3 * i + 2]; }
+  const names = Object.assign({}, scope, { x: xs, y: ys, z: zs });
+  for (const other of needed) names[`_distance_${other}`] = distanceTo(v, others.get(other));
+  const amounts = broadcast(evaluate(text, names), n);
+  const normals = vertexNormals(solid), moved = new Float64Array(v.length);
+  for (let i = 0; i < n; i++) {
+    if (!isFinite(amounts[i])) throw new ExprError("displace produced values that are not finite — check the maths");
+    for (let k = 0; k < 3; k++) moved[3 * i + k] = v[3 * i + k] + normals[3 * i + k] * amounts[i];
+  }
+  const out = new Solid(moved, solid.quads, solid.tris, solid.ngons, solid.tagNames);
+  return out;
+}
+
+// a closed outline moved inward by `distance`, corner by corner along the bisector (solids.inset)
+function inset(points, distance) {
+  const n = points.length;
+  let area = 0;
+  for (let i = 0; i < n; i++) { const j = (i + 1) % n; area += points[i][0] * points[j][1] - points[j][0] * points[i][1]; }
+  const turn = area > 0 ? 1 : -1;
+  return points.map((b, i) => {
+    const a = points[(i - 1 + n) % n], c = points[(i + 1) % n];
+    const e1x = b[0] - a[0], e1y = b[1] - a[1], e2x = c[0] - b[0], e2y = c[1] - b[1];
+    const l1 = Math.sqrt(e1x * e1x + e1y * e1y), l2 = Math.sqrt(e2x * e2x + e2y * e2y);
+    const n1x = -e1y / l1 * turn, n1y = e1x / l1 * turn, n2x = -e2y / l2 * turn, n2y = e2x / l2 * turn;
+    const k = 1 + n1x * n2x + n1y * n2y;
+    if (k < 1e-6) throw new ExprError("the outline turns back on itself, so it can't be rounded");
+    return [b[0] + (n1x + n2x) / k * distance, b[1] + (n1y + n2y) / k * distance];
+  });
+}
+function roundedRings(points, depth, radius, steps, middle) {
+  const length = Math.abs(depth), sign = depth >= 0 ? 1 : -1;
+  if (radius * 2 > length * (1 + 1e-9)) throw new ExprError(`round ${radius} is more than half the depth (${length})`);
+  const deepest = inset(points, radius);
+  for (let i = 0; i < points.length; i++) {
+    const j = (i + 1) % points.length;
+    const ox = points[j][0] - points[i][0], oy = points[j][1] - points[i][1], nx = deepest[j][0] - deepest[i][0], ny = deepest[j][1] - deepest[i][1];
+    if (ox * nx + oy * ny <= 1e-12 * (ox * ox + oy * oy))
+      throw new ExprError(`round ${radius} is too big for this outline: a side would shrink to nothing (make the round smaller or the outline bigger)`);
+  }
+  const levels = [];
+  for (let k = 0; k <= steps; k++) { const a = (Math.PI / 2) * k / steps; levels.push([radius * (1 - Math.cos(a)), radius * (1 - Math.sin(a))]); }
+  const flat = length - 2 * radius;
+  if (flat > 1e-12 * length) for (let k = 1; k < middle; k++) levels.push([radius + flat * k / middle, 0]);
+  for (let k = steps; k >= 0; k--) {
+    const a = (Math.PI / 2) * k / steps, z = length - radius * (1 - Math.cos(a));
+    if (levels.length && Math.abs(z - levels[levels.length - 1][0]) <= 1e-12 * length) continue;
+    levels.push([z, radius * (1 - Math.sin(a))]);
+  }
+  return levels.map(([z, d]) => [z * sign, d > 0 ? inset(points, d) : points]);
+}
+
+function extrude(profile, depth = 1, steps = 1, axis = "z", cap = true, taper = 1, round = 0, roundSteps = 4) {
+  const { points, names } = profile.finishFull();
   steps = Math.max(1, Math.trunc(steps));
+  if (round > 0) {
+    if (Math.abs(taper - 1) > 1e-12) throw new ExprError("an extrude can taper or round its ends, not both");
+    if (!profile.closed) throw new ExprError("rounding the ends needs a closed profile (end it with `close`)");
+    const rings = roundedRings(points, depth, round, Math.max(1, Math.trunc(roundSteps)), steps), n = points.length;
+    checkSize(rings.length, n);
+    const raw = new Float64Array(rings.length * n * 3);
+    rings.forEach(([z, ring], r) => ring.forEach((p, j) => { const o = 3 * (r * n + j); raw[o] = p[0]; raw[o + 1] = p[1]; raw[o + 2] = z; }));
+    const solid = new Solid(orient(raw, axis), stitch(rings.length, n, false, true), [], [], namesTraced(names));
+    if (cap) { addCap(solid, range(n), false); addCap(solid, range(n, (rings.length - 1) * n), true); }
+    return orientOutward(solid);
+  }
   const rings = steps + 1, n = points.length;
   checkSize(rings, n);
   const t = linspace(0, 1, rings), raw = new Float64Array(rings * n * 3);
@@ -524,8 +1333,13 @@ function extrude(profile, depth = 1, steps = 1, axis = "z", cap = true, taper = 
       raw[o] = points[j][0] * s; raw[o + 1] = points[j][1] * s; raw[o + 2] = t[r] * depth;
     }
   }
-  const solid = new Solid(orient(raw, axis), stitch(rings, n, false, profile.closed), []);
-  if (cap && profile.closed) addFanCaps(solid, rings, n);
+  let solid = new Solid(orient(raw, axis), stitch(rings, n, false, profile.closed), [], [], namesTraced(names));
+  if (cap && profile.closed) addEndCaps(solid, rings, n);
+  if (Math.abs(taper) < 1e-12) {
+    const last = (rings - 1) * n, remap = Int32Array.from(range(solid.verts.length / 3));
+    for (let j = 0; j < n; j++) remap[last + j] = last;
+    solid = weld(solid, remap);
+  }
   return orientOutward(solid);
 }
 
@@ -582,7 +1396,7 @@ function isClosedPath(spine) {
 
 // A path that ends where it starts becomes a closed loop with no end caps.
 function sweep(profile, path, twist = 0, scaleEnd = 1, cap = true) {
-  const points = profile.finish();
+  const { points, names } = profile.finishFull();
   let spine = path.finish();
   const loop = isClosedPath(spine) && Math.abs(scaleEnd - 1) < 1e-9;
   if (loop) spine = spine.slice(0, -1);
@@ -601,8 +1415,8 @@ function sweep(profile, path, twist = 0, scaleEnd = 1, cap = true) {
       for (let k = 0; k < 3; k++) raw[o + k] = spine[r][k] + rx * normal[r][k] + ry * binormal[r][k];
     }
   }
-  const solid = new Solid(raw, stitch(rings, n, loop, profile.closed), []);
-  if (cap && profile.closed && !loop) addFanCaps(solid, rings, n);
+  const solid = new Solid(raw, stitch(rings, n, loop, profile.closed), [], [], namesTraced(names));
+  if (cap && profile.closed && !loop) addEndCaps(solid, rings, n);
   return orientOutward(solid);
 }
 
@@ -621,13 +1435,82 @@ function resample(points, count, closed) {
   const want = linspace(0, total, count, !closed), xs = loop.map((p) => p[0]), ys = loop.map((p) => p[1]);
   return Array.from(want, (w) => [interp(w, along, xs), interp(w, along, ys)]);
 }
+// like resample, but every corner lands on a sample; [points, isCorner]
+function resampleCorners(points, sharp, count, closed) {
+  const real = new Set(points.map((_, i) => i).filter((i) => sharp[i]));
+  const cornerSet = new Set(real); cornerSet.add(0); if (!closed) cornerSet.add(points.length - 1);
+  const cs = Array.from(cornerSet).sort((a, b) => a - b);
+  if (!real.size || cs.length > count) return [resample(points, count, closed), new Array(count).fill(false)];
+  const loop = closed ? points.concat([points[0]]) : points;
+  const along = cumulative(loop), total = along[along.length - 1];
+  if (total < 1e-12) throw new ExprError("a profile in a loft has no length");
+  const stops = cs.map((c) => along[c]);
+  const spans = closed
+    ? stops.map((s, k) => [s, stops[(k + 1) % stops.length] + (k === stops.length - 1 ? total : 0)])
+    : stops.slice(0, -1).map((s, k) => [s, stops[k + 1]]);
+  const free = count - cs.length;
+  const lengths = spans.map(([a, b]) => b - a);
+  const sum = lengths.reduce((x, y) => x + y, 0) || 1;
+  const share = lengths.map((l) => l / sum * free);
+  const extra = share.map((x) => Math.floor(x));
+  const order = share.map((x, k) => k).sort((p, q) => -(share[p] - extra[p]) - -(share[q] - extra[q]));
+  let left = free - extra.reduce((x, y) => x + y, 0);
+  for (const k of order) { if (left <= 0) break; extra[k] += 1; left--; }
+  const want = [], isCorner = [];
+  spans.forEach(([a, b], k) => {
+    for (let m = 0; m <= extra[k]; m++) { want.push(a + (b - a) * m / (extra[k] + 1)); isCorner.push(m === 0 && real.has(cs[k])); }
+  });
+  if (!closed) { want.push(stops[stops.length - 1]); isCorner.push(real.has(cs[cs.length - 1])); }
+  const xs = loop.map((p) => p[0]), ys = loop.map((p) => p[1]);
+  const pts = want.map((w0) => { const w = closed ? w0 - total * Math.floor(w0 / total) : w0; return [interp(w, along, xs), interp(w, along, ys)]; });
+  return [pts, isCorner];
+}
+function signedArea(pts) {
+  let total = 0;
+  for (let i = 0; i < pts.length; i++) { const j = (i + 1) % pts.length; total += pts[i][0] * pts[j][1] - pts[j][0] * pts[i][1]; }
+  return 0.5 * total;
+}
+const roll = (arr, k) => { const n = arr.length; return arr.map((_, i) => arr[(((i + k) % n) + n) % n]); };
+function alignLoopRows(sampled) {
+  const out = [sampled[0]];
+  const sign = Math.sign(signedArea(sampled[0][0]) || 1) || 1;
+  const normal = (pts) => {
+    const n = pts.length;
+    let cx = 0, cy = 0;
+    for (const p of pts) cx += p[0];
+    for (const p of pts) cy += p[1];
+    cx /= n; cy /= n;
+    const c = pts.map((p) => [p[0] - cx, p[1] - cy]);
+    let ss = 0;
+    for (const [x, y] of c) ss += x * x + y * y;
+    const scale = Math.sqrt(ss / n) || 1;
+    return c.map(([x, y]) => [x / scale, y / scale]);
+  };
+  for (let [pts, crn] of sampled.slice(1)) {
+    const area = signedArea(pts);
+    if ((Math.sign(area || sign) || sign) !== sign) { pts = roll(pts.slice().reverse(), -1); crn = roll(crn.slice().reverse(), -1); }
+    const a = normal(out[out.length - 1][0]), b = normal(pts), n = b.length;
+    const cost = [];
+    for (let k = 0; k < n; k++) {
+      let total = 0;
+      for (let i = 0; i < n; i++) { const dx = a[i][0] - b[(i + k) % n][0], dy = a[i][1] - b[(i + k) % n][1]; total += dx * dx + dy * dy; }
+      cost.push(total);
+    }
+    const best = Math.min(...cost);
+    const k = cost.findIndex((c) => c <= best * (1 + 1e-9) + 1e-15);
+    out.push([roll(pts, k), roll(crn, k)]);
+  }
+  return out;
+}
 function loft(profiles, steps = 1, cap = true, axis = "z") {
   if (profiles.length < 2) throw new ExprError("a loft needs at least two profiles");
   const closed = profiles[0].closed;
   if (profiles.some((p) => p.closed !== closed)) throw new ExprError("every profile in a loft must be open, or every one closed");
-  const shapes = profiles.map((p) => p.finish());
-  const count = Math.max(...shapes.map((s) => s.length));
-  const rows = shapes.map((s) => resample(s, count, closed));
+  const shapes = profiles.map((p) => p.finishFull());
+  const count = Math.max(...shapes.map((s) => s.points.length));
+  let sampled = shapes.map((s) => resampleCorners(s.points, s.sharp, count, closed));
+  if (closed) sampled = alignLoopRows(sampled);
+  const rows = sampled.map((s) => s[0]);
   const heights = Array.from(linspace(0, 1, rows.length));
   steps = Math.max(1, Math.trunc(steps));
   const rings = [], levels = [];
@@ -640,8 +1523,11 @@ function loft(profiles, steps = 1, cap = true, axis = "z") {
   checkSize(rings.length, count);
   const raw = new Float64Array(rings.length * count * 3);
   rings.forEach((ring, r) => ring.forEach((p, j) => { const o = 3 * (r * count + j); raw[o] = p[0]; raw[o + 1] = p[1]; raw[o + 2] = levels[r]; }));
-  const solid = new Solid(orient(raw, axis), stitch(rings.length, count, false, closed), []);
-  if (cap && closed) addFanCaps(solid, rings.length, count);
+  const solid = new Solid(orient(raw, axis), stitch(rings.length, count, false, closed), [], [], []);
+  if (cap && closed) {
+    addCap(solid, range(count), false);
+    addCap(solid, range(count, (rings.length - 1) * count), true);
+  }
   return orientOutward(solid);
 }
 
@@ -665,22 +1551,26 @@ function shell(profile, thickness) {
   shelled.points = points.map((p) => p.slice()).concat(outer.reverse());
   shelled.hard = shelled.points.map(() => false);
   shelled.hard[0] = shelled.hard[n - 1] = shelled.hard[n] = shelled.hard[shelled.hard.length - 1] = true;
+  shelled.names = shelled.points.map(() => null);
   shelled.closed = true;
+  shelled.keep = profile.keep;
   return shelled;
 }
 
 function join(solids) {
   solids = solids.filter((s) => s && !s.empty);
-  if (!solids.length) return new Solid([], [], []);
-  const verts = [], quads = [], tris = [];
+  if (!solids.length) return new Solid([], [], [], [], []);
+  const verts = [], quads = [], tris = [], ngons = [], names = new Set();
   let offset = 0;
   for (const s of solids) {
     for (const v of s.verts) verts.push(v);
     for (const q of s.quads) quads.push(q + offset);
     for (const t of s.tris) tris.push(t + offset);
+    for (const g of s.ngons) ngons.push(Array.from(g, (v) => v + offset));
+    for (const nm of s.tagNames) names.add(nm);
     offset += s.verts.length / 3;
   }
-  return new Solid(verts, quads, tris);
+  return new Solid(verts, quads, tris, ngons, names);
 }
 
 function transform(solid, move = [0, 0, 0], rotate = [0, 0, 0], scale = [1, 1, 1]) {
@@ -693,14 +1583,14 @@ function transform(solid, move = [0, 0, 0], rotate = [0, 0, 0], scale = [1, 1, 1
     for (let i = 0; i < v.length; i += 3) { const x = v[i + a], y = v[i + b]; v[i + a] = x * c - y * s; v[i + b] = x * s + y * c; }
   });
   for (let i = 0; i < v.length; i += 3) for (let k = 0; k < 3; k++) v[i + k] += move[k];
-  const flipped = scale[0] * scale[1] * scale[2] < 0;
-  return new Solid(v, flipped ? reversed(solid.quads, 4) : solid.quads, flipped ? reversed(solid.tris, 3) : solid.tris);
+  const out = new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tagNames);
+  return scale[0] * scale[1] * scale[2] < 0 ? flipped(out) : out;
 }
 
 function array(solid, count, move = [0, 0, 0], around = null) {
   count = Math.trunc(count);
   if (count < 1) throw new ExprError("an array needs a count of at least 1");
-  const each = solid.quads.length / 4 + solid.tris.length / 3;
+  const each = solid.faceCount;
   if (count * Math.max(each, 1) > MAX_FACES) throw new ExprError(`${count} copies would be about ${count * each} faces`);
   const copies = [];
   for (let i = 0; i < count; i++) {
@@ -713,26 +1603,69 @@ function array(solid, count, move = [0, 0, 0], around = null) {
   }
   return join(copies);
 }
+function place(solid, positions) {
+  if (!positions.length) throw new ExprError("`at` needs at least one position");
+  const each = solid.faceCount;
+  if (positions.length * Math.max(each, 1) > MAX_FACES) throw new ExprError(`${positions.length} copies would be about ${positions.length * each} faces`);
+  return join(positions.map((p) => transform(solid, p)));
+}
+function mirror(solid, axes) {
+  let out = [solid];
+  for (const axis of String(axes).toLowerCase()) {
+    if (!"xyz".includes(axis)) throw new ExprError(`mirror takes x, y or z (got '${axis}')`);
+    const flip = ["x", "y", "z"].map((a) => (a === axis ? -1 : 1));
+    out = out.concat(out.map((s) => transform(s, [0, 0, 0], [0, 0, 0], flip)));
+  }
+  return join(out);
+}
 
 // ---- the language -------------------------------------------------------------------------
 
-const SINGLE_WORD = new Set(["axis", "around", "clockwise", "cap"]);
+const SINGLE_WORD = new Set(["axis", "around", "clockwise", "cap", "as"]);
 const KEYWORDS = {
-  move: [], line: [], arc: ["radius", "steps", "clockwise"], curve: ["x", "y", "z", "steps"],
+  move: ["as", "round", "chamfer"], line: ["as", "round", "chamfer"], arc: ["radius", "steps", "clockwise", "as"], curve: ["x", "y", "z", "steps", "as"],
+  follow: ["from", "to", "steps", "as"], spline: ["steps", "as"], repeat: [], surface: ["around", "along", "cap"], displace: ["refine"], relax: ["strength"], drape: ["onto", "rounds", "gap", "floor"],
   helix: ["radius", "pitch", "turns", "steps", "start"],
-  revolve: ["segments", "degrees", "angle", "axis", "cap"], extrude: ["depth", "steps", "axis", "taper", "cap"],
+  revolve: ["segments", "degrees", "angle", "axis", "cap"], extrude: ["depth", "steps", "axis", "taper", "cap", "round"],
   sweep: ["twist", "scale", "cap"], loft: ["steps", "axis", "cap"],
   translate: ["x", "y", "z"], rotate: ["x", "y", "z"], scale: ["x", "y", "z"],
   array: ["count", "around", "x", "y", "z"], shell: ["thickness"], smooth: [], close: [],
-  bevel: ["width", "segments", "shape", "angle"],
+  bevel: ["width", "segments", "shape", "angle"], at: [], mirror: [],
 };
 const PART_MODES = ["add", "subtract", "intersect"];
-const PROFILE_WORDS = ["move", "line", "arc", "curve", "close", "shell"];
-const PATH_WORDS = ["move", "line", "curve", "helix"];
-const SOLID_WORDS = ["revolve", "extrude", "sweep", "loft", "translate", "rotate", "scale", "array", "smooth", "bevel"];
+const PROFILE_WORDS = ["move", "line", "arc", "curve", "follow", "spline", "repeat", "close", "shell"];
+const PATH_WORDS = ["move", "line", "curve", "follow", "spline", "repeat", "helix"];
+const REPEAT_WORDS = ["move", "line", "arc", "curve", "follow", "spline", "repeat", "helix"];
+// `repeat k n` -> [name, count expression]
+function repeatHeader(rest, line) {
+  const m = /^\s*([A-Za-z_]\w*)\s+(.+)$/.exec(String(rest));
+  if (!m) fail(line, "repeat needs a name and how many times: `repeat k teeth` runs the lines indented under it with k = 0, 1, ... teeth - 1");
+  return [m[1], m[2].trim()];
+}
+// what a profile or path command is known by in the plan: its line, or its line and repeat rounds
+const opKey = (line, rounds) => (rounds.length ? `${line}@${rounds.join(".")}` : line);
+const lineOf = (key) => String(key).split("@")[0];
+const SOLID_WORDS = ["revolve", "extrude", "sweep", "loft", "surface", "displace", "relax", "drape", "translate", "rotate", "scale", "array", "smooth", "bevel", "at", "mirror"];
+const DETAIL_PRESETS = { draft: 0.003, normal: 0.001, fine: 0.0003 };
+const CLASSIC = { segments: 48, arc: 12, curve: 24, path: 32 };
+const DRAFT = { segments: 8, arc: 2, curve: 8, path: 8, round: 2, spline: 8, around: 8, along: 4 };
+const SELECTORS = ["all", "sharp", "vertical", "horizontal", "top", "bottom", "convex", "concave", "cap", "cut", "join"];
+const AFTER_BOOLEANS = ["cut", "join"];
+const RESERVED = ["t", "pi", "tau", "e"];
 
 const fail = (line, message) => { throw new ShapeError(`line ${line}: ${message}`); };
-const commas = (text) => text.split(",").map((p) => p.trim()).filter(Boolean);
+function commas(text) {          // split at commas outside brackets: `atan2(a, b), 0` is two
+  const out = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "(") depth++;
+    else if (ch === ")") depth--;
+    else if (ch === "," && depth === 0) { out.push(text.slice(start, i)); start = i + 1; }
+  }
+  out.push(text.slice(start));
+  return out.map((p) => p.trim()).filter(Boolean);
+}
 const yes = (v, dflt) => !["0", "no", "false"].includes(String(v === undefined ? dflt : v).toLowerCase());
 
 function splitArgs(text, keywords = []) {
@@ -772,6 +1705,32 @@ function splitArgs(text, keywords = []) {
   return [head ? commas(head) : [], named];
 }
 
+// `(1, 2, 3), (a, sin(b), c)` -> [["1","2","3"], ["a","sin(b)","c"]]; a bare `1, 2, 3` is one group
+function groups(text) {
+  text = text.trim();
+  const topSplit = (t) => {
+    const out = []; let depth = 0, start = 0;
+    for (let i = 0; i < t.length; i++) {
+      const ch = t[i];
+      if (ch === "(") depth++; else if (ch === ")") depth--;
+      else if (ch === "," && depth === 0) { out.push(t.slice(start, i)); start = i + 1; }
+    }
+    out.push(t.slice(start));
+    return out.filter((p) => p.trim()).map((p) => p.trim());
+  };
+  if (!text.includes("(") || !text.startsWith("(")) return text ? [topSplit(text)] : [];
+  const out = [];
+  let depth = 0, start = 0, current = [], inside = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "(") { depth++; if (depth === 1) { start = i + 1; current = []; inside = true; continue; } }
+    else if (ch === ")") { depth--; if (depth === 0 && inside) { current.push(text.slice(start, i).trim()); out.push(current); inside = false; continue; } }
+    else if (ch === "," && depth === 1) { current.push(text.slice(start, i).trim()); start = i + 1; }
+  }
+  if (depth !== 0) throw new ExprError("the brackets don't match");
+  return out;
+}
+
 // Three numbers from `x, y, z` (or one positional number meaning all three, as in
 // `scale 2`), or from named components (`rotate x 90`, `translate y 1 z 2`), where the
 // ones left out keep the default (0 for moves and turns, 1 for scale).
@@ -794,79 +1753,266 @@ function wrapLine(line, fn) {
   }
 }
 
-function buildProfile(ops, scope) {
-  let p = new Profile();
-  for (const [word, rest, line] of ops) {
-    const [pos, named] = splitArgs(rest, KEYWORDS[word] || []);
-    wrapLine(line, () => {
-      if (word === "shell") {
-        const value = pos.length ? pos[0] : named.thickness;
-        if (value === undefined) fail(line, "shell needs a thickness, e.g. `shell 0.004`");
-        p = shell(p, number(value, scope, "thickness"));
-      } else if (word === "close") p.close();
-      else if (word === "move" || word === "line") {
-        if (pos.length !== 2) fail(line, `'${word}' needs two numbers: \`${word} x, y\``);
-        const [x, y] = pos.map((v) => number(v, scope, word));
-        word === "move" ? p.move(x, y) : p.line(x, y);
-      } else if (word === "arc") {
-        if (pos.length !== 2) fail(line, "'arc' needs `arc x, y radius r`");
-        if (named.radius === undefined) fail(line, "'arc' needs a radius, e.g. `arc 0.1, 0.02 radius 0.014`");
-        const [x, y] = pos.map((v) => number(v, scope, "arc"));
-        p.arc(x, y, number(named.radius, scope, "radius"), integer(named.steps ?? 12, scope, "steps", 2, 4096),
-              ["1", "true", "yes"].includes(String(named.clockwise ?? "").toLowerCase()));
-      } else if (word === "curve") {
-        if (named.x === undefined || named.y === undefined) fail(line, "'curve' needs x and y, e.g. `curve x = r*t  y = h*t  steps 24`");
-        p.curve(named.x, named.y, integer(named.steps ?? 24, scope, "steps", 1, 4096), scope);
-      }
-    });
+// How finely each curve, arc and revolve without a count is cut: worked out once at the
+// defaults ("plan"), then read back ("use") so topology stays put as sliders move.
+class Resolution {
+  constructor(mode, tolerance, plan) { this.mode = mode; this.tolerance = tolerance; this.plan = plan || new Map(); this.chosen = []; }
+  lookup(line, kind) {
+    if (this.mode === "draft") return kind === "curve" || kind === "path" || kind === "spline" ? linspace(0, 1, DRAFT[kind] + 1) : DRAFT[kind];
+    if (this.mode === "use" && this.plan.has(line)) return this.plan.get(line);
+    return null;
   }
-  return p;
+  record(line, kind, value) {
+    if (this.mode !== "plan") return;
+    this.plan.set(line, value);
+    this.chosen.push([line, kind, value instanceof Float64Array ? value.length - 1 : value]);
+  }
+}
+
+function pointName(named, line) {
+  const name = named.as;
+  if (name === undefined) return null;
+  if (!/^[A-Za-z_]\w*$/.test(name)) fail(line, `'${name}' can't name an edge: use letters, digits and _`);
+  if (SELECTORS.includes(name)) fail(line, `'${name}' already means something; pick another name`);
+  return name;
+}
+
+function bevelOptions(rest, scope, line) {
+  const [pos, named] = splitArgs(rest, KEYWORDS.bevel);
+  let head = pos.join(", ");
+  const select = [];
+  for (;;) {
+    const m = /^\s*([A-Za-z_]\w*)\b([\s\S]*)$/.exec(head);
+    if (!m) break;
+    const token = m[1], remainder = m[2];
+    if (token in scope || token in FN || token in CONSTANTS || token === "t" || /^\s*[(*/+\-%]/.test(remainder)) break;
+    select.push(token); head = remainder;
+  }
+  const width = head.trim() || named.width;
+  if (!width) fail(line, "bevel needs a width, e.g. `bevel 0.002 segments 2` or `bevel vertical 0.002`");
+  return wrapLine(line, () => ({ width: number(width, scope, "bevel width"),
+    segments: integer(named.segments ?? 2, scope, "segments", 1, 64), select: select.filter((s) => s !== "all"), line }));
+}
+function checkSelectors(bevel, allowed) {
+  const unknown = bevel.select.filter((s) => !allowed.has(s));
+  if (unknown.length) fail(bevel.line, `no edges are called '${unknown[0]}'`);
+}
+
+function buildProfile(ops, scope, res = null, share = 1) {
+  let p = new Profile();
+  const tolerance = res && res.tolerance !== null ? res.tolerance * share : null;
+  const roundSteps = (line, radius, angle) => {
+    if (!res) return null;
+    const key = "round:" + line;
+    let steps = res.lookup(key, "round");
+    if (steps === null) steps = circleSteps(radius, angle, tolerance);
+    res.record(key, "round", steps);
+    return steps;
+  };
+  const corners = (profile, line) => {
+    try { return profile.applyCorners(roundSteps); } catch (e) {
+      if (e instanceof ShapeError) throw e;
+      if (e instanceof ExprError) { if (/^line \d+:/.test(e.message)) throw new ShapeError(e.message); fail(line, e.message); }
+      throw e;
+    }
+  };
+  const curveOf = (xe, ye, named, sc, line, key) => {
+    if (named.steps !== undefined || !res) p.curve(xe, ye, integer(named.steps ?? CLASSIC.curve, sc, "steps", 1, 4096), sc, pointName(named, line));
+    else {
+      p.curve(xe, ye, null, sc, pointName(named, line), res.lookup(key, "curve"), tolerance);
+      res.record(key, "curve", p.chosen);
+    }
+  };
+  const run = (list, sc, rounds) => {
+    for (const [word, rest, line, body] of list) {
+      if (word === "keep") { p.keep = true; continue; }
+      const key = opKey(line, rounds);
+      if (word === "repeat") {
+        const [name, count] = repeatHeader(rest, line);
+        const times = wrapLine(line, () => integer(count, sc, "repeat count", 0, 4096));
+        for (let i = 0; i < times; i++) run(body, Object.assign({}, sc, { [name]: i }), rounds.concat([i]));
+        continue;
+      }
+      const [pos, named] = splitArgs(rest, KEYWORDS[word] || []);
+      wrapLine(line, () => {
+        if (word === "shell") {
+          const value = pos.length ? pos[0] : named.thickness;
+          if (value === undefined) fail(line, "shell needs a thickness, e.g. `shell 0.004`");
+          p = shell(corners(p, line), number(value, sc, "thickness"));
+        } else if (word === "close") p.close();
+        else if (word === "move" || word === "line") {
+          if (pos.length !== 2) fail(line, `'${word}' needs two numbers: \`${word} x, y\``);
+          const [x, y] = pos.map((v) => number(v, sc, word));
+          let corner = null;
+          for (const kind of ["round", "chamfer"]) if (named[kind] !== undefined) {
+            if (corner) fail(line, "a corner can be rounded or chamfered, not both");
+            corner = [kind, number(named[kind], sc, kind), key];
+          }
+          word === "move" ? p.move(x, y, pointName(named, line), corner) : p.line(x, y, pointName(named, line), corner);
+        } else if (word === "arc") {
+          if (pos.length !== 2) fail(line, "'arc' needs `arc x, y radius r`");
+          if (named.radius === undefined) fail(line, "'arc' needs a radius, e.g. `arc 0.1, 0.02 radius 0.014`");
+          const [x, y] = pos.map((v) => number(v, sc, "arc"));
+          const steps = named.steps !== undefined || !res ? integer(named.steps ?? CLASSIC.arc, sc, "steps", 2, 4096) : res.lookup(key, "arc");
+          p.arc(x, y, number(named.radius, sc, "radius"), steps,
+                ["1", "true", "yes"].includes(String(named.clockwise ?? "").toLowerCase()), pointName(named, line), tolerance);
+          if (res && named.steps === undefined) res.record(key, "arc", p.chosen);
+        } else if (word === "curve") {
+          if (named.x === undefined || named.y === undefined) fail(line, "'curve' needs x and y, e.g. `curve x = r*t  y = h*t  steps 24`");
+          curveOf(named.x, named.y, named, sc, line, key);
+        } else if (word === "follow") {
+          const call = followCall(pos, named, line);
+          curveOf(`(${call})[0]`, `(${call})[1]`, named, sc, line, key);
+        } else if (word === "spline") {
+          const points = splinePoints(pos, line, sc, 2);
+          if (named.steps !== undefined || !res) p.spline(points, integer(named.steps ?? CLASSIC.curve, sc, "steps", 1, 4096), pointName(named, line));
+          else {
+            p.spline(points, null, pointName(named, line), res.lookup(key, "spline"), tolerance);
+            res.record(key, "spline", p.chosen);
+          }
+        }
+      });
+    }
+  };
+  run(ops, scope, []);
+  return corners(p, ops.length ? ops[ops.length - 1][2] : 0);
+}
+
+// `follow rim [from a to b]` -> the call to make for each t; a call written out takes t 0..1 as written
+function followCall(pos, named, line) {
+  if (!pos.length) fail(line, "follow needs a def to walk along: `follow rim` (with `def rim(t) = (x, y)`)");
+  const text = pos.join(", ").trim();
+  if (/^[A-Za-z_]\w*$/.test(text)) {
+    const lo = named.from ?? "0", hi = named.to ?? "1";
+    return `${text}((${lo}) + ((${hi}) - (${lo})) * t)`;
+  }
+  if (named.from !== undefined || named.to !== undefined)
+    fail(line, "from and to go with a plain name (`follow rim from 0 to 0.5`); a call written out takes t from 0 to 1");
+  return text;
+}
+function splinePoints(pos, line, sc, dims) {
+  const gs = pos.length ? groups(pos.join(", ")) : [];
+  if (!gs.length || gs.some((g) => g.length !== dims) || !pos.every((q) => String(q).trim().startsWith("("))) {
+    const coords = dims === 2 ? "x, y" : "x, y, z";
+    fail(line, `spline goes through points written (${coords}): \`spline (${coords}), (${coords})\``);
+  }
+  return gs.map((g) => g.map((v) => number(v, sc, "spline point")));
 }
 
 const PATH_KEYWORDS = Object.assign({}, KEYWORDS, { line: ["steps"] });   // a path's straight run can be divided
 
-function buildPath(ops, scope) {
+function buildPath(ops, scope, res = null, share = 0.5) {
   const path = new Path();
-  for (const [word, rest, line] of ops) {
-    const [pos, named] = splitArgs(rest, PATH_KEYWORDS[word] || []);
-    wrapLine(line, () => {
-      if (word === "move" || word === "line") {
-        if (pos.length !== 3) fail(line, `inside a path, '${word}' needs three numbers: \`${word} x, y, z\``);
-        const [x, y, z] = pos.map((v) => number(v, scope, word));
-        word === "move" ? path.move(x, y, z) : path.line(x, y, z, integer(named.steps ?? 1, scope, "steps", 1, 4096));
-      } else if (word === "curve") {
-        const missing = ["x", "y", "z"].filter((k) => named[k] === undefined);
-        if (missing.length) fail(line, "a path curve needs x, y and z, e.g. `curve x = cos(t*tau)  y = sin(t*tau)  z = t  steps 64`");
-        path.curve(named.x, named.y, named.z, integer(named.steps ?? 32, scope, "steps", 1, 8192), scope);
-      } else if (word === "helix") {
-        for (const need of ["radius", "pitch", "turns"])
-          if (named[need] === undefined) fail(line, "helix needs radius, pitch and turns, e.g. `helix radius 0.02 pitch 0.006 turns 5`");
-        path.helix(number(named.radius, scope, "radius"), number(named.pitch, scope, "pitch"), number(named.turns, scope, "turns"),
-                   named.steps !== undefined ? integer(named.steps, scope, "steps", 2, 20000) : null,
-                   number(named.start ?? 0, scope, "start"));
+  const tolerance = res && res.tolerance !== null ? res.tolerance * share : null;
+  const curveOf = (xe, ye, ze, named, sc, key) => {
+    if (named.steps !== undefined || !res) path.curve(xe, ye, ze, integer(named.steps ?? CLASSIC.path, sc, "steps", 1, 8192), sc);
+    else {
+      path.curve(xe, ye, ze, null, sc, res.lookup(key, "path"), tolerance);
+      res.record(key, "path curve", path.chosen);
+    }
+  };
+  const run = (list, sc, rounds) => {
+    for (const [word, rest, line, body] of list) {
+      const key = opKey(line, rounds);
+      if (word === "repeat") {
+        const [name, count] = repeatHeader(rest, line);
+        const times = wrapLine(line, () => integer(count, sc, "repeat count", 0, 4096));
+        for (let i = 0; i < times; i++) run(body, Object.assign({}, sc, { [name]: i }), rounds.concat([i]));
+        continue;
       }
-    });
-  }
+      const [pos, named] = splitArgs(rest, PATH_KEYWORDS[word] || []);
+      wrapLine(line, () => {
+        if (word === "move" || word === "line") {
+          if (pos.length !== 3) fail(line, `inside a path, '${word}' needs three numbers: \`${word} x, y, z\``);
+          const [x, y, z] = pos.map((v) => number(v, sc, word));
+          word === "move" ? path.move(x, y, z) : path.line(x, y, z, integer(named.steps ?? 1, sc, "steps", 1, 4096));
+        } else if (word === "curve") {
+          const missing = ["x", "y", "z"].filter((k) => named[k] === undefined);
+          if (missing.length) fail(line, "a path curve needs x, y and z, e.g. `curve x = cos(t*tau)  y = sin(t*tau)  z = t  steps 64`");
+          curveOf(named.x, named.y, named.z, named, sc, key);
+        } else if (word === "follow") {
+          const call = followCall(pos, named, line);
+          curveOf(`(${call})[0]`, `(${call})[1]`, `(${call})[2]`, named, sc, key);
+        } else if (word === "spline") {
+          const points = splinePoints(pos, line, sc, 3);
+          if (named.steps !== undefined || !res) path.spline(points, integer(named.steps ?? CLASSIC.path, sc, "steps", 1, 8192));
+          else {
+            path.spline(points, null, res.lookup(key, "spline"), tolerance);
+            res.record(key, "spline", path.chosen);
+          }
+        } else if (word === "helix") {
+          for (const need of ["radius", "pitch", "turns"])
+            if (named[need] === undefined) fail(line, "helix needs radius, pitch and turns, e.g. `helix radius 0.02 pitch 0.006 turns 5`");
+          path.helix(number(named.radius, sc, "radius"), number(named.pitch, sc, "pitch"), number(named.turns, sc, "turns"),
+                     named.steps !== undefined ? integer(named.steps, sc, "steps", 2, 20000) : null,
+                     number(named.start ?? 0, sc, "start"));
+        }
+      });
+    }
+  };
+  run(ops, scope, []);
   return path;
 }
 
-function buildPart(name, ops, scope) {
-  let profiles = [], path = null, solid = null, bevel = false;
+// does a profile have arcs or curves (at any depth of repeats)? then a spin shares its tolerance
+const isCurved = (ops) => ops.some(([w, , , body]) => ["arc", "curve", "follow", "spline"].includes(w) || (w === "repeat" && isCurved(body)));
+
+// every part in order; a part's maths can measure the distance to one built before it
+function buildAll(parts, scope, res) {
+  const others = new Map();
+  return parts.map(([name, mode, ops]) => {
+    const part = Object.assign({ name, mode }, buildPart(name, ops, scope, res, others));
+    others.set(name, part.solid);
+    return part;
+  });
+}
+function buildPart(name, ops, scope, res = null, others = new Map()) {
+  let profiles = [], path = null, solid = null;
+  const bevels = [];
+  const carried = ops.some(([w]) => w === "revolve" || w === "sweep" || w === "loft");
+  let curved = false;
   for (const [word, rest, line] of ops) {
-    if (word === "profile") { profiles.push(buildProfile(rest, scope)); continue; }
-    if (word === "path") { path = buildPath(rest, scope); continue; }
+    if (word === "profile") {
+      curved = isCurved(rest);
+      const profile = buildProfile(rest, scope, res, carried && curved ? 0.5 : 1);
+      if (res && res.mode === "use" && res.plan.has("keep:" + line)) profile.plannedKeep = res.plan.get("keep:" + line);
+      if (res && res.mode === "plan") {
+        try { profile.finishFull(); res.plan.set("keep:" + line, profile.keptIdx.slice()); } catch (e) { if (!(e instanceof ExprError)) throw e; }
+      }
+      profiles.push(profile);
+      continue;
+    }
+    if (word === "path") { path = buildPath(rest, scope, res); continue; }
     const profile = profiles.length ? profiles[profiles.length - 1] : null;
     const [pos, named] = splitArgs(rest, KEYWORDS[word] || []);
     wrapLine(line, () => {
       if (word === "revolve") {
         if (!profile) fail(line, "revolve needs a profile above it");
-        solid = revolve(profile, integer(named.segments ?? 48, scope, "segments", 3, 4096),
-                        number(named.degrees ?? named.angle ?? 360, scope, "degrees"), named.axis ?? "z", yes(named.cap, "yes"));
+        const degrees = number(named.degrees ?? named.angle ?? 360, scope, "degrees");
+        let segments;
+        if (named.segments !== undefined || !res) segments = integer(named.segments ?? CLASSIC.segments, scope, "segments", 3, 4096);
+        else {
+          segments = res.lookup(line, "segments");
+          if (segments === null) segments = revolveSegments(profile.finish(), degrees, res.tolerance * (curved ? 0.5 : 1));
+          res.record(line, "segments", segments);
+        }
+        solid = revolve(profile, segments, degrees, named.axis ?? "z", yes(named.cap, "yes"));
       } else if (word === "extrude") {
         if (!profile) fail(line, "extrude needs a profile above it");
+        const rounding = number(named.round ?? 0, scope, "round");
+        let pieces = 4;
+        if (rounding > 0 && res) {
+          const key = "round:" + line;
+          pieces = res.lookup(key, "round");
+          if (pieces === null) pieces = circleSteps(rounding, Math.PI / 2, res.tolerance);
+          res.record(key, "round", pieces);
+        }
         solid = extrude(profile, number(pos.length ? pos[0] : named.depth ?? 1, scope, "depth"),
                         integer(named.steps ?? 1, scope, "steps", 1, 4096), named.axis ?? "z", yes(named.cap, "yes"),
-                        number(named.taper ?? 1, scope, "taper"));
+                        number(named.taper ?? 1, scope, "taper"), rounding, pieces);
+        profiles = [];
+      } else if (word === "surface") {
+        solid = buildSurface(pos, named, scope, res, line);
         profiles = [];
       } else if (word === "sweep") {
         if (!profile) fail(line, "sweep needs a profile above it");
@@ -878,7 +2024,10 @@ function buildPart(name, ops, scope) {
         solid = loft(profiles, integer(named.steps ?? 1, scope, "steps", 1, 512), yes(named.cap, "yes"), named.axis ?? "z");
         profiles = [];
       } else if (word === "bevel") {
-        bevel = true;
+        const b = bevelOptions(rest, scope, line);
+        const late = b.select.filter((s) => AFTER_BOOLEANS.includes(s));
+        if (late.length) fail(line, `'${late[0]}' edges only exist once parts are combined: put this bevel under \`finish\``);
+        bevels.push(b);
       } else if (word === "translate" || word === "rotate" || word === "scale") {
         if (!solid) fail(line, `${word} needs something to act on`);
         const vec = vector(pos, named, scope, word === "scale" ? [1, 1, 1] : [0, 0, 0], line);
@@ -895,40 +2044,114 @@ function buildPart(name, ops, scope) {
           if (step.every((v) => v === 0)) fail(line, "array needs a direction (x, y or z) or `around z`");
         }
         solid = array(solid, count, step, around === undefined ? null : around);
+      } else if (word === "at") {
+        if (!solid) fail(line, "at needs something to place");
+        const gs = groups(rest);
+        if (!gs.length) fail(line, "at needs positions: `at (0.1, 0, 0), (-0.1, 0, 0)`");
+        const spots = gs.map((g) => {
+          if (g.length !== 3) fail(line, `each position needs x, y and z (got ${g.length} numbers)`);
+          return g.map((v) => number(v, scope, "position"));
+        });
+        solid = place(solid, spots);
+      } else if (word === "displace") {
+        if (!solid) fail(line, "displace needs something to move: put it after revolve, extrude, surface…");
+        solid = displaceSolid(solid, pos, named, scope, others, line);
+      } else if (word === "relax") {
+        if (!solid) fail(line, "relax needs something to even out: put it after revolve, extrude, surface…");
+        solid = relaxSolid(solid, pos, named, scope, line);
+      } else if (word === "drape") {
+        if (!solid) fail(line, "drape needs a sheet to lay down: a `surface` (or any part) above it");
+        solid = drapeSolid(solid, named, scope, others, line);
+      } else if (word === "mirror") {
+        if (!solid) fail(line, "mirror needs something to mirror");
+        const axes = rest.replace(/,/g, " ").split(/\s+/).join("").toLowerCase();
+        if (!axes || [...axes].some((a) => !"xyz".includes(a))) fail(line, "mirror takes the axes to mirror across: `mirror x`, `mirror x y`");
+        solid = mirror(solid, axes);
       }
     });
   }
-  if (!solid) throw new ShapeError(`part '${name}' never becomes a solid: add a revolve, extrude, sweep or loft`);
-  return { solid, bevel };
+  if (!solid) throw new ShapeError(`part '${name}' never becomes a solid: add a revolve, extrude, sweep, loft or surface`);
+  const allowed = new Set([...SELECTORS.filter((s) => !AFTER_BOOLEANS.includes(s)), ...solid.tagNames]);
+  for (const b of bevels) checkSelectors(b, allowed);
+  return { solid, bevel: bevels.length ? bevels : null };
 }
 
 class Shape {
-  constructor(params, parts, finish) { this.params = params; this.parts = parts; this.finish = finish; }
+  constructor(params, parts, finish, lets, detail, defs) {
+    this.params = params; this.parts = parts; this.finish = finish; this.lets = lets || []; this.detail = detail || null; this._cache = null;
+    this.defs = defs || {};
+  }
   values(overrides) {
     const scope = {};
     for (const p of this.params) scope[p.name] = p.default;
+    if (Object.keys(this.defs).length) scope._defs = this.defs;
     for (const [k, v] of Object.entries(overrides || {})) if (k in scope) scope[k] = Number(v);
+    for (const [name, source, line] of this.lets) scope[name] = wrapLine(line, () => number(source, scope, name));
     return scope;
   }
+  _detail() {
+    if (!this.detail) return ["relative", DETAIL_PRESETS.normal];
+    const [text, line] = this.detail, word = text.trim().toLowerCase();
+    if (word === "classic") return ["classic", null];
+    if (word in DETAIL_PRESETS) return ["relative", DETAIL_PRESETS[word]];
+    const value = wrapLine(line, () => number(text, this.values(), "detail"));
+    if (value <= 0) fail(line, "detail is the most a facet may stray from the true curve, in metres; it has to be above 0 (or say draft, normal, fine or classic)");
+    return ["absolute", value];
+  }
+  _resolution() {
+    if (this._cache) return this._cache;
+    const [kind, value] = this._detail();
+    const scope = this.values();
+    const make = (res) => buildAll(this.parts, scope, res);
+    if (kind === "classic") { this._cache = { plan: null, tolerance: null, parts: make(null) }; return this._cache; }
+    let tolerance = value;
+    if (kind === "relative") {
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (const part of make(new Resolution("draft", null))) {
+        const v = part.solid.verts;
+        for (let i = 0; i < v.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], v[i + k]); hi[k] = Math.max(hi[k], v[i + k]); }
+      }
+      const size = isFinite(lo[0]) ? Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) : 1;
+      tolerance = value * (size || 1);
+    }
+    const res = new Resolution("plan", tolerance);
+    const parts = make(res);
+    this._cache = { plan: res.plan, tolerance, parts, chosen: res.chosen };
+    return this._cache;
+  }
   buildParts(overrides) {
+    const r = this._resolution();
+    const defaults = {};
+    for (const p of this.params) defaults[p.name] = p.default;
+    const same = !overrides || Object.entries(defaults).every(([k, v]) => !(k in overrides) || Math.abs(Number(overrides[k]) - v) < 1e-15);
+    if (same) return r.parts;
     const scope = this.values(overrides);
-    return this.parts.map(([name, mode, ops]) => Object.assign({ name, mode }, buildPart(name, ops, scope)));
+    const res = r.tolerance === null ? null : new Resolution("use", r.tolerance, r.plan);
+    return buildAll(this.parts, scope, res);
   }
   build(overrides) { return join(this.buildParts(overrides).map((p) => p.solid)); }
 }
 
 function parse(source) {
-  const params = [], parts = [], finish = [], seen = new Set();
-  let current = null, block = null, inFinish = false;
+  const params = [], parts = [], finish = [], lets = [], seen = new Set(), defs = {};
+  let current = null, block = null, inFinish = false, detail = null, repeats = [];
   String(source).split(/\r?\n/).forEach((raw, k) => {
     const line = k + 1, text = raw.split("#")[0].trimEnd();
     if (!text.trim()) return;
     const bits0 = text.trim().split(/\s+/);
     const word = bits0[0].toLowerCase(), rest = text.trim().slice(bits0[0].length).trim();
+    const indent = text.length - text.trimStart().length;
+    while (repeats.length && indent <= repeats[repeats.length - 1][0]) repeats.pop();
+    if (repeats.length && !REPEAT_WORDS.includes(word))
+      fail(line, `'${word}' can't be repeated: inside a repeat go move, line, arc, curve, follow, spline and more repeats`);
     if (word === "finish") { inFinish = true; block = null; return; }
     if (inFinish) {
-      if (word === "bevel" || word === "smooth") { finish.push([word, rest, line]); return; }
-      fail(line, `after \`finish\` only bevel and smooth make sense, not '${word}'`);
+      if (word === "bevel" || word === "smooth" || word === "normals") {
+        if (word === "normals" && !["weighted", "smooth"].includes(rest.trim().toLowerCase()))
+          fail(line, "normals takes `weighted` (the default) or `smooth`");
+        finish.push([word, rest, line]); return;
+      }
+      fail(line, `after \`finish\` only bevel, smooth and normals make sense, not '${word}'`);
     }
     if (word === "param") {
       const bits = rest.split(/\s+/).filter(Boolean);
@@ -936,7 +2159,7 @@ function parse(source) {
       const name = bits[0];
       if (!/^[a-zA-Z_]\w*$/.test(name)) fail(line, `'${name}' is not a usable name`);
       if (seen.has(name)) fail(line, `'${name}' is declared twice`);
-      if (["t", "pi", "tau", "e"].includes(name)) fail(line, `'${name}' is reserved`);
+      if (RESERVED.includes(name)) fail(line, `'${name}' is reserved`);
       seen.add(name);
       wrapLine(line, () => {
         const dflt = bits.length > 1 ? number(bits[1], null, name) : 1;
@@ -944,6 +2167,28 @@ function parse(source) {
         const hi = bits.length > 3 ? number(bits[3], null, name) : Math.max(1, dflt * 2 || 1);
         params.push({ name, default: dflt, min: lo, max: hi });
       });
+      return;
+    }
+    if (word === "let") {
+      const m = /^\s*([A-Za-z_]\w*)\s*=\s*(.+)$/.exec(rest);
+      if (!m) fail(line, "let gives a name to some maths: `let rim = radius * 0.9`");
+      const name = m[1];
+      if (seen.has(name)) fail(line, `'${name}' is declared twice`);
+      if (RESERVED.includes(name) || name in FN) fail(line, `'${name}' is reserved`);
+      seen.add(name);
+      lets.push([name, m[2].trim(), line]);
+      return;
+    }
+    if (word === "def") {
+      const d = wrapLine(line, () => parseDef(rest));
+      if (seen.has(d.name) || d.name in defs) fail(line, `'${d.name}' is declared twice`);
+      if (RESERVED.includes(d.name)) fail(line, `'${d.name}' is reserved`);
+      defs[d.name] = { params: d.params, body: d.body, line };
+      return;
+    }
+    if (word === "detail") {
+      if (!rest.trim()) fail(line, "detail takes draft, normal, fine, classic, or a tolerance in metres");
+      detail = [rest.trim(), line];
       return;
     }
     if (word === "part") {
@@ -956,23 +2201,178 @@ function parse(source) {
       return;
     }
     if (!current) { current = ["shape", "add", []]; parts.push(current); }
-    if (word === "profile" || word === "path") { block = [word, []]; current[2].push([word, block[1], line]); return; }
+    if (word === "profile" || word === "path") {
+      block = [word, []]; repeats = []; current[2].push([word, block[1], line]);
+      const flag = rest.trim().toLowerCase();
+      if (flag === "keep" && word === "profile") block[1].push(["keep", "", line]);
+      else if (flag) fail(line, `'${word}' takes nothing after it` + (word === "profile" ? " except `keep`" : ""));
+      return;
+    }
     if (PROFILE_WORDS.includes(word) || PATH_WORDS.includes(word)) {
       if (!block) fail(line, `'${word}' belongs inside a \`profile\` or \`path\` block`);
       const allowed = block[0] === "profile" ? PROFILE_WORDS : PATH_WORDS;
       if (!allowed.includes(word)) fail(line, `'${word}' can't be used inside a \`${block[0]}\` block`);
-      block[1].push([word, rest, line]);
+      const into = repeats.length ? repeats[repeats.length - 1][1] : block[1];
+      if (word === "repeat") {
+        repeatHeader(rest, line);
+        const body = [];
+        into.push([word, rest, line, body]);
+        repeats.push([indent, body]);
+      } else into.push([word, rest, line]);
       return;
     }
     if (SOLID_WORDS.includes(word)) { current[2].push([word, rest, line]); block = null; return; }
-    fail(line, `'${word}' is not a shape command. Try: param, part, finish, profile, path, ` +
+    fail(line, `'${word}' is not a shape command. Try: param, let, def, detail, part, finish, profile, path, ` +
       Array.from(new Set(PROFILE_WORDS.concat(PATH_WORDS, SOLID_WORDS))).sort().join(", "));
   });
   if (!parts.length) throw new ShapeError("nothing to build: describe a profile and a revolve or extrude");
-  return new Shape(params, parts, finish);
+  const clash = Object.keys(defs).filter((n) => seen.has(n)).sort();
+  if (clash.length) fail(defs[clash[0]].line, `'${clash[0]}' is both a def and a param or let`);
+  return new Shape(params, parts, finish, lets, detail, defs);
 }
 
-const CodeShapes = { parse, evaluate, splitArgs, ExprError, ShapeError, Solid, join };
+// ---- booleans, with Manifold (csg.py does the same in Python) ----------------------------
+// `wasm` is the initialised manifold-3d module. Adding parts are unioned in order, then each
+// subtract / intersect is applied in order. Returns triangles, the part each came from, and
+// the genus and volume; every Manifold object made here is freed before returning.
+function combine(parts, wasm) {
+  const { Manifold, Mesh } = wasm, t0 = (typeof performance !== "undefined" ? performance : Date).now();
+  const live = [], keep = (m) => { live.push(m); return m; };
+  const order = parts.map((p, i) => i).filter((i) => parts[i].mode === "add" && !parts[i].solid.empty)
+    .concat(parts.map((p, i) => i).filter((i) => parts[i].mode !== "add" && !parts[i].solid.empty));
+  if (!order.length || parts[order[0]].mode !== "add") throw new ShapeError("there is nothing to subtract from: give the shape a part that adds");
+  const owner = new Map(), notes = [];
+  try {
+    let result = null;
+    for (const i of order) {
+      // each triangle remembers its part (a reserved original ID) and its face (a face ID)
+      const part = parts[i], tris = [], face = [];
+      part.solid.polygons().forEach((poly, k) => {
+        for (const t of triangulate(part.solid.verts, poly)) { tris.push(t[0], t[1], t[2]); face.push(k); }
+      });
+      const original = Manifold.reserveIDs(1);
+      let piece;
+      try {
+        piece = keep(new Manifold(new Mesh({ numProp: 3, vertProperties: Float32Array.from(part.solid.verts), triVerts: Uint32Array.from(tris),
+          faceID: Uint32Array.from(face), runOriginalID: Uint32Array.of(original), runIndex: Uint32Array.of(0, tris.length) })));
+      } catch (e) { throw new ShapeError(`part '${part.name}' isn't a closed solid, so it can't be cut or added`); }
+      if (piece.status() !== "NoError") throw new ShapeError(`part '${part.name}' isn't a closed solid, so it can't be cut or added (${piece.status()})`);
+      owner.set(original, i);
+      if (!result) { result = piece; continue; }
+      const before = result.volume();
+      if (part.mode === "add") {
+        result = keep(result.add(piece));
+        if (result.volume() - before < 1e-6 * Math.max(piece.volume(), 1e-18)) notes.push(["warn", `part '${part.name}' adds nothing: it is hidden inside the others`]);
+      } else if (part.mode === "subtract") {
+        result = keep(result.subtract(piece));
+        if (before - result.volume() < 1e-6 * Math.max(before, 1e-18)) notes.push(["warn", `part '${part.name}' cuts nothing: it removes no material`]);
+      } else result = keep(result.intersect(piece));
+    }
+    const mesh = result.getMesh(), np = mesh.numProp, nv = mesh.vertProperties.length / np;
+    const verts = new Float32Array(nv * 3);
+    for (let k = 0; k < nv; k++) for (let c = 0; c < 3; c++) verts[3 * k + c] = mesh.vertProperties[np * k + c];
+    const tris = Uint32Array.from(mesh.triVerts), partOfTri = new Int32Array(tris.length / 3).fill(-1);
+    for (let r = 0; r < mesh.runOriginalID.length; r++) {
+      const who = owner.has(mesh.runOriginalID[r]) ? owner.get(mesh.runOriginalID[r]) : -1;
+      partOfTri.fill(who, mesh.runIndex[r] / 3, mesh.runIndex[r + 1] / 3);
+    }
+    const faceOfTri = Int32Array.from(mesh.faceID);
+    const ms = (typeof performance !== "undefined" ? performance : Date).now() - t0;
+    return { verts, tris, partOfTri, faceOfTri, genus: result.genus(), volume: result.volume(), notes, ms };
+  } finally {
+    for (const m of live) { try { m.delete(); } catch (e) { /* already freed */ } }
+  }
+}
+
+// ---- back to faces a person can work with (the same as csg.polygons in Python) -----------
+function singleLoop(tris) {
+  const edges = new Set(), key = (a, b) => a + "," + b;
+  for (const t of tris) for (let k = 0; k < 3; k++) edges.add(key(t[k], t[(k + 1) % 3]));
+  const nxt = new Map();
+  for (const t of tris) for (let k = 0; k < 3; k++) {
+    const a = t[k], b = t[(k + 1) % 3];
+    if (edges.has(key(b, a))) continue;
+    if (nxt.has(a)) return null;                     // the outline touches itself
+    nxt.set(a, b);
+  }
+  if (!nxt.size) return null;
+  const start = Math.min(...nxt.keys()), loop = [start];
+  let v = nxt.get(start);
+  while (v !== start) {
+    loop.push(v); v = nxt.get(v);
+    if (v === undefined || loop.length > nxt.size) return null;
+  }
+  return loop.length === nxt.size ? loop : null;
+}
+function convexPieces(tris, verts) {
+  const V = (i) => [verts[3 * i], verts[3 * i + 1], verts[3 * i + 2]];
+  const sub = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+  const cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+  const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+  const [a, b, c] = tris[0].map(V), n = cross(sub(b, a), sub(c, a));
+  const polys = new Map(tris.map((t, k) => [k, [t[0], t[1], t[2]]])), owner = new Map(), key = (x, y) => x + "," + y;
+  for (const [k, p] of polys) for (let i = 0; i < 3; i++) owner.set(key(p[i], p[(i + 1) % 3]), k);
+  const inner = [];
+  for (const t of tris) for (let i = 0; i < 3; i++) {
+    const x = Math.min(t[i], t[(i + 1) % 3]), y = Math.max(t[i], t[(i + 1) % 3]);
+    if (owner.has(key(x, y)) && owner.has(key(y, x))) inner.push([x, y]);
+  }
+  inner.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  const left = (p, q, r) => dot(cross(sub(V(q), V(p)), sub(V(r), V(q))), n) >= -1e-15;
+  let last = null;
+  for (const [x, y] of inner) {
+    if (last && last[0] === x && last[1] === y) continue;
+    last = [x, y];
+    if (!owner.has(key(x, y)) || !owner.has(key(y, x))) continue;
+    const P = owner.get(key(x, y)), Q = owner.get(key(y, x));
+    if (P === Q) continue;
+    const pp = polys.get(P), qq = polys.get(Q), i = pp.indexOf(y), j = qq.indexOf(x);
+    const pr = pp.slice(i).concat(pp.slice(0, i)), qr = qq.slice(j).concat(qq.slice(0, j));
+    const merged = pr.concat(qr.slice(1, -1)), k = pr.length - 1;
+    if (!(left(merged[k - 1], x, merged[(k + 1) % merged.length]) && left(merged[merged.length - 1], y, merged[1]))) continue;
+    owner.delete(key(x, y)); owner.delete(key(y, x));
+    for (let e = 0; e < qq.length; e++) { const kk = key(qq[e], qq[(e + 1) % qq.length]); if (owner.has(kk)) owner.set(kk, P); }
+    polys.set(P, merged); polys.delete(Q);
+  }
+  return [...polys.keys()].sort((p, q) => p - q).map((k) => polys.get(k));
+}
+function patches(tris) {
+  const parent = tris.map((t, k) => k);
+  const root = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const seen = new Map();
+  tris.forEach((t, k) => {
+    for (let i = 0; i < 3; i++) {
+      const e = Math.min(t[i], t[(i + 1) % 3]) + "," + Math.max(t[i], t[(i + 1) % 3]);
+      if (seen.has(e)) parent[root(k)] = root(seen.get(e)); else seen.set(e, k);
+    }
+  });
+  const groups = new Map();
+  tris.forEach((t, k) => { const r = root(k); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(t); });
+  return [...groups.keys()].sort((p, q) => p - q).map((r) => groups.get(r));
+}
+// Manifold's triangles joined back into the faces they were cut from: one n-gon where a face
+// kept a single outline, a few convex pieces where a cut left holes in it. Watertight.
+function polygonsOf(cut) {
+  const nt = cut.tris.length / 3, polys = [], owners = [];
+  if (!nt) return { polys, owners };
+  let maxFace = 0;
+  for (let k = 0; k < nt; k++) maxFace = Math.max(maxFace, cut.faceOfTri[k]);
+  const key = (k) => (cut.partOfTri[k] + 1) * (maxFace + 1) + cut.faceOfTri[k];
+  const order = Array.from({ length: nt }, (_, k) => k).sort((p, q) => key(p) - key(q) || p - q);
+  for (let s = 0; s < nt;) {
+    let e = s;
+    while (e < nt && key(order[e]) === key(order[s])) e++;
+    const group = order.slice(s, e).map((k) => [cut.tris[3 * k], cut.tris[3 * k + 1], cut.tris[3 * k + 2]]);
+    for (const patch of patches(group)) {
+      const loop = singleLoop(patch), pieces = loop ? [loop] : convexPieces(patch, cut.verts);
+      for (const p of pieces) { polys.push(p); owners.push(cut.partOfTri[order[s]]); }
+    }
+    s = e;
+  }
+  return { polys, owners };
+}
+
+const CodeShapes = { parse, evaluate, splitArgs, ExprError, ShapeError, Solid, join, triangulate, combine, polygonsOf };
 if (typeof module !== "undefined" && module.exports) module.exports = CodeShapes;
 else root.CodeShapes = CodeShapes;
 })(typeof self !== "undefined" ? self : this);

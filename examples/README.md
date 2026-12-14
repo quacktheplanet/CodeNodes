@@ -12,6 +12,7 @@ which is fine for all of these except `gpu_demo.py`: the GPU nodes need a window
 | [`level_demo.py`](level_demo.py) | terrain with a canyon, a trail that becomes a bridge, a walled courtyard, a forest and lamps, all through the assistant tools | `blender -b --factory-startup --python examples/level_demo.py -- level.png --save level.blend` |
 | [`web_demo.py`](web_demo.py) | the level above as an interactive web page with four sliders (about 5.8 MB) | `blender -b --factory-startup --python examples/web_demo.py -- level.blend level.html` |
 | [`web_simple.py`](web_simple.py) | the smallest useful page: one walled courtyard with sliders | `blender -b --factory-startup --python examples/web_simple.py -- courtyard.html` |
+| [`shape_playground.py`](shape_playground.py) | six Code Shapes on one live page (pick, slide, edit the source; holes cut in the browser); no Blender | `python examples/shape_playground.py playground.html` |
 
 Output goes where you point it. Without an argument, files land next to the scripts, and git
 ignores them.

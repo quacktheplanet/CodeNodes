@@ -210,6 +210,18 @@ def bake_to_nodes(name: str) -> dict:
     return _call("bake_to_nodes", name=name)
 
 
+@mcp.tool()
+def shape_to_nodes(name: str) -> dict:
+    """Turn a Code Shape into a native Geometry Nodes modifier: its params become the
+    modifier's inputs and stock nodes build the same mesh every time Blender evaluates it,
+    so the file opens, edits and renders without CodeNodes (booleans use Mesh Boolean).
+
+    Paths (sweep, helix), lofts, shells and bevels picked by name can't convert yet: the
+    answer names the line, and the object is left as it was.
+    """
+    return _call("shape_to_nodes", name=name)
+
+
 def _with_images(result, paths):
     """A tool's answer as text, followed by its pictures as real images."""
     import json
