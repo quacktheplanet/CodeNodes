@@ -1463,9 +1463,9 @@ def _relax(g, ex, solid, positional, named):
 
 def _drape(g, ex, solid, named, others, line_no):
     """A cloth over another part (solids.drape): Raycast straight down onto it (Triangulate ›
-    Shortest Diagonal first, as the kernel splits quads) gives each vertex its support, kept
-    as an attribute; then a Repeat Zone evens the heights out (Blur Attribute, one round) and
-    lifts them back onto the support, `rounds` times."""
+    Shortest Diagonal first, as the kernel splits quads) at the vertices, edge middles and face
+    centres gives each vertex its support, kept as an attribute; then a Repeat Zone evens the
+    heights out (Blur Attribute, one round) and lifts them back onto the support, `rounds` times."""
     target = others[language.drape_target(named, others, line_no)]
     tri = _shortest_diagonal(g.geo("GeometryNodeTriangulate", target))
     box = g.geo("GeometryNodeBoundBox", target)
@@ -1485,8 +1485,32 @@ def _drape(g, ex, solid, named, others, line_no):
     g.put(_in(ray, "Ray Length"), g.add(g.sub(start, z_min), 1.0))
     hit_z = g.node("ShaderNodeSeparateXYZ")
     g.links.new(_out(ray, "Hit Position"), hit_z.inputs[0])
-    hit = _out(ray, "Is Hit")
-    support = g.math("MAXIMUM", g.mix(floor, g.add(hit_z.outputs[2], gap), hit), floor)
+    # the height of the part straight below wherever this is evaluated: at a vertex, the middle
+    # of an edge (Position on the edge domain) or the centre of a face (on the face domain)
+    top = g.mix(-1e6, hit_z.outputs[2], _out(ray, "Is Hit"))
+    # held up by the faces round it (solids.drape_support): a face by the highest of the part
+    # under its corners, edge middles and centre, a vertex by the highest of its faces, worked
+    # on the corner domain with Field Min & Max grouped by face, then by vertex
+    vertex = g.node("GeometryNodeVertexOfCorner").outputs[0]
+    face = _out(g.node("GeometryNodeFaceOfCorner"), "Face Index")
+    next_edge = _out(g.node("GeometryNodeEdgesOfCorner"), "Next Edge Index")
+
+    def at(domain, index):
+        node = g.node("GeometryNodeFieldAtIndex", domain=domain, data_type="FLOAT")
+        g.put(_in(node, "Value"), top)
+        g.links.new(index, _in(node, "Index"))
+        return _out(node, "Value")
+
+    def group_max(value, group):
+        node = g.node("GeometryNodeFieldMinAndMax", domain="CORNER", data_type="FLOAT")
+        g.put(_in(node, "Value"), value)
+        g.links.new(group, _in(node, "Group ID"))
+        return _out(node, "Max")
+    corner = g.math("MAXIMUM", at("POINT", vertex), at("EDGE", next_edge))
+    by_face = g.math("MAXIMUM", group_max(corner, face), at("FACE", face))
+    by_vertex = g.node("GeometryNodeFieldOnDomain", domain="CORNER", data_type="FLOAT")
+    g.put(_in(by_vertex, "Value"), group_max(by_face, vertex))
+    support = g.math("MAXIMUM", g.add(_out(by_vertex, "Value"), gap), floor)
     store = g.node("GeometryNodeStoreNamedAttribute", data_type="FLOAT", domain="POINT")
     g.links.new(solid, store.inputs[0])
     _in(store, "Name").default_value = "cn_support"

@@ -166,11 +166,11 @@ Still open there: `path` (sweep, helix), `loft` between profiles (a `surface` co
   bounding-sphere prune over every triangle. That's fine up to roughly 10k × 5k, about
   0.1–0.3 s. The browser does the same in plain loops. A BVH would make both scale; nodes are
   already fast (Blender's BVH).
-- **Shading at the edge of a drape.** Below about 20 rounds the cloth drops off the support (a
-  ball's sides) within one grid cell. That shows as a jagged ring, because a square grid samples
-  a round edge. More rounds or a finer sheet hide it. A smoother support would fix it, for
-  example blurring the support once before the rounds, or limiting how steeply the support may
-  fall from one vertex to the next.
+- **The hem of a drape at low stiffness.** Nothing shows through any more, since each vertex
+  is held up by the faces around it. But at very few rounds the cloth hangs straight down from
+  the widest point, and where that skirt meets the floor its hem is a staircase (a square grid
+  tracing a circle). More rounds or a finer sheet hide it; letting x and y move (a real hanging
+  cloth, above) would fix it.
 - **Big trees.** Every displace, relax and drape adds a handful of nodes. The "code as node
   groups" idea in the gaps list would keep large shapes readable.
 - **Slow Blender tests.** The node parity suite takes several minutes. Splitting it into a

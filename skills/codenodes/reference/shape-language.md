@@ -136,8 +136,10 @@ part stone
   does. `w` defaults to 1, can be maths of `x, y, z` (worked out before the first round), 0 holds
   a vertex still. Shrinks a little as it smooths.
 - `drape onto name [rounds n] [gap g] [floor f]`: a sheet laid over a part written above. Each
-  vertex keeps x and y and starts on the highest face of `name` below or above it, plus `gap`, or
-  on the floor (`name`'s lowest point unless `floor` says) where nothing is under it. Then `n`
+  vertex keeps x and y and is held up high enough that none of the cloth faces around it dips
+  into `name` (`gap` clear of it; `name` is checked under the corners, edge middles and centre
+  of each face), or on the floor (`name`'s lowest point unless `floor` says) where nothing is
+  under it. Then `n`
   rounds (default 20) of evening heights with neighbours, each followed by lifting back onto that
   support. 0 hugs the shape; more is a stiffer cloth tenting out from the high points (a lot of
   rounds lifts it all toward the top). An open sheet's faces look along u x v (up, for

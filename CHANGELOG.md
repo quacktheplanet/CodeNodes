@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased: drape never lets what's under it show through
+
+- `drape` used to keep each cloth *vertex* above the part, so a face between a vertex on the
+  part and one beside it could cut straight through (the ball showed through the cloth: up to
+  5 cm at low stiffness, about 2 mm with `gap 0`). Each vertex is now held up by the faces
+  around it: a face by the highest of the part under its corners, edge middles and centre.
+  The cloth now stays the full `gap` clear everywhere. At stiffness 0 it hangs straight down
+  from the widest point, like a skirt.
+- Same rule in the browser and in Geometry Nodes (Raycast evaluated on the point, edge and face
+  domains, then Field Min & Max grouped by face and by vertex on the corner domain).
+- `tests/test_noise_parity.py` holds Code Shape `noise()` / `voronoi()` equal to ExpressNode's
+  reference noise. tests/test_shapes_finish.py checks that nothing pokes through (39).
+
 ## Unreleased: ExpressNode joins the repository
 
 - ExpressNode (formerly quacktheplanet/ExpressNode) is merged in with its full history. The package
