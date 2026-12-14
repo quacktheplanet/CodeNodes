@@ -25,6 +25,7 @@ class ShapeError extends ExprError {}
 
 const isArr = (v) => v instanceof Float64Array;
 function map1(a, f) {
+  if (a instanceof Point) throw new ExprError(POINT_MATHS);
   if (!isArr(a)) return f(a);
   const out = new Float64Array(a.length);
   for (let i = 0; i < a.length; i++) out[i] = f(a[i]);
@@ -32,6 +33,7 @@ function map1(a, f) {
 }
 function mapN(args, f) {
   let n = -1;
+  for (const a of args) if (a instanceof Point) throw new ExprError(POINT_MATHS);
   for (const a of args) if (isArr(a)) {
     if (n >= 0 && a.length !== n) throw new ExprError(`values of different lengths (${n} and ${a.length})`);
     n = a.length;
@@ -100,11 +102,15 @@ function voronoiF1(x, y, z) {
   return best;
 }
 const CONSTANTS = { pi: Math.PI, tau: 2 * Math.PI, e: Math.E };
+// a point made by maths: (x, y) or (x, y, z); pick a coordinate with [0], [1], [2]
+class Point { constructor(v) { this.v = v; } }
+const POINT_MATHS = "a point (x, y) can't be used in arithmetic or a function: pick one coordinate with [0], [1] or [2]";
+const MAX_DEPTH = 32;
 const WORDS = new Set(["if", "else", "and", "or", "not", "in", "is", "lambda", "for"]);
 
 function tokens(text) {
   const out = [];
-  const re = /\s*(?:(\d[\d_]*\.?[\d_]*(?:[eE][+-]?\d+)?|\.\d[\d_]*(?:[eE][+-]?\d+)?)|([A-Za-z_]\w*)|(\*\*|\/\/|<=|>=|==|!=|[-+*\/%<>(),]))/y;
+  const re = /\s*(?:(\d[\d_]*\.?[\d_]*(?:[eE][+-]?\d+)?|\.\d[\d_]*(?:[eE][+-]?\d+)?)|([A-Za-z_]\w*)|(\*\*|\/\/|<=|>=|==|!=|[-+*\/%<>(),\[\]]))/y;
   let at = 0;
   while (at < text.length) {
     if (/^\s*$/.test(text.slice(at))) break;
@@ -189,8 +195,21 @@ function compile(text) {
     return power();
   }
   function power() {
-    const base = atom();
-    if (isOp("**")) { i++; const ex = factor(); return (s) => mapN([base(s), ex(s)], Math.pow); }
+    let base = atom();
+    while (isOp("[")) {                      // rim(t)[0]: one coordinate of a point
+      i++;
+      const t = toks[i++];
+      if (!t || t.k !== "num" || !Number.isInteger(t.v) || !isOp("]")) bad("pick a coordinate with [0], [1] or [2]");
+      i++;
+      const from = base, idx = t.v;
+      base = (s) => {
+        const v = from(s);
+        if (!(v instanceof Point)) throw new ExprError(`only a point can be picked from with [${idx}] (in '${text}')`);
+        if (idx >= v.v.length) throw new ExprError(`that point has ${v.v.length} coordinates, so [${idx}] isn't one (in '${text}')`);
+        return v.v[idx];
+      };
+    }
+    if (isOp("**")) { i++; const b = base, ex = factor(); return (s) => mapN([b(s), ex(s)], Math.pow); }
     return base;
   }
   function atom() {
@@ -199,6 +218,14 @@ function compile(text) {
     if (t.k === "num") { const v = t.v; return () => v; }
     if (t.k === "op" && t.v === "(") {
       const inner = expr();
+      if (isOp(",")) {                       // a point: (x, y) or (x, y, z)
+        const parts = [inner];
+        while (isOp(",")) { i++; if (isOp(")")) break; parts.push(expr()); }
+        if (!isOp(")")) bad("a bracket is not closed");
+        i++;
+        if (parts.length < 2 || parts.length > 3) throw new ExprError(`a point has two or three coordinates (in '${text}')`);
+        return (s) => new Point(parts.map((f) => { const v = f(s); if (v instanceof Point) throw new ExprError(`${POINT_MATHS} (in '${text}')`); return v; }));
+      }
       if (!isOp(")")) bad("a bracket is not closed");
       i++;
       return inner;
@@ -218,7 +245,20 @@ function compile(text) {
         if (!isOp(")")) bad("a function call is not closed");
         i++;
         const entry = FN[t.v];
-        if (!entry) throw new ExprError(`unknown function '${t.v}'. Available: ${Object.keys(FN).sort().join(", ")}`);
+        if (!entry) {                        // a def: its body, with its inputs bound to the arguments
+          const name = t.v;
+          return (s) => {
+            const d = s._defs && Object.prototype.hasOwnProperty.call(s._defs, name) ? s._defs[name] : null;
+            if (!d) throw new ExprError(`unknown function '${name}'. Available: ${Array.from(new Set(Object.keys(FN).concat(Object.keys(s._defs || {})))).sort().join(", ")}`);
+            if (args.length !== d.params.length)
+              throw new ExprError(`${name} takes ${d.params.length} input${d.params.length !== 1 ? "s" : ""} (${d.params.join(", ")}), got ${args.length} in '${text}'`);
+            const depth = s._depth || 0;
+            if (depth >= MAX_DEPTH) throw new ExprError(`${name} calls itself (or goes ${MAX_DEPTH} calls deep), which never finishes`);
+            const inner = Object.assign({}, s, { _depth: depth + 1 });
+            d.params.forEach((prm, k) => { inner[prm] = args[k](s); });
+            return compiledFn(d.body)(inner);
+          };
+        }
         const [arity, f] = entry;
         const [lo, hi] = Array.isArray(arity) ? arity : [arity, arity];
         if (args.length < lo || args.length > hi) throw new ExprError(`${t.v}: takes ${lo === hi ? lo : lo + " to " + hi} arguments, got ${args.length}`);
@@ -239,6 +279,22 @@ function compile(text) {
 }
 
 const compiled = new Map();
+function compiledFn(text) {
+  let fn = compiled.get(text);
+  if (!fn) { fn = compile(text); compiled.set(text, fn); }
+  return fn;
+}
+// `name(a, b) = body` (or `name(a, b): body`) -> {name, params, body}
+function parseDef(text) {
+  const m = /^\s*([A-Za-z_]\w*)\s*\(([^)]*)\)\s*[=:]\s*(.+)$/.exec(text);
+  if (!m) throw new ExprError("def gives maths a name: `def bump(x, w) = exp(-(x / w) ** 2)`, or a point: `def rim(t) = (0.05 * cos(t * tau), 0.05 * sin(t * tau))`");
+  const name = m[1], params = m[2].split(",").map((p) => p.trim()).filter(Boolean), body = m[3].trim();
+  for (const prm of params) if (!/^[A-Za-z_]\w*$/.test(prm)) throw new ExprError(`'${prm}' is not a usable name for an input of ${name}`);
+  if (new Set(params).size !== params.length) throw new ExprError(`${name} names an input twice`);
+  if (name in FN) throw new ExprError(`'${name}' is already a function`);
+  compiledFn(body);
+  return { name, params, body };
+}
 function evaluate(source, scope) {
   if (typeof source === "number" || isArr(source)) return source;
   const text = String(source).trim();
@@ -249,6 +305,7 @@ function evaluate(source, scope) {
 }
 function number(source, scope, name = "value") {
   const v = evaluate(source, scope);
+  if (v instanceof Point) throw new ExprError(`${name} is a point, not a number: pick one coordinate with [0] or [1]`);
   if (isArr(v)) throw new ExprError(`${name} must be a single number, got ${v.length} values`);
   if (!isFinite(v)) throw new ExprError(`${name} came out as ${v} — check the maths`);
   return v;
@@ -313,6 +370,7 @@ function simplify(pts, tolerance) {
     let length2 = 0;
     for (let k = 0; k < dim; k++) length2 += ab[k] * ab[k];
     let best = -1, bestD = -Infinity;
+    const ds = new Float64Array(j - i - 1);
     for (let m = i + 1; m < j; m++) {
       const p = pts[m];
       let t = 0;
@@ -324,8 +382,12 @@ function simplify(pts, tolerance) {
       let d2 = 0;
       for (let k = 0; k < dim; k++) { const q = length2 < 1e-30 ? p[k] - a[k] : p[k] - (a[k] + t * ab[k]); d2 += q * q; }
       const d = Math.sqrt(d2);
-      if (d > bestD) { bestD = d; best = m; }
+      ds[m - i - 1] = d;
+      if (d > bestD) bestD = d;
     }
+    // the first of the (near-)furthest points, as solids.simplify picks it
+    const near = bestD * (1 - 1e-9) - 1e-15;
+    for (let m = i + 1; m < j; m++) if (ds[m - i - 1] >= near) { best = m; break; }
     if (bestD > tolerance) { keep[best] = 1; stack.push([i, best]); stack.push([best, j]); }
   }
   const out = [];
@@ -344,6 +406,35 @@ function adaptiveT(exprs, scope, tolerance, dense = DENSE) {
   return Float64Array.from(simplify(pts, tolerance).map((k) => t[k]));
 }
 
+// a centripetal Catmull-Rom spline through `points` (2D or 3D) at each t in 0..1, each span
+// taking an equal share of t, with a mirrored point added at each end (solids.spline_at)
+function splineAt(points, ts) {
+  const d = points[0].length, m = points.length - 1;
+  const first = points[0].map((v, k) => 2 * v - points[1][k]);
+  const last = points[m].map((v, k) => 2 * v - points[m - 1][k]);
+  const P = [first].concat(points, [last]);
+  return Array.from(ts, (t) => {
+    const s = Math.min(Math.max(t * m, 0), m);
+    const seg = Math.min(Math.floor(s), m - 1), u = s - seg;
+    return splineSpan(P[seg], P[seg + 1], P[seg + 2], P[seg + 3], u, d);
+  });
+}
+function splineSpan(p0, p1, p2, p3, u, d) {
+  const knot = (a, b) => { let q = 0; for (let k = 0; k < d; k++) { const e = b[k] - a[k]; q += e * e; } return Math.sqrt(Math.max(Math.sqrt(q), 1e-12)); };
+  const t1 = knot(p0, p1), t2 = t1 + knot(p1, p2), t3 = t2 + knot(p2, p3);
+  const tt = t1 + u * (t2 - t1);
+  const lerp = (a, b, ta, tb) => { const w = (tt - ta) / (tb - ta); return a.map((v, k) => v + (b[k] - v) * w); };
+  const a1 = lerp(p0, p1, 0, t1), a2 = lerp(p1, p2, t1, t2), a3 = lerp(p2, p3, t2, t3);
+  const b1 = lerp(a1, a2, 0, t2), b2 = lerp(a2, a3, t1, t3);
+  return lerp(b1, b2, t1, t2);
+}
+function splineAdaptive(ctrl, tolerance, dense = DENSE) {
+  const t = linspace(0, 1, dense + 1);
+  const pts = splineAt(ctrl, t);
+  for (const p of pts) for (const v of p) if (!isFinite(v)) throw new ExprError("the spline produced values that are not finite");
+  return Float64Array.from(simplify(pts, tolerance).map((k) => t[k]));
+}
+
 class Profile {
   constructor() { this.points = []; this.hard = []; this.names = []; this.mods = []; this.closed = false; this.keep = false; this.chosen = null; }
   _mod(corner) { while (this.mods.length < this.points.length - 1) this.mods.push(null); this.mods.push(corner); }
@@ -355,7 +446,23 @@ class Profile {
     if (!this.points.length) throw new ExprError(`'${what}' needs a starting point: put a 'move' first`);
     return this.points[this.points.length - 1];
   }
-  line(x, y, name = null, corner = null) { this._here("line"); this.points.push([x, y]); this.hard.push(true); this.names.push(name); this._mod(corner); return this; }
+  // with nothing before it, a line starts the outline (so a repeat can open a profile)
+  line(x, y, name = null, corner = null) { this.points.push([x, y]); this.hard.push(true); this.names.push(name); this._mod(corner); return this; }
+  spline(points, steps = null, name = null, t = null, tolerance = null) {
+    const ctrl = (this.points.length ? [this.points[this.points.length - 1]] : []).concat(points);
+    if (ctrl.length < 2) throw new ExprError("a spline needs at least two points to pass through");
+    if (t === null || t === undefined) {
+      if (steps === null || steps === undefined) t = splineAdaptive(ctrl, tolerance || 0);
+      else t = linspace(0, 1, Math.max(1, Math.trunc(steps)) + 1);
+    }
+    this.chosen = t;
+    const pts = splineAt(ctrl, t);
+    for (const q of pts) if (!isFinite(q[0]) || !isFinite(q[1])) throw new ExprError("the spline produced values that are not finite");
+    for (let k = this.points.length ? 1 : 0; k < t.length; k++) {
+      this.points.push([pts[k][0], pts[k][1]]); this.hard.push(k === t.length - 1 || k === 0); this.names.push(k === t.length - 1 ? name : null);
+    }
+    return this;
+  }
   // `round r` corners become arcs tangent to both runs, `chamfer d` corners a straight cut (solids.apply_corners)
   applyCorners(stepsFor = null) {
     const mods = this.mods.concat(new Array(Math.max(0, this.points.length - this.mods.length)).fill(null));
@@ -376,15 +483,15 @@ class Profile {
     mm.forEach((md, i) => {
       if (!md) return;
       const [kind, size, line] = md;
-      if (!this.closed && (i === 0 || i === n - 1)) throw new ExprError(`line ${line}: \`${kind}\` needs a corner, but this is the end of an open profile`);
+      if (!this.closed && (i === 0 || i === n - 1)) throw new ExprError(`line ${lineOf(line)}: \`${kind}\` needs a corner, but this is the end of an open profile`);
       const a = pts[(i - 1 + n) % n], b = pts[(i + 1) % n];
       const ax = pts[i][0] - a[0], ay = pts[i][1] - a[1], bx = b[0] - pts[i][0], by = b[1] - pts[i][1];
       const la = Math.sqrt(ax * ax + ay * ay), lb = Math.sqrt(bx * bx + by * by);
       const ua = [ax / la, ay / la], ub = [bx / lb, by / lb];
       const turn = Math.acos(Math.min(1, Math.max(-1, ua[0] * ub[0] + ua[1] * ub[1])));
-      if (turn < 1e-6) throw new ExprError(`line ${line}: \`${kind}\` needs a corner, but the outline runs straight on here`);
-      if (turn > Math.PI - 1e-6) throw new ExprError(`line ${line}: the outline doubles back here, so there is no corner to ${kind}`);
-      if (size <= 0) throw new ExprError(`line ${line}: ${kind} needs a size above 0`);
+      if (turn < 1e-6) throw new ExprError(`line ${lineOf(line)}: \`${kind}\` needs a corner, but the outline runs straight on here`);
+      if (turn > Math.PI - 1e-6) throw new ExprError(`line ${lineOf(line)}: the outline doubles back here, so there is no corner to ${kind}`);
+      if (size <= 0) throw new ExprError(`line ${lineOf(line)}: ${kind} needs a size above 0`);
       cut[i] = kind === "round" ? size * Math.tan(turn / 2) : size;
       info[i] = [kind, size, line, ua, ub, turn, ua[0] * ub[1] - ua[1] * ub[0]];
     });
@@ -393,8 +500,8 @@ class Profile {
       if (cut[i] + cut[j] > length * (1 + 1e-9) + 1e-12) {
         const [big, other] = cut[i] >= cut[j] ? [i, j] : [j, i];
         const [kind, size, line] = info[big];
-        const also = info[other] ? ` beside the ${info[other][0]} on line ${info[other][2]}` : "";
-        throw new ExprError(`line ${line}: ${kind} ${size} doesn't fit${also}: it needs ${(cut[i] + cut[j]).toPrecision(4)} of a straight run only ${length.toPrecision(4)} long`);
+        const also = info[other] ? ` beside the ${info[other][0]} on line ${lineOf(info[other][2])}` : "";
+        throw new ExprError(`line ${lineOf(line)}: ${kind} ${size} doesn't fit${also}: it needs ${(cut[i] + cut[j]).toPrecision(4)} of a straight run only ${length.toPrecision(4)} long`);
       }
     }
     const outP = [], outH = [], outN = [];
@@ -480,8 +587,16 @@ class Profile {
     if (pts.length < 2) throw new ExprError("a profile needs at least two points that aren't in the same place");
     if (pts.length > MAX_POINTS) throw new ExprError(`that profile has ${pts.length} points; keep it under ${MAX_POINTS}`);
     let dropped = 0;
+    this.keptIdx = range(pts.length);
     if (!this.keep && pts.length >= 3) {
-      const idx = dropCollinear(pts, names, this.closed);
+      let idx = dropCollinear(pts, names, this.closed);
+      const plan = this.plannedKeep;
+      if (plan && (!plan.length || Math.max(...plan) < pts.length)) {
+        // drop only what the plan dropped and is still on a straight line now (solids.finish_full)
+        const planned = new Set(plan), now = new Set(idx);
+        idx = range(pts.length).filter((i) => planned.has(i) || now.has(i));
+      }
+      this.keptIdx = idx.slice();
       dropped = pts.length - idx.length;
       if (dropped) { pts = idx.map((i) => pts[i]); hard = idx.map((i) => hard[i]); names = idx.map((i) => names[i]); }
     }
@@ -568,6 +683,18 @@ class Path {
       if (!isFinite(cols[0][k]) || !isFinite(cols[1][k]) || !isFinite(cols[2][k]))
         throw new ExprError("the path produced values that are not finite — check the maths");
     for (let k = this.points.length ? 1 : 0; k < t.length; k++) this.points.push([cols[0][k], cols[1][k], cols[2][k]]);
+    return this;
+  }
+  spline(points, steps = null, t = null, tolerance = null) {
+    const ctrl = (this.points.length ? [this.points[this.points.length - 1]] : []).concat(points);
+    if (ctrl.length < 2) throw new ExprError("a spline needs at least two points to pass through");
+    if (t === null || t === undefined) {
+      if (steps === null || steps === undefined) t = splineAdaptive(ctrl, tolerance || 0);
+      else t = linspace(0, 1, Math.max(1, Math.trunc(steps)) + 1);
+    }
+    this.chosen = t;
+    const pts = splineAt(ctrl, t);
+    for (let k = this.points.length ? 1 : 0; k < t.length; k++) this.points.push(pts[k].slice());
     return this;
   }
   helix(radius, pitch, turns, steps = null, start = 0) {
@@ -1160,6 +1287,7 @@ function mirror(solid, axes) {
 const SINGLE_WORD = new Set(["axis", "around", "clockwise", "cap", "as"]);
 const KEYWORDS = {
   move: ["as", "round", "chamfer"], line: ["as", "round", "chamfer"], arc: ["radius", "steps", "clockwise", "as"], curve: ["x", "y", "z", "steps", "as"],
+  follow: ["from", "to", "steps", "as"], spline: ["steps", "as"], repeat: [],
   helix: ["radius", "pitch", "turns", "steps", "start"],
   revolve: ["segments", "degrees", "angle", "axis", "cap"], extrude: ["depth", "steps", "axis", "taper", "cap", "round"],
   sweep: ["twist", "scale", "cap"], loft: ["steps", "axis", "cap"],
@@ -1168,12 +1296,22 @@ const KEYWORDS = {
   bevel: ["width", "segments", "shape", "angle"], at: [], mirror: [],
 };
 const PART_MODES = ["add", "subtract", "intersect"];
-const PROFILE_WORDS = ["move", "line", "arc", "curve", "close", "shell"];
-const PATH_WORDS = ["move", "line", "curve", "helix"];
+const PROFILE_WORDS = ["move", "line", "arc", "curve", "follow", "spline", "repeat", "close", "shell"];
+const PATH_WORDS = ["move", "line", "curve", "follow", "spline", "repeat", "helix"];
+const REPEAT_WORDS = ["move", "line", "arc", "curve", "follow", "spline", "repeat", "helix"];
+// `repeat k n` -> [name, count expression]
+function repeatHeader(rest, line) {
+  const m = /^\s*([A-Za-z_]\w*)\s+(.+)$/.exec(String(rest));
+  if (!m) fail(line, "repeat needs a name and how many times: `repeat k teeth` runs the lines indented under it with k = 0, 1, ... teeth - 1");
+  return [m[1], m[2].trim()];
+}
+// what a profile or path command is known by in the plan: its line, or its line and repeat rounds
+const opKey = (line, rounds) => (rounds.length ? `${line}@${rounds.join(".")}` : line);
+const lineOf = (key) => String(key).split("@")[0];
 const SOLID_WORDS = ["revolve", "extrude", "sweep", "loft", "translate", "rotate", "scale", "array", "smooth", "bevel", "at", "mirror"];
 const DETAIL_PRESETS = { draft: 0.003, normal: 0.001, fine: 0.0003 };
 const CLASSIC = { segments: 48, arc: 12, curve: 24, path: 32 };
-const DRAFT = { segments: 8, arc: 2, curve: 8, path: 8, round: 2 };
+const DRAFT = { segments: 8, arc: 2, curve: 8, path: 8, round: 2, spline: 8 };
 const SELECTORS = ["all", "sharp", "vertical", "horizontal", "top", "bottom", "convex", "concave", "cap", "cut", "join"];
 const AFTER_BOOLEANS = ["cut", "join"];
 const RESERVED = ["t", "pi", "tau", "e"];
@@ -1283,7 +1421,7 @@ function wrapLine(line, fn) {
 class Resolution {
   constructor(mode, tolerance, plan) { this.mode = mode; this.tolerance = tolerance; this.plan = plan || new Map(); this.chosen = []; }
   lookup(line, kind) {
-    if (this.mode === "draft") return kind === "curve" || kind === "path" ? linspace(0, 1, DRAFT[kind] + 1) : DRAFT[kind];
+    if (this.mode === "draft") return kind === "curve" || kind === "path" || kind === "spline" ? linspace(0, 1, DRAFT[kind] + 1) : DRAFT[kind];
     if (this.mode === "use" && this.plan.has(line)) return this.plan.get(line);
     return null;
   }
@@ -1341,75 +1479,146 @@ function buildProfile(ops, scope, res = null, share = 1) {
       throw e;
     }
   };
-  for (const [word, rest, line] of ops) {
-    if (word === "keep") { p.keep = true; continue; }
-    const [pos, named] = splitArgs(rest, KEYWORDS[word] || []);
-    wrapLine(line, () => {
-      if (word === "shell") {
-        const value = pos.length ? pos[0] : named.thickness;
-        if (value === undefined) fail(line, "shell needs a thickness, e.g. `shell 0.004`");
-        p = shell(corners(p, line), number(value, scope, "thickness"));
-      } else if (word === "close") p.close();
-      else if (word === "move" || word === "line") {
-        if (pos.length !== 2) fail(line, `'${word}' needs two numbers: \`${word} x, y\``);
-        const [x, y] = pos.map((v) => number(v, scope, word));
-        let corner = null;
-        for (const kind of ["round", "chamfer"]) if (named[kind] !== undefined) {
-          if (corner) fail(line, "a corner can be rounded or chamfered, not both");
-          corner = [kind, number(named[kind], scope, kind), line];
-        }
-        word === "move" ? p.move(x, y, pointName(named, line), corner) : p.line(x, y, pointName(named, line), corner);
-      } else if (word === "arc") {
-        if (pos.length !== 2) fail(line, "'arc' needs `arc x, y radius r`");
-        if (named.radius === undefined) fail(line, "'arc' needs a radius, e.g. `arc 0.1, 0.02 radius 0.014`");
-        const [x, y] = pos.map((v) => number(v, scope, "arc"));
-        const steps = named.steps !== undefined || !res ? integer(named.steps ?? CLASSIC.arc, scope, "steps", 2, 4096) : res.lookup(line, "arc");
-        p.arc(x, y, number(named.radius, scope, "radius"), steps,
-              ["1", "true", "yes"].includes(String(named.clockwise ?? "").toLowerCase()), pointName(named, line), tolerance);
-        if (res && named.steps === undefined) res.record(line, "arc", p.chosen);
-      } else if (word === "curve") {
-        if (named.x === undefined || named.y === undefined) fail(line, "'curve' needs x and y, e.g. `curve x = r*t  y = h*t  steps 24`");
-        if (named.steps !== undefined || !res) p.curve(named.x, named.y, integer(named.steps ?? CLASSIC.curve, scope, "steps", 1, 4096), scope, pointName(named, line));
-        else {
-          p.curve(named.x, named.y, null, scope, pointName(named, line), res.lookup(line, "curve"), tolerance);
-          res.record(line, "curve", p.chosen);
-        }
+  const curveOf = (xe, ye, named, sc, line, key) => {
+    if (named.steps !== undefined || !res) p.curve(xe, ye, integer(named.steps ?? CLASSIC.curve, sc, "steps", 1, 4096), sc, pointName(named, line));
+    else {
+      p.curve(xe, ye, null, sc, pointName(named, line), res.lookup(key, "curve"), tolerance);
+      res.record(key, "curve", p.chosen);
+    }
+  };
+  const run = (list, sc, rounds) => {
+    for (const [word, rest, line, body] of list) {
+      if (word === "keep") { p.keep = true; continue; }
+      const key = opKey(line, rounds);
+      if (word === "repeat") {
+        const [name, count] = repeatHeader(rest, line);
+        const times = wrapLine(line, () => integer(count, sc, "repeat count", 0, 4096));
+        for (let i = 0; i < times; i++) run(body, Object.assign({}, sc, { [name]: i }), rounds.concat([i]));
+        continue;
       }
-    });
-  }
+      const [pos, named] = splitArgs(rest, KEYWORDS[word] || []);
+      wrapLine(line, () => {
+        if (word === "shell") {
+          const value = pos.length ? pos[0] : named.thickness;
+          if (value === undefined) fail(line, "shell needs a thickness, e.g. `shell 0.004`");
+          p = shell(corners(p, line), number(value, sc, "thickness"));
+        } else if (word === "close") p.close();
+        else if (word === "move" || word === "line") {
+          if (pos.length !== 2) fail(line, `'${word}' needs two numbers: \`${word} x, y\``);
+          const [x, y] = pos.map((v) => number(v, sc, word));
+          let corner = null;
+          for (const kind of ["round", "chamfer"]) if (named[kind] !== undefined) {
+            if (corner) fail(line, "a corner can be rounded or chamfered, not both");
+            corner = [kind, number(named[kind], sc, kind), key];
+          }
+          word === "move" ? p.move(x, y, pointName(named, line), corner) : p.line(x, y, pointName(named, line), corner);
+        } else if (word === "arc") {
+          if (pos.length !== 2) fail(line, "'arc' needs `arc x, y radius r`");
+          if (named.radius === undefined) fail(line, "'arc' needs a radius, e.g. `arc 0.1, 0.02 radius 0.014`");
+          const [x, y] = pos.map((v) => number(v, sc, "arc"));
+          const steps = named.steps !== undefined || !res ? integer(named.steps ?? CLASSIC.arc, sc, "steps", 2, 4096) : res.lookup(key, "arc");
+          p.arc(x, y, number(named.radius, sc, "radius"), steps,
+                ["1", "true", "yes"].includes(String(named.clockwise ?? "").toLowerCase()), pointName(named, line), tolerance);
+          if (res && named.steps === undefined) res.record(key, "arc", p.chosen);
+        } else if (word === "curve") {
+          if (named.x === undefined || named.y === undefined) fail(line, "'curve' needs x and y, e.g. `curve x = r*t  y = h*t  steps 24`");
+          curveOf(named.x, named.y, named, sc, line, key);
+        } else if (word === "follow") {
+          const call = followCall(pos, named, line);
+          curveOf(`(${call})[0]`, `(${call})[1]`, named, sc, line, key);
+        } else if (word === "spline") {
+          const points = splinePoints(pos, line, sc, 2);
+          if (named.steps !== undefined || !res) p.spline(points, integer(named.steps ?? CLASSIC.curve, sc, "steps", 1, 4096), pointName(named, line));
+          else {
+            p.spline(points, null, pointName(named, line), res.lookup(key, "spline"), tolerance);
+            res.record(key, "spline", p.chosen);
+          }
+        }
+      });
+    }
+  };
+  run(ops, scope, []);
   return corners(p, ops.length ? ops[ops.length - 1][2] : 0);
+}
+
+// `follow rim [from a to b]` -> the call to make for each t; a call written out takes t 0..1 as written
+function followCall(pos, named, line) {
+  if (!pos.length) fail(line, "follow needs a def to walk along: `follow rim` (with `def rim(t) = (x, y)`)");
+  const text = pos.join(", ").trim();
+  if (/^[A-Za-z_]\w*$/.test(text)) {
+    const lo = named.from ?? "0", hi = named.to ?? "1";
+    return `${text}((${lo}) + ((${hi}) - (${lo})) * t)`;
+  }
+  if (named.from !== undefined || named.to !== undefined)
+    fail(line, "from and to go with a plain name (`follow rim from 0 to 0.5`); a call written out takes t from 0 to 1");
+  return text;
+}
+function splinePoints(pos, line, sc, dims) {
+  const gs = pos.length ? groups(pos.join(", ")) : [];
+  if (!gs.length || gs.some((g) => g.length !== dims) || !pos.every((q) => String(q).trim().startsWith("("))) {
+    const coords = dims === 2 ? "x, y" : "x, y, z";
+    fail(line, `spline goes through points written (${coords}): \`spline (${coords}), (${coords})\``);
+  }
+  return gs.map((g) => g.map((v) => number(v, sc, "spline point")));
 }
 
 const PATH_KEYWORDS = Object.assign({}, KEYWORDS, { line: ["steps"] });   // a path's straight run can be divided
 
 function buildPath(ops, scope, res = null, share = 0.5) {
   const path = new Path();
-  for (const [word, rest, line] of ops) {
-    const [pos, named] = splitArgs(rest, PATH_KEYWORDS[word] || []);
-    wrapLine(line, () => {
-      if (word === "move" || word === "line") {
-        if (pos.length !== 3) fail(line, `inside a path, '${word}' needs three numbers: \`${word} x, y, z\``);
-        const [x, y, z] = pos.map((v) => number(v, scope, word));
-        word === "move" ? path.move(x, y, z) : path.line(x, y, z, integer(named.steps ?? 1, scope, "steps", 1, 4096));
-      } else if (word === "curve") {
-        const missing = ["x", "y", "z"].filter((k) => named[k] === undefined);
-        if (missing.length) fail(line, "a path curve needs x, y and z, e.g. `curve x = cos(t*tau)  y = sin(t*tau)  z = t  steps 64`");
-        if (named.steps !== undefined || !res) path.curve(named.x, named.y, named.z, integer(named.steps ?? CLASSIC.path, scope, "steps", 1, 8192), scope);
-        else {
-          path.curve(named.x, named.y, named.z, null, scope, res.lookup(line, "path"), res.tolerance === null ? null : res.tolerance * share);
-          res.record(line, "path curve", path.chosen);
-        }
-      } else if (word === "helix") {
-        for (const need of ["radius", "pitch", "turns"])
-          if (named[need] === undefined) fail(line, "helix needs radius, pitch and turns, e.g. `helix radius 0.02 pitch 0.006 turns 5`");
-        path.helix(number(named.radius, scope, "radius"), number(named.pitch, scope, "pitch"), number(named.turns, scope, "turns"),
-                   named.steps !== undefined ? integer(named.steps, scope, "steps", 2, 20000) : null,
-                   number(named.start ?? 0, scope, "start"));
+  const tolerance = res && res.tolerance !== null ? res.tolerance * share : null;
+  const curveOf = (xe, ye, ze, named, sc, key) => {
+    if (named.steps !== undefined || !res) path.curve(xe, ye, ze, integer(named.steps ?? CLASSIC.path, sc, "steps", 1, 8192), sc);
+    else {
+      path.curve(xe, ye, ze, null, sc, res.lookup(key, "path"), tolerance);
+      res.record(key, "path curve", path.chosen);
+    }
+  };
+  const run = (list, sc, rounds) => {
+    for (const [word, rest, line, body] of list) {
+      const key = opKey(line, rounds);
+      if (word === "repeat") {
+        const [name, count] = repeatHeader(rest, line);
+        const times = wrapLine(line, () => integer(count, sc, "repeat count", 0, 4096));
+        for (let i = 0; i < times; i++) run(body, Object.assign({}, sc, { [name]: i }), rounds.concat([i]));
+        continue;
       }
-    });
-  }
+      const [pos, named] = splitArgs(rest, PATH_KEYWORDS[word] || []);
+      wrapLine(line, () => {
+        if (word === "move" || word === "line") {
+          if (pos.length !== 3) fail(line, `inside a path, '${word}' needs three numbers: \`${word} x, y, z\``);
+          const [x, y, z] = pos.map((v) => number(v, sc, word));
+          word === "move" ? path.move(x, y, z) : path.line(x, y, z, integer(named.steps ?? 1, sc, "steps", 1, 4096));
+        } else if (word === "curve") {
+          const missing = ["x", "y", "z"].filter((k) => named[k] === undefined);
+          if (missing.length) fail(line, "a path curve needs x, y and z, e.g. `curve x = cos(t*tau)  y = sin(t*tau)  z = t  steps 64`");
+          curveOf(named.x, named.y, named.z, named, sc, key);
+        } else if (word === "follow") {
+          const call = followCall(pos, named, line);
+          curveOf(`(${call})[0]`, `(${call})[1]`, `(${call})[2]`, named, sc, key);
+        } else if (word === "spline") {
+          const points = splinePoints(pos, line, sc, 3);
+          if (named.steps !== undefined || !res) path.spline(points, integer(named.steps ?? CLASSIC.path, sc, "steps", 1, 8192));
+          else {
+            path.spline(points, null, res.lookup(key, "spline"), tolerance);
+            res.record(key, "spline", path.chosen);
+          }
+        } else if (word === "helix") {
+          for (const need of ["radius", "pitch", "turns"])
+            if (named[need] === undefined) fail(line, "helix needs radius, pitch and turns, e.g. `helix radius 0.02 pitch 0.006 turns 5`");
+          path.helix(number(named.radius, sc, "radius"), number(named.pitch, sc, "pitch"), number(named.turns, sc, "turns"),
+                     named.steps !== undefined ? integer(named.steps, sc, "steps", 2, 20000) : null,
+                     number(named.start ?? 0, sc, "start"));
+        }
+      });
+    }
+  };
+  run(ops, scope, []);
   return path;
 }
+
+// does a profile have arcs or curves (at any depth of repeats)? then a spin shares its tolerance
+const isCurved = (ops) => ops.some(([w, , , body]) => ["arc", "curve", "follow", "spline"].includes(w) || (w === "repeat" && isCurved(body)));
 
 function buildPart(name, ops, scope, res = null) {
   let profiles = [], path = null, solid = null;
@@ -1418,8 +1627,13 @@ function buildPart(name, ops, scope, res = null) {
   let curved = false;
   for (const [word, rest, line] of ops) {
     if (word === "profile") {
-      curved = rest.some(([w]) => w === "arc" || w === "curve");
-      profiles.push(buildProfile(rest, scope, res, carried && curved ? 0.5 : 1));
+      curved = isCurved(rest);
+      const profile = buildProfile(rest, scope, res, carried && curved ? 0.5 : 1);
+      if (res && res.mode === "use" && res.plan.has("keep:" + line)) profile.plannedKeep = res.plan.get("keep:" + line);
+      if (res && res.mode === "plan") {
+        try { profile.finishFull(); res.plan.set("keep:" + line, profile.keptIdx.slice()); } catch (e) { if (!(e instanceof ExprError)) throw e; }
+      }
+      profiles.push(profile);
       continue;
     }
     if (word === "path") { path = buildPath(rest, scope, res); continue; }
@@ -1505,12 +1719,14 @@ function buildPart(name, ops, scope, res = null) {
 }
 
 class Shape {
-  constructor(params, parts, finish, lets, detail) {
+  constructor(params, parts, finish, lets, detail, defs) {
     this.params = params; this.parts = parts; this.finish = finish; this.lets = lets || []; this.detail = detail || null; this._cache = null;
+    this.defs = defs || {};
   }
   values(overrides) {
     const scope = {};
     for (const p of this.params) scope[p.name] = p.default;
+    if (Object.keys(this.defs).length) scope._defs = this.defs;
     for (const [k, v] of Object.entries(overrides || {})) if (k in scope) scope[k] = Number(v);
     for (const [name, source, line] of this.lets) scope[name] = wrapLine(line, () => number(source, scope, name));
     return scope;
@@ -1559,13 +1775,17 @@ class Shape {
 }
 
 function parse(source) {
-  const params = [], parts = [], finish = [], lets = [], seen = new Set();
-  let current = null, block = null, inFinish = false, detail = null;
+  const params = [], parts = [], finish = [], lets = [], seen = new Set(), defs = {};
+  let current = null, block = null, inFinish = false, detail = null, repeats = [];
   String(source).split(/\r?\n/).forEach((raw, k) => {
     const line = k + 1, text = raw.split("#")[0].trimEnd();
     if (!text.trim()) return;
     const bits0 = text.trim().split(/\s+/);
     const word = bits0[0].toLowerCase(), rest = text.trim().slice(bits0[0].length).trim();
+    const indent = text.length - text.trimStart().length;
+    while (repeats.length && indent <= repeats[repeats.length - 1][0]) repeats.pop();
+    if (repeats.length && !REPEAT_WORDS.includes(word))
+      fail(line, `'${word}' can't be repeated: inside a repeat go move, line, arc, curve, follow, spline and more repeats`);
     if (word === "finish") { inFinish = true; block = null; return; }
     if (inFinish) {
       if (word === "bevel" || word === "smooth" || word === "normals") {
@@ -1601,6 +1821,13 @@ function parse(source) {
       lets.push([name, m[2].trim(), line]);
       return;
     }
+    if (word === "def") {
+      const d = wrapLine(line, () => parseDef(rest));
+      if (seen.has(d.name) || d.name in defs) fail(line, `'${d.name}' is declared twice`);
+      if (RESERVED.includes(d.name)) fail(line, `'${d.name}' is reserved`);
+      defs[d.name] = { params: d.params, body: d.body, line };
+      return;
+    }
     if (word === "detail") {
       if (!rest.trim()) fail(line, "detail takes draft, normal, fine, classic, or a tolerance in metres");
       detail = [rest.trim(), line];
@@ -1617,7 +1844,7 @@ function parse(source) {
     }
     if (!current) { current = ["shape", "add", []]; parts.push(current); }
     if (word === "profile" || word === "path") {
-      block = [word, []]; current[2].push([word, block[1], line]);
+      block = [word, []]; repeats = []; current[2].push([word, block[1], line]);
       const flag = rest.trim().toLowerCase();
       if (flag === "keep" && word === "profile") block[1].push(["keep", "", line]);
       else if (flag) fail(line, `'${word}' takes nothing after it` + (word === "profile" ? " except `keep`" : ""));
@@ -1627,15 +1854,23 @@ function parse(source) {
       if (!block) fail(line, `'${word}' belongs inside a \`profile\` or \`path\` block`);
       const allowed = block[0] === "profile" ? PROFILE_WORDS : PATH_WORDS;
       if (!allowed.includes(word)) fail(line, `'${word}' can't be used inside a \`${block[0]}\` block`);
-      block[1].push([word, rest, line]);
+      const into = repeats.length ? repeats[repeats.length - 1][1] : block[1];
+      if (word === "repeat") {
+        repeatHeader(rest, line);
+        const body = [];
+        into.push([word, rest, line, body]);
+        repeats.push([indent, body]);
+      } else into.push([word, rest, line]);
       return;
     }
     if (SOLID_WORDS.includes(word)) { current[2].push([word, rest, line]); block = null; return; }
-    fail(line, `'${word}' is not a shape command. Try: param, let, detail, part, finish, profile, path, ` +
+    fail(line, `'${word}' is not a shape command. Try: param, let, def, detail, part, finish, profile, path, ` +
       Array.from(new Set(PROFILE_WORDS.concat(PATH_WORDS, SOLID_WORDS))).sort().join(", "));
   });
   if (!parts.length) throw new ShapeError("nothing to build: describe a profile and a revolve or extrude");
-  return new Shape(params, parts, finish, lets, detail);
+  const clash = Object.keys(defs).filter((n) => seen.has(n)).sort();
+  if (clash.length) fail(defs[clash[0]].line, `'${clash[0]}' is both a def and a param or let`);
+  return new Shape(params, parts, finish, lets, detail, defs);
 }
 
 // ---- booleans, with Manifold (csg.py does the same in Python) ----------------------------

@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased: Curves as code — def, follow, spline, repeat
+
+- **`def name(a, b) = maths`**: your own functions, usable in any maths. A body written as a point
+  `(x, y)` (or `(x, y, z)`) is a curve; pick a coordinate with `[0]`, `[1]`, `[2]`.
+- **`follow`** walks a curve def in a profile or a path (`from`/`to` for part of it, `steps`, or
+  counted from `detail`); `follow ring(0.02, t)` passes more inputs.
+- **`spline (x, y), ...`**: a centripetal Catmull-Rom curve through points, from where the
+  profile or path is (no loops where points bunch up).
+- **`repeat k n`** runs the lines indented under it n times (k = 0 .. n − 1), nested, with a
+  slider allowed as the count. A `line` with nothing before it now starts the outline.
+- **Topology holds when a slider lines points up**: which points to drop as redundant is decided
+  at the defaults, and a point is only dropped later if it is still on a straight line.
+- **Python and the browser pick the same points on symmetric curves**: the curve thinning breaks
+  near-ties the same way in both (the last digit of a sine can differ between maths libraries).
+- Geometry Nodes: defs are inlined, points and `[k]` compile, follow and splines become runs of
+  points (each spline span its own run), and fixed-count repeats unroll. A repeat whose count
+  follows a slider says it has no node version yet.
+- Examples: `examples/shapes/gear.shape`, `examples/shapes/vase.shape`.
+- `docs/shape-nodes-gaps.md`: the running list of what Shape to Nodes refuses or builds differently,
+  with an adapter, node group or workflow idea for each; refusals come from `shape_nodes.GAPS`, and
+  tests/test_shape_nodes_gaps.py keeps the list and the converter in step.
+- Tests: tests/test_shapes_curves.py (27), 4 more JS parity shapes and 6 error cases (68),
+  a curves shape in tests/test_shape_nodes_blender.py at three slider settings (56).
+
 ## Unreleased: Shape to Nodes — Code Shapes as native Geometry Nodes
 
 - **Shape to Nodes** (Code Shape panel, `api.shape_to_nodes`, `agent.shape_to_nodes`, MCP

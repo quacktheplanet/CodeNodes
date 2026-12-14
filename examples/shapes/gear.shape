@@ -1,0 +1,26 @@
+# Spur gear: teeth from a repeat loop and a def, rounded tips, a bore cut through
+param teeth  18 8 40          # Teeth
+param module 0.002 0.001 0.004  # Tooth size
+param width  0.008 0.004 0.02 # Thickness
+param bore   0.003 0.002 0.008  # Bore radius
+let r = module * teeth / 2
+let tip = r + module
+let root = r - 1.25 * module
+def polar(rad, turn) = (rad * cos(turn * tau), rad * sin(turn * tau))
+def tooth(k, f, rad) = polar(rad, (k + f) / teeth)
+part gear
+  profile
+    repeat k teeth
+      line tooth(k, 0.00, root)[0], tooth(k, 0.00, root)[1]
+      line tooth(k, 0.18, tip)[0], tooth(k, 0.18, tip)[1]      round module * 0.25
+      line tooth(k, 0.42, tip)[0], tooth(k, 0.42, tip)[1]      round module * 0.25
+      line tooth(k, 0.60, root)[0], tooth(k, 0.60, root)[1]
+    close
+  extrude width
+part hole subtract
+  profile
+    move 0, -0.01
+    line bore, -0.01
+    line bore, width + 0.01
+    line 0, width + 0.01
+  revolve

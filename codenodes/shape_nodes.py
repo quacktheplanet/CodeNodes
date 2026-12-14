@@ -20,7 +20,7 @@ Geometry Nodes' Mesh Boolean, the same exact solver the add-on uses.
     obj = shape_nodes.make_object(source, name="Knob")       # an object carrying it
 
 What has no node version yet raises NotInNodes naming the line: paths (sweep, helix),
-lofts, shells, and bevels that pick edges by name. A plain `finish › bevel`
+lofts, shells, bevels that pick edges by name, and repeat counts that follow a slider. A plain `finish › bevel`
 becomes a Bevel modifier after the node modifier, limited by angle like the add-on's.
 """
 
@@ -37,7 +37,7 @@ from .shapes.language import (CLASSIC, KEYWORDS, ShapeError, _build_profile, _gr
                               _Resolution, split_args)
 
 PREFIX = "CS "
-PROFILE_WORDS = {"move", "line", "arc", "curve", "close", "keep"}
+PROFILE_WORDS = {"move", "line", "arc", "curve", "follow", "spline", "repeat", "close", "keep"}
 PART_WORDS = {"profile", "revolve", "extrude", "translate", "rotate", "scale", "at", "mirror",
               "array", "smooth"}
 FINISH_WORDS = {"smooth", "bevel", "normals"}
@@ -285,6 +285,11 @@ def _safe_pow(x, y):
 # ---------------------------------------------------------------------------------------
 # shared groups: the hash, value noise and Voronoi F1, the same as shapes/expr.py
 
+def shape_functions():
+    from .shapes.expr import FUNCTIONS
+    return FUNCTIONS
+
+
 def _hash_group(parts):
     """uint32 hash of `parts` integers -> 0..1, exactly as expr._hash01 (in float32)."""
     import bpy
@@ -375,11 +380,23 @@ def _voronoi_group():
 # ---------------------------------------------------------------------------------------
 # maths -> nodes
 
-class Exprs:
-    """Compile shape-language maths (expr.py's syntax) into Math nodes."""
+POINT_MATHS = ("a point (x, y) can't be used in arithmetic or a function: pick one coordinate "
+               "with [0], [1] or [2]")
 
-    def __init__(self, g, lookup):
+
+class Exprs:
+    """Compile shape-language maths (expr.py's syntax) into Math nodes. A call to a `def` is
+    inlined: its body compiled with its inputs bound to the arguments' nodes."""
+
+    def __init__(self, g, lookup, defs=None):
         self.g, self.lookup = g, lookup      # lookup(name) -> value, or None if unknown
+        self.defs = defs or {}               # name -> ([inputs], body tree, body text, ...)
+        self.depth = 0
+
+    def scalar(self, value, text):
+        if isinstance(value, tuple):
+            raise ExprError(f"{POINT_MATHS} (in {text!r})")
+        return value
 
     def __call__(self, text, extra=None):
         try:
@@ -404,15 +421,28 @@ class Exprs:
             return float(node.value)
         if isinstance(node, ast.Name):
             return self.name(node.id, extra, text)
+        if isinstance(node, ast.Tuple):
+            if not 2 <= len(node.elts) <= 3:
+                raise ExprError(f"a point has two or three coordinates (in {text!r})")
+            return tuple(self.scalar(self.walk(e, extra, text), text) for e in node.elts)
+        if isinstance(node, ast.Subscript):
+            value = self.walk(node.value, extra, text)
+            index = node.slice
+            if not (isinstance(index, ast.Constant) and isinstance(index.value, int)):
+                raise ExprError(f"pick a coordinate with [0], [1] or [2] (in {text!r})")
+            if not isinstance(value, tuple) or not -len(value) <= index.value < len(value):
+                raise ExprError(f"only a point can be picked from with [{index.value}] (in {text!r})")
+            return value[index.value]
         if isinstance(node, ast.UnaryOp):
-            v = self.walk(node.operand, extra, text)
+            v = self.scalar(self.walk(node.operand, extra, text), text)
             if isinstance(node.op, ast.USub):
                 return g.neg(v)
             if isinstance(node.op, ast.Not):
                 return g.math("COMPARE", v, 0.0, 0.0)
             return v
         if isinstance(node, ast.BinOp):
-            a, b = self.walk(node.left, extra, text), self.walk(node.right, extra, text)
+            a = self.scalar(self.walk(node.left, extra, text), text)
+            b = self.scalar(self.walk(node.right, extra, text), text)
             op = type(node.op)
             if op is ast.Add:
                 return g.add(a, b)
@@ -430,7 +460,8 @@ class Exprs:
                 return g.math("FLOOR", g.div(a, b))
             raise ExprError(f"that operator isn't allowed in {text!r}")
         if isinstance(node, ast.Compare):
-            a, b = self.walk(node.left, extra, text), self.walk(node.comparators[0], extra, text)
+            a = self.scalar(self.walk(node.left, extra, text), text)
+            b = self.scalar(self.walk(node.comparators[0], extra, text), text)
             op = type(node.ops[0])
             if op is ast.Lt:
                 return g.math("LESS_THAN", a, b)
@@ -444,18 +475,41 @@ class Exprs:
                 return g.math("COMPARE", a, b, 0.0)
             return g.sub(1.0, g.math("COMPARE", a, b, 0.0))
         if isinstance(node, ast.BoolOp):
-            values = [g.truth(self.walk(v, extra, text)) for v in node.values]
+            values = [g.truth(self.scalar(self.walk(v, extra, text), text)) for v in node.values]
             out = values[0]
             for v in values[1:]:
                 out = g.mul(out, v) if isinstance(node.op, ast.And) else g.math("MAXIMUM", out, v)
             return out
         if isinstance(node, ast.IfExp):
-            test = g.truth(self.walk(node.test, extra, text))
-            return g.mix(self.walk(node.orelse, extra, text), self.walk(node.body, extra, text), test)
+            test = g.truth(self.scalar(self.walk(node.test, extra, text), text))
+            body, other = self.walk(node.body, extra, text), self.walk(node.orelse, extra, text)
+            if isinstance(body, tuple) or isinstance(other, tuple):
+                if not (isinstance(body, tuple) and isinstance(other, tuple) and len(body) == len(other)):
+                    raise ExprError(f"both sides of the `if` need to be points of the same size (in {text!r})")
+                return tuple(g.mix(o, b, test) for b, o in zip(body, other))
+            return g.mix(other, body, test)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            args = [self.walk(a, extra, text) for a in node.args]
-            return self.call(node.func.id, args, text)
+            name = node.func.id
+            if name in self.defs and name not in shape_functions():
+                return self.inline(name, node, extra, text)
+            args = [self.scalar(self.walk(a, extra, text), text) for a in node.args]
+            return self.call(name, args, text)
         raise ExprError(f"{type(node).__name__} isn't allowed in an expression ({text!r})")
+
+    def inline(self, name, node, extra, text):
+        inputs, body, body_text = self.defs[name][:3]
+        if len(node.args) != len(inputs):
+            raise ExprError(f"{name} takes {len(inputs)} input{'s' if len(inputs) != 1 else ''} "
+                            f"({', '.join(inputs)}), got {len(node.args)} in {text!r}")
+        if self.depth >= 32:
+            raise ExprError(f"{name} calls itself (or goes 32 calls deep), which never finishes")
+        inner = dict(extra)
+        inner.update({p: self.walk(a, extra, text) for p, a in zip(inputs, node.args)})
+        self.depth += 1
+        try:
+            return self.walk(body, inner, body_text)
+        finally:
+            self.depth -= 1
 
     def call(self, fn, a, text):
         g = self.g
@@ -507,15 +561,40 @@ class ProfileNodes:
     """Turns one `profile` block into a point cloud (one point per profile point, in order),
     using the kernel's profile at the defaults to know which points exist."""
 
-    def __init__(self, g, ex, ops, kernel_profile):
+    def __init__(self, g, ex, ops, kernel_profile, scope):
         self.g, self.ex, self.k = g, ex, kernel_profile
-        self.ops = {line: (word, *split_args(rest, KEYWORDS.get(word, ()))) for word, rest, line in ops}
+        self.ops = {}                    # key -> (word, positional, named, repeat values)
+        self._collect(ops, scope, {}, ())
         self.closed = kernel_profile.closed
         self.origins = kernel_profile.final_origin
         self._cache = {}
 
+    def _collect(self, ops, scope, extra, rounds):
+        """Every command by the key the kernel gave it, with the repeat values it ran with
+        (repeats unrolled here; check() refuses counts that follow a slider)."""
+        for word, rest, line in ops:
+            if word == "keep":
+                continue
+            key = language._key(line, rounds)
+            if word == "repeat":
+                var, count = language.repeat_header(rest, line)
+                times = language.integer(count, dict(scope, **extra), "repeat count", 0, 4096)
+                for i in range(times):
+                    self._collect(rest.body, scope, dict(extra, **{var: float(i)}), tuple(rounds) + (i,))
+                continue
+            pos, named = split_args(rest, KEYWORDS.get(word, ()))
+            if word == "follow":
+                call = language.follow_call(pos, named, line)
+                named = dict(named, x=f"({call})[0]", y=f"({call})[1]")
+            self.ops[key] = (word, pos, named, extra)
+
     def _op(self, line):
-        return self.ops[line]
+        return self.ops[line][:3]
+
+    def E(self, key, text, more=None):
+        """Compile maths written on the command `key`, with its repeat values in scope."""
+        extra = self.ops[key][3]
+        return self.ex(text, dict(extra, **(more or {})) if (extra or more) else None)
 
     # single values (not fields) for any point the kernel made before corners were cut
     def point(self, origin):
@@ -524,12 +603,14 @@ class ProfileNodes:
         line, kind, k = origin
         word, pos, named = self._op(line)
         if kind == "pt":
-            value = (self.ex(pos[0]), self.ex(pos[1]))
+            value = (self.E(line, pos[0]), self.E(line, pos[1]))
         elif kind == "curve":
             t = float(self.k.curves[line][k])
-            value = (self.ex(named["x"], {"t": t}), self.ex(named["y"], {"t": t}))
+            value = (self.E(line, named["x"], {"t": t}), self.E(line, named["y"], {"t": t}))
         elif kind == "arc":
             value = self.arc_point(line, float(k))
+        elif kind == "spline":
+            value = self.spline_points(line, [k])[0]
         else:
             raise NotInNodes(f"line {line}: a corner next to another corner's rounding has no node version")
         self._cache[origin] = value
@@ -543,8 +624,8 @@ class ProfileNodes:
         info = self.k.arcs[line]
         word, pos, named = self._op(line)
         x0, y0 = self.point(info["start"])
-        x1, y1 = self.ex(pos[0]), self.ex(pos[1])
-        radius = self.ex(named["radius"])
+        x1, y1 = self.E(line, pos[0]), self.E(line, pos[1])
+        radius = self.E(line, named["radius"])
         dx, dy = g.sub(x1, x0), g.sub(y1, y0)
         span = g.math("SQRT", g.add(g.mul(dx, dx), g.mul(dy, dy)))
         half = g.mul(span, 0.5)
@@ -576,7 +657,7 @@ class ProfileNodes:
         g = self.g
         info = self.k.corner_info[line]
         word, pos, named = self._op(line)
-        size = self.ex(named[info["kind"]])
+        size = self.E(line, named[info["kind"]])
         (px, py), (cx, cy), (nx, ny) = (self.point(info[w]) for w in ("prev", "at", "next"))
 
         def unit(x, y):
@@ -613,7 +694,9 @@ class ProfileNodes:
             x, y = self.point((line, kind, ks[0]))
         elif kind == "curve":
             t = g.table([float(self.k.curves[line][k]) for k in ks], g.index)
-            x, y = self.ex(named["x"], {"t": t}), self.ex(named["y"], {"t": t})
+            x, y = self.E(line, named["x"], {"t": t}), self.E(line, named["y"], {"t": t})
+        elif kind == "spline":
+            return g.join(self.spline_runs(line, ks))
         elif kind == "arc":
             x, y = self.arc_point(line, kf)
         else:
@@ -627,6 +710,69 @@ class ProfileNodes:
                 x, y = g.add(ox, g.mul(size, g.math("COSINE", a))), g.add(oy, g.mul(size, g.math("SINE", a)))
         pts = g.geo("GeometryNodePoints", Count=len(ks), Position=g.xyz(x, y, 0.0))
         return pts.outputs[0]
+
+    # splines: each span between two points is its own run, with that span's four control
+    # points as single values and u (0..1 along the span) per point, as solids.spline_at
+    def _spline_controls(self, line):
+        key = ("splinectl", line)
+        if key not in self._cache:
+            g = self.g
+            info = self.k.splines[line]
+            word, pos, named = self._op(line)
+            listed = [tuple(self.E(line, v) for v in grp) for grp in _groups(", ".join(pos))]
+            ctrl = ([self.point(info["start"])] if info["start"] is not None else []) + listed
+            first = tuple(g.sub(g.mul(2.0, a), b) for a, b in zip(ctrl[0], ctrl[1]))
+            last = tuple(g.sub(g.mul(2.0, a), b) for a, b in zip(ctrl[-1], ctrl[-2]))
+            self._cache[key] = ([first] + ctrl + [last], len(ctrl) - 1)
+        return self._cache[key]
+
+    def _span(self, P, seg, u):
+        g = self.g
+        p0, p1, p2, p3 = P[seg], P[seg + 1], P[seg + 2], P[seg + 3]
+
+        def knot(a, b):
+            dx, dy = g.sub(b[0], a[0]), g.sub(b[1], a[1])
+            d = g.math("SQRT", g.add(g.mul(dx, dx), g.mul(dy, dy)))
+            return g.math("SQRT", g.math("MAXIMUM", d, 1e-12))
+        t1 = knot(p0, p1)
+        t2 = g.add(t1, knot(p1, p2))
+        t3 = g.add(t2, knot(p2, p3))
+        tt = g.add(t1, g.mul(u, g.sub(t2, t1)))
+
+        def lerp(a, b, ta, tb):
+            w = g.div(g.sub(tt, ta), g.sub(tb, ta))
+            return tuple(g.add(av, g.mul(g.sub(bv, av), w)) for av, bv in zip(a, b))
+        a1, a2, a3 = lerp(p0, p1, 0.0, t1), lerp(p1, p2, t1, t2), lerp(p2, p3, t2, t3)
+        b1, b2 = lerp(a1, a2, 0.0, t2), lerp(a2, a3, t1, t3)
+        return lerp(b1, b2, t1, t2)
+
+    def _seg_u(self, line, k):
+        P, m = self._spline_controls(line)
+        t = float(self.k.splines[line]["t"][k])
+        s = min(max(t * m, 0.0), float(m))
+        seg = min(int(math.floor(s)), m - 1)
+        return seg, s - seg
+
+    def spline_points(self, line, ks):
+        P, _m = self._spline_controls(line)
+        return [self._span(P, *self._seg_u(line, k))[:2] for k in ks]
+
+    def spline_runs(self, line, ks):
+        g = self.g
+        P, _m = self._spline_controls(line)
+        runs, cur = [], None
+        for k in ks:
+            seg, u = self._seg_u(line, k)
+            if cur and cur[0] == seg:
+                cur[1].append(u)
+            else:
+                cur = [seg, [u]]
+                runs.append(cur)
+        out = []
+        for seg, us in runs:
+            x, y = self._span(P, seg, g.table(us, g.index))
+            out.append(g.geo("GeometryNodePoints", Count=len(us), Position=g.xyz(x, y, 0.0)).outputs[0])
+        return out
 
     def cloud(self):
         runs, cur = [], None
@@ -883,26 +1029,75 @@ def _vector_exprs(positional, named, default):
 # ---------------------------------------------------------------------------------------
 # a whole shape
 
-def check(source):
-    """[(line, what)] for everything in the shape that has no node version yet."""
+# What a shape can use that has no node version yet: an id, and what the refusal says.
+# docs/shape-nodes-gaps.md lists every id with what happens now and how it could be closed
+# (an adapter modifier, a node group, a workflow); a test keeps the two lists in step.
+GAPS = {
+    "path": "a path (sweep along it, helix)",
+    "loft": "a loft",
+    "shell": "a shell (an open profile given thickness)",
+    "part-bevel": "a bevel on a part, before the booleans (put it under finish)",
+    "named-bevel": "a bevel that picks edges by name",
+    "slider-repeat": "a repeat whose count follows a slider",
+}
+_WORD_GAPS = {"path": "path", "sweep": "path", "helix": "path", "loft": "loft", "shell": "shell"}
+
+
+def check(source, ids=False):
+    """[(line, what)] for everything in the shape that has no node version yet (with
+    `ids=True`, [(line, gap id)]: the ids in GAPS)."""
     shape = language.parse(source)
-    problems = []
-    for name, _mode, ops in shape.parts:
+    found = []
+    varying = _varying(shape)
+
+    def gap(line, word):
+        found.append((line, _WORD_GAPS.get(word, word)))
+
+    def profile_problems(ops):
+        for w, r, ln in ops:
+            if w not in PROFILE_WORDS:
+                gap(ln, w)
+            elif w == "repeat":
+                _var, count = language.repeat_header(r, ln)
+                from .shapes.expr import names_used
+                if names_used(count) & varying:
+                    found.append((ln, "slider-repeat"))
+                profile_problems(r.body)
+
+    for _name, _mode, ops in shape.parts:
+        paths = False
         for word, rest, line in ops:
             if word == "profile":
-                problems += [(ln, w) for w, _r, ln in rest if w not in PROFILE_WORDS]
+                profile_problems(rest)
             elif word == "bevel":
-                problems.append((line, "bevel on a part (put it under finish)"))
+                found.append((line, "part-bevel"))
+            elif word == "sweep" and paths:
+                continue                 # the path block above already said so
             elif word not in PART_WORDS:
-                problems.append((line, word))
+                paths = paths or word == "path"
+                gap(line, word)
     for word, rest, line in shape.finish:
         if word not in FINISH_WORDS:
-            problems.append((line, word))
+            gap(line, word)
         elif word == "bevel":
             head = split_args(rest, KEYWORDS["bevel"])[0]
             if head and any(not _is_number(w) for w in head[0].split()):
-                problems.append((line, "a bevel that picks edges by name"))
-    return problems
+                found.append((line, "named-bevel"))
+    return found if ids else [(line, GAPS.get(g, g)) for line, g in found]
+
+
+def _varying(shape):
+    """The params, and the lets that change when a param does (tried at each end of its range)."""
+    names = {p[0] for p in shape.params}
+    base = shape.values()
+    for name, _default, lo, hi in shape.params:
+        for v in (lo, hi):
+            try:
+                other = shape.values({name: v})
+            except ExprError:
+                continue
+            names |= {k for k, _t, _l in shape.lets if other.get(k) != base.get(k)}
+    return names
 
 
 def _is_number(word):
@@ -941,7 +1136,7 @@ def compile_shape(source, name="Code Shape", smooth=True):
     values = {}
     for pname, default, lo, hi in shape.params:
         values[pname] = g.input(pname, "NodeSocketFloat", default, lo, hi)
-    ex = Exprs(g, lambda ident: values.get(ident))
+    ex = Exprs(g, lambda ident: values.get(ident), shape.defs)
     for lname, text, _line in shape.lets:
         values[lname] = ex(text)
 
@@ -1002,10 +1197,10 @@ def _part(g, ex, pname, ops, scope, res, distance):
     carried = any(w == "revolve" for w, _r, _l in ops)
     for word, rest, line_no in ops:
         if word == "profile":
-            curved = any(w in ("arc", "curve") for w, _r, _l in rest)
+            curved = language._curved(rest)
             kp = _build_profile(rest, scope, res, share=0.5 if carried and curved else 1.0)
             kp.finish_full()
-            pn = ProfileNodes(g, ex, rest, kp)
+            pn = ProfileNodes(g, ex, rest, kp, scope)
             cloud, n = pn.cloud()
             closed = kp.closed
             kernel_profile = kp

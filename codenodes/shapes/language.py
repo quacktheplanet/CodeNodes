@@ -52,7 +52,7 @@ import re
 import numpy as np
 
 from . import solids
-from .expr import FUNCTIONS, CONSTANTS, ExprError, evaluate, integer, number
+from .expr import FUNCTIONS, CONSTANTS, ExprError, evaluate, integer, number, parse_def
 
 VECTOR_WORDS = ("move", "rotate", "scale", "offset")
 
@@ -81,6 +81,9 @@ KEYWORDS = {
     "move": ("as", "round", "chamfer"), "line": ("as", "round", "chamfer"),
     "arc": ("radius", "steps", "clockwise", "as"),
     "curve": ("x", "y", "z", "steps", "as"),
+    "follow": ("from", "to", "steps", "as"),
+    "spline": ("steps", "as"),
+    "repeat": (),
     "helix": ("radius", "pitch", "turns", "steps", "start"),
     "revolve": ("segments", "degrees", "angle", "axis", "cap"),
     "extrude": ("depth", "steps", "axis", "taper", "cap", "round"),
@@ -94,8 +97,31 @@ KEYWORDS = {
 }
 
 PART_MODES = ("add", "subtract", "intersect")
-PROFILE_WORDS = ("move", "line", "arc", "curve", "close", "shell")
-PATH_WORDS = ("move", "line", "curve", "helix")
+PROFILE_WORDS = ("move", "line", "arc", "curve", "follow", "spline", "repeat", "close", "shell")
+PATH_WORDS = ("move", "line", "curve", "follow", "spline", "repeat", "helix")
+REPEAT_WORDS = ("move", "line", "arc", "curve", "follow", "spline", "repeat", "helix")
+
+
+class Repeat(str):
+    """The rest of a `repeat k n` line, carrying the indented lines it repeats in `.body`
+    (as (word, rest, line) like any other block). A str, so code that only reads the line
+    still works."""
+    body: list
+
+
+def repeat_header(rest, line_no):
+    """`k n` -> (name, count expression)."""
+    found = re.match(r"^\s*([A-Za-z_]\w*)\s+(.+)$", str(rest))
+    if not found:
+        _fail(line_no, "repeat needs a name and how many times: `repeat k teeth` runs the lines "
+                       "indented under it with k = 0, 1, ... teeth - 1")
+    return found.group(1), found.group(2).strip()
+
+
+def _key(line_no, rounds):
+    """What a profile or path command is known by in the plan and in point origins: its line,
+    or its line and the repeat rounds it sits in."""
+    return (line_no,) + tuple(rounds) if rounds else line_no
 SOLID_WORDS = ("revolve", "extrude", "sweep", "loft", "translate", "rotate", "scale",
                "array", "smooth", "bevel", "at", "mirror")
 
@@ -103,7 +129,7 @@ SOLID_WORDS = ("revolve", "extrude", "sweep", "loft", "translate", "rotate", "sc
 # true curve, as a fraction of the whole shape's size. `classic` is the old fixed counts.
 DETAIL_PRESETS = {"draft": 0.003, "normal": 0.001, "fine": 0.0003}
 CLASSIC = {"segments": 48, "arc": 12, "curve": 24, "path": 32}
-DRAFT = {"segments": 8, "arc": 2, "curve": 8, "path": 8, "round": 2}
+DRAFT = {"segments": 8, "arc": 2, "curve": 8, "path": 8, "round": 2, "spline": 8}
 
 # Edge sets a bevel can pick by name, besides the names given with `as` and part names.
 SELECTORS = {
@@ -258,7 +284,7 @@ class _Resolution:
 
     def lookup(self, line_no, kind):
         if self.mode == "draft":
-            return DRAFT[kind] if kind not in ("curve", "path") else np.linspace(0, 1, DRAFT[kind] + 1)
+            return DRAFT[kind] if kind not in ("curve", "path", "spline") else np.linspace(0, 1, DRAFT[kind] + 1)
         if self.mode == "use" and line_no in self.plan:
             return self.plan[line_no]
         return None
@@ -278,17 +304,20 @@ class _Resolution:
 class Shape:
     """A parsed shape: its sliders, worked-out values, parts, and what to do at the end."""
 
-    def __init__(self, params, parts, finish=None, lets=None, detail=None):
+    def __init__(self, params, parts, finish=None, lets=None, detail=None, defs=None):
         self.params = params            # [(name, default, min, max)]
         self.parts = parts              # [(name, mode, [operations])]
         self.finish = finish or []      # operations applied to the joined result
         self.lets = lets or []          # [(name, expression, line)]
         self.detail = detail            # (text, line) or None for `normal`
+        self.defs = defs or {}          # name -> ([inputs], body tree, body text, line)
         self._cache = None
         self.info = {}
 
     def values(self, overrides=None):
         scope = {name: default for name, default, _lo, _hi in self.params}
+        if self.defs:
+            scope["_defs"] = {n: (d[0], d[1], d[2]) for n, d in self.defs.items()}
         for key, value in (overrides or {}).items():
             if key in scope:
                 scope[key] = float(value)
@@ -409,17 +438,25 @@ RESERVED = ("t", "pi", "tau", "e")
 def parse(source):
     """Text -> Shape. Raises ShapeError with a line number."""
     params, parts, finish, lets = [], [], [], []
+    defs = {}
     detail = None
     current = None                       # (name, mode, [ops])
     block = None                         # the profile or path being written into
     in_finish = False
     seen = set()
+    repeats = []                         # open `repeat` lines: (indent, Repeat)
 
     for line_no, raw in enumerate(source.splitlines(), 1):
         line = raw.split("#")[0].rstrip()
         if not line.strip():
             continue
         word, rest = tokenise(line)
+        indent = len(line) - len(line.lstrip())
+        while repeats and indent <= repeats[-1][0]:
+            repeats.pop()
+        if repeats and word not in REPEAT_WORDS:
+            _fail(line_no, f"'{word}' can't be repeated: inside a repeat go move, line, arc, curve, "
+                           "follow, spline and more repeats")
 
         if word == "finish":
             in_finish = True
@@ -469,6 +506,18 @@ def parse(source):
             lets.append((name, expression, line_no))
             continue
 
+        if word == "def":
+            try:
+                name, inputs, body, text = parse_def(rest)
+            except ExprError as exc:
+                _fail(line_no, str(exc))
+            if name in seen or name in defs:
+                _fail(line_no, f"'{name}' is declared twice")
+            if name in RESERVED:
+                _fail(line_no, f"'{name}' is reserved")
+            defs[name] = (inputs, body, text, line_no)
+            continue
+
         if word == "detail":
             if not rest.strip():
                 _fail(line_no, "detail takes draft, normal, fine, classic, or a tolerance in metres")
@@ -492,6 +541,7 @@ def parse(source):
 
         if word in ("profile", "path"):
             block = (word, [])
+            repeats = []
             current[2].append((word, block[1], line_no))
             flag = rest.strip().lower()
             if flag == "keep" and word == "profile":
@@ -507,7 +557,13 @@ def parse(source):
             allowed = PROFILE_WORDS if block[0] == "profile" else PATH_WORDS
             if word not in allowed:
                 _fail(line_no, f"'{word}' can't be used inside a `{block[0]}` block")
-            block[1].append((word, rest, line_no))
+            into = repeats[-1][1].body if repeats else block[1]
+            if word == "repeat":
+                repeat_header(rest, line_no)
+                rest = Repeat(rest)
+                rest.body = []
+                repeats.append((indent, rest))
+            into.append((word, rest, line_no))
             continue
 
         if word in SOLID_WORDS:
@@ -515,12 +571,15 @@ def parse(source):
             block = None
             continue
 
-        _fail(line_no, f"'{word}' is not a shape command. Try: param, let, detail, part, finish, "
+        _fail(line_no, f"'{word}' is not a shape command. Try: param, let, def, detail, part, finish, "
                        "profile, path, " + ", ".join(sorted(set(PROFILE_WORDS + PATH_WORDS + SOLID_WORDS))))
 
     if not parts:
         raise ShapeError("nothing to build: describe a profile and a revolve or extrude")
-    return Shape(params, parts, finish, lets, detail)
+    clash = sorted(set(defs) & seen)
+    if clash:
+        _fail(defs[clash[0]][3], f"'{clash[0]}' is both a def and a param or let")
+    return Shape(params, parts, finish, lets, detail, defs)
 
 
 def _vector(positional, named, scope, default=(0.0, 0.0, 0.0), line_no=0):
@@ -587,45 +646,70 @@ PATH_KEYWORDS = dict(KEYWORDS, line=("steps",))     # a path's straight run can 
 
 def _build_path(ops, scope, res=None, share=0.5):
     path = solids.Path()
-    for word, rest, line_no in ops:
-        positional, named = split_args(rest, PATH_KEYWORDS.get(word, ()))
-        try:
-            if word in ("move", "line"):
-                if len(positional) != 3:
-                    _fail(line_no, f"inside a path, '{word}' needs three numbers: `{word} x, y, z`")
-                x, y, z = (number(v, scope, name=word) for v in positional)
-                if word == "move":
-                    path.move(x, y, z)
-                else:
-                    path.line(x, y, z, steps=integer(named.get("steps", 1), scope, "steps", 1, 4096))
-            elif word == "curve":
-                missing = [k for k in ("x", "y", "z") if k not in named]
-                if missing:
-                    _fail(line_no, "a path curve needs x, y and z, e.g. "
-                                   "`curve x = cos(t*tau)  y = sin(t*tau)  z = t  steps 64`")
-                if "steps" in named or res is None:
-                    path.curve(named["x"], named["y"], named["z"],
-                               steps=integer(named.get("steps", CLASSIC["path"]), scope, "steps", 1, 8192),
-                               scope=scope)
-                else:
-                    t = res.lookup(line_no, "path")
-                    path.curve(named["x"], named["y"], named["z"], steps=None, scope=scope, t=t,
-                               tolerance=None if res.tolerance is None else res.tolerance * share)
-                    res.record(line_no, "path curve", path.chosen)
-            elif word == "helix":
-                for need in ("radius", "pitch", "turns"):
-                    if need not in named:
-                        _fail(line_no, "helix needs radius, pitch and turns, e.g. "
-                                       "`helix radius 0.02 pitch 0.006 turns 5`")
-                path.helix(number(named["radius"], scope, "radius"),
-                           number(named["pitch"], scope, "pitch"),
-                           number(named["turns"], scope, "turns"),
-                           steps=integer(named["steps"], scope, "steps", 2, 20000) if "steps" in named else None,
-                           start=number(named.get("start", 0.0), scope, "start"))
-        except ShapeError:
-            raise
-        except ExprError as exc:
-            _fail(line_no, str(exc))
+    tolerance = None if res is None or res.tolerance is None else res.tolerance * share
+
+    def curve_of(xe, ye, ze, named, scope, key, steps_default):
+        if "steps" in named or res is None:
+            path.curve(xe, ye, ze, steps=integer(named.get("steps", steps_default), scope, "steps", 1, 8192),
+                       scope=scope)
+        else:
+            path.curve(xe, ye, ze, steps=None, scope=scope, t=res.lookup(key, "path"), tolerance=tolerance)
+            res.record(key, "path curve", path.chosen)
+
+    def run(ops, scope, rounds):
+        for word, rest, line_no in ops:
+            key = _key(line_no, rounds)
+            if word == "repeat":
+                var, count = repeat_header(rest, line_no)
+                try:
+                    times = integer(count, scope, "repeat count", 0, 4096)
+                except ExprError as exc:
+                    _fail(line_no, str(exc))
+                for i in range(times):
+                    run(rest.body, dict(scope, **{var: float(i)}), tuple(rounds) + (i,))
+                continue
+            positional, named = split_args(rest, PATH_KEYWORDS.get(word, ()))
+            try:
+                if word in ("move", "line"):
+                    if len(positional) != 3:
+                        _fail(line_no, f"inside a path, '{word}' needs three numbers: `{word} x, y, z`")
+                    x, y, z = (number(v, scope, name=word) for v in positional)
+                    if word == "move":
+                        path.move(x, y, z)
+                    else:
+                        path.line(x, y, z, steps=integer(named.get("steps", 1), scope, "steps", 1, 4096))
+                elif word == "curve":
+                    missing = [k for k in ("x", "y", "z") if k not in named]
+                    if missing:
+                        _fail(line_no, "a path curve needs x, y and z, e.g. "
+                                       "`curve x = cos(t*tau)  y = sin(t*tau)  z = t  steps 64`")
+                    curve_of(named["x"], named["y"], named["z"], named, scope, key, CLASSIC["path"])
+                elif word == "follow":
+                    call = follow_call(positional, named, line_no)
+                    curve_of(f"({call})[0]", f"({call})[1]", f"({call})[2]", named, scope, key, CLASSIC["path"])
+                elif word == "spline":
+                    points = spline_points(positional, line_no, scope, 3)
+                    if "steps" in named or res is None:
+                        path.spline(points, steps=integer(named.get("steps", CLASSIC["path"]), scope, "steps", 1, 8192))
+                    else:
+                        path.spline(points, steps=None, t=res.lookup(key, "spline"), tolerance=tolerance)
+                        res.record(key, "spline", path.chosen)
+                elif word == "helix":
+                    for need in ("radius", "pitch", "turns"):
+                        if need not in named:
+                            _fail(line_no, "helix needs radius, pitch and turns, e.g. "
+                                           "`helix radius 0.02 pitch 0.006 turns 5`")
+                    path.helix(number(named["radius"], scope, "radius"),
+                               number(named["pitch"], scope, "pitch"),
+                               number(named["turns"], scope, "turns"),
+                               steps=integer(named["steps"], scope, "steps", 2, 20000) if "steps" in named else None,
+                               start=number(named.get("start", 0.0), scope, "start"))
+            except ShapeError:
+                raise
+            except ExprError as exc:
+                _fail(line_no, str(exc))
+
+    run(ops, scope, ())
     return path
 
 
@@ -668,63 +752,123 @@ def _build_profile(ops, scope, res=None, share=1.0):
                 raise ShapeError(text) from None
             _fail(line, text)
 
-    for word, rest, line_no in ops:
-        if word == "keep":
-            p.keep = True
-            continue
-        p.op = line_no                       # so every point knows which line made it
-        positional, named = split_args(rest, KEYWORDS.get(word, ()))
-        try:
-            if word == "shell":
-                value = positional[0] if positional else named.get("thickness")
-                if value is None:
-                    _fail(line_no, "shell needs a thickness, e.g. `shell 0.004`")
-                p = solids.shell(corners(p, line_no), number(value, scope, "thickness"))
-            elif word == "close":
-                p.close()
-            elif word in ("move", "line"):
-                if len(positional) != 2:
-                    _fail(line_no, f"'{word}' needs two numbers: `{word} x, y`")
-                x, y = (number(v, scope, name=word) for v in positional)
-                corner = None
-                for kind in ("round", "chamfer"):
-                    if named.get(kind) is not None:
-                        if corner is not None:
-                            _fail(line_no, "a corner can be rounded or chamfered, not both")
-                        corner = (kind, number(named[kind], scope, kind), line_no)
-                (p.move if word == "move" else p.line)(x, y, name=_point_name(named, line_no), corner=corner)
-            elif word == "arc":
-                if len(positional) != 2:
-                    _fail(line_no, "'arc' needs `arc x, y radius r`")
-                if "radius" not in named:
-                    _fail(line_no, "'arc' needs a radius, e.g. `arc 0.1, 0.02 radius 0.014`")
-                x, y = (number(v, scope, name="arc") for v in positional)
-                if "steps" in named or res is None:
-                    steps = integer(named.get("steps", CLASSIC["arc"]), scope, "steps", 2, 4096)
-                else:
-                    steps = res.lookup(line_no, "arc")
-                p.arc(x, y, number(named["radius"], scope, name="radius"), steps=steps,
-                      clockwise=str(named.get("clockwise", "")).lower() in ("1", "true", "yes"),
-                      name=_point_name(named, line_no), tolerance=tolerance)
-                if res is not None and "steps" not in named:
-                    res.record(line_no, "arc", p.chosen)
-            elif word == "curve":
-                if "x" not in named or "y" not in named:
-                    _fail(line_no, "'curve' needs x and y, e.g. `curve x = r*t  y = h*t  steps 24`")
-                if "steps" in named or res is None:
-                    p.curve(named["x"], named["y"],
-                            steps=integer(named.get("steps", CLASSIC["curve"]), scope, "steps", 1, 4096),
-                            scope=scope, name=_point_name(named, line_no))
-                else:
-                    p.curve(named["x"], named["y"], steps=None, scope=scope,
-                            name=_point_name(named, line_no), t=res.lookup(line_no, "curve"),
-                            tolerance=tolerance)
-                    res.record(line_no, "curve", p.chosen)
-        except ShapeError:
-            raise
-        except ExprError as exc:
-            _fail(line_no, str(exc))
+    def curve_of(x_expr, y_expr, named, scope, line_no, key):
+        if "steps" in named or res is None:
+            p.curve(x_expr, y_expr,
+                    steps=integer(named.get("steps", CLASSIC["curve"]), scope, "steps", 1, 4096),
+                    scope=scope, name=_point_name(named, line_no))
+        else:
+            p.curve(x_expr, y_expr, steps=None, scope=scope,
+                    name=_point_name(named, line_no), t=res.lookup(key, "curve"),
+                    tolerance=tolerance)
+            res.record(key, "curve", p.chosen)
+
+    def run(ops, scope, rounds):
+        nonlocal p
+        for word, rest, line_no in ops:
+            if word == "keep":
+                p.keep = True
+                continue
+            key = _key(line_no, rounds)
+            p.op = key                       # so every point knows which line made it
+            if word == "repeat":
+                var, count = repeat_header(rest, line_no)
+                try:
+                    times = integer(count, scope, "repeat count", 0, 4096)
+                except ExprError as exc:
+                    _fail(line_no, str(exc))
+                for i in range(times):
+                    run(rest.body, dict(scope, **{var: float(i)}), tuple(rounds) + (i,))
+                continue
+            positional, named = split_args(rest, KEYWORDS.get(word, ()))
+            try:
+                if word == "shell":
+                    value = positional[0] if positional else named.get("thickness")
+                    if value is None:
+                        _fail(line_no, "shell needs a thickness, e.g. `shell 0.004`")
+                    p = solids.shell(corners(p, line_no), number(value, scope, "thickness"))
+                elif word == "close":
+                    p.close()
+                elif word in ("move", "line"):
+                    if len(positional) != 2:
+                        _fail(line_no, f"'{word}' needs two numbers: `{word} x, y`")
+                    x, y = (number(v, scope, name=word) for v in positional)
+                    corner = None
+                    for kind in ("round", "chamfer"):
+                        if named.get(kind) is not None:
+                            if corner is not None:
+                                _fail(line_no, "a corner can be rounded or chamfered, not both")
+                            corner = (kind, number(named[kind], scope, kind), key)
+                    (p.move if word == "move" else p.line)(x, y, name=_point_name(named, line_no), corner=corner)
+                elif word == "arc":
+                    if len(positional) != 2:
+                        _fail(line_no, "'arc' needs `arc x, y radius r`")
+                    if "radius" not in named:
+                        _fail(line_no, "'arc' needs a radius, e.g. `arc 0.1, 0.02 radius 0.014`")
+                    x, y = (number(v, scope, name="arc") for v in positional)
+                    if "steps" in named or res is None:
+                        steps = integer(named.get("steps", CLASSIC["arc"]), scope, "steps", 2, 4096)
+                    else:
+                        steps = res.lookup(key, "arc")
+                    p.arc(x, y, number(named["radius"], scope, name="radius"), steps=steps,
+                          clockwise=str(named.get("clockwise", "")).lower() in ("1", "true", "yes"),
+                          name=_point_name(named, line_no), tolerance=tolerance)
+                    if res is not None and "steps" not in named:
+                        res.record(key, "arc", p.chosen)
+                elif word == "curve":
+                    if "x" not in named or "y" not in named:
+                        _fail(line_no, "'curve' needs x and y, e.g. `curve x = r*t  y = h*t  steps 24`")
+                    curve_of(named["x"], named["y"], named, scope, line_no, key)
+                elif word == "follow":
+                    call = follow_call(positional, named, line_no)
+                    curve_of(f"({call})[0]", f"({call})[1]", named, scope, line_no, key)
+                elif word == "spline":
+                    points = spline_points(positional, line_no, scope, 2)
+                    if "steps" in named or res is None:
+                        p.spline(points, steps=integer(named.get("steps", CLASSIC["curve"]), scope, "steps", 1, 4096),
+                                 name=_point_name(named, line_no))
+                    else:
+                        p.spline(points, steps=None, name=_point_name(named, line_no),
+                                 t=res.lookup(key, "spline"), tolerance=tolerance)
+                        res.record(key, "spline", p.chosen)
+            except ShapeError:
+                raise
+            except ExprError as exc:
+                _fail(line_no, str(exc))
+
+    run(ops, scope, ())
     return corners(p, ops[-1][2] if ops else 0)
+
+
+def follow_call(positional, named, line_no):
+    """`follow rim [from a to b]` -> the call to make for each t: rim(a + (b - a) * t). With
+    the call written out (`follow ring(0.05, t)`), t runs 0 to 1 as written."""
+    if not positional:
+        _fail(line_no, "follow needs a def to walk along: `follow rim` (with `def rim(t) = (x, y)`)")
+    text = ", ".join(positional).strip()
+    if re.match(r"^[A-Za-z_]\w*$", text):
+        lo, hi = named.get("from", "0"), named.get("to", "1")
+        return f"{text}(({lo}) + (({hi}) - ({lo})) * t)"
+    if named.get("from") is not None or named.get("to") is not None:
+        _fail(line_no, "from and to go with a plain name (`follow rim from 0 to 0.5`); a call written "
+                       "out takes t from 0 to 1")
+    return text
+
+
+def spline_points(positional, line_no, scope, dims):
+    """`(x, y), (x, y), ...` -> numbers."""
+    groups = _groups(", ".join(positional)) if positional else []
+    if not groups or any(len(g) != dims for g in groups) or not all(str(p).strip().startswith("(")
+                                                                   for p in positional):
+        coords = "x, y" if dims == 2 else "x, y, z"
+        _fail(line_no, f"spline goes through points written ({coords}): `spline ({coords}), ({coords})`")
+    return [tuple(number(v, scope, name="spline point") for v in g) for g in groups]
+
+
+def _curved(ops):
+    """Does a profile have arcs or curves (at any depth of repeats)? Then a spin shares its tolerance."""
+    return any(w in ("arc", "curve", "follow", "spline") or (w == "repeat" and _curved(r.body))
+               for w, r, _l in ops)
 
 
 def _build_part(name, mode, ops, scope, res=None):
@@ -739,12 +883,15 @@ def _build_part(name, mode, ops, scope, res=None):
     for entry in ops:
         word, rest, line_no = entry
         if word == "profile":
-            curved = any(w in ("arc", "curve") for w, _r, _l in rest)
+            curved = _curved(rest)
             profile = _build_profile(rest, scope, res, share=0.5 if carried and curved else 1.0)
             profiles.append(profile)
+            if res is not None and res.mode == "use":
+                profile.planned_keep = res.plan.get(("keep", line_no))
             if res is not None and res.mode == "plan":
                 try:
                     dropped = profile.finish_full()[3]
+                    res.plan[("keep", line_no)] = list(profile.kept_idx)
                 except ExprError:
                     dropped = 0
                 if dropped:

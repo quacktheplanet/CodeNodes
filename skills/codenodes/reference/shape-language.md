@@ -23,12 +23,13 @@ and anything turned or extruded. Add › Mesh › **Code Shape**, or `api.code_t
 |---|---|
 | `param name default min max` | a slider |
 | `let name = maths` | a worked-out value (not a slider), usable anywhere after it |
+| `def name(a, b) = maths` | your own function; a body written as a point `(x, y)` is a curve (see below) |
 | `detail draft\|normal\|fine\|classic\|<metres>` | how finely curves are cut when no count is given (default `normal`) |
 | `part name [add\|subtract\|intersect]` | a piece, and how it combines with the others |
-| `profile [keep]` › `move` `line` `arc` `curve` `close` `shell` | a 2D outline; `shell` gives an open one thickness |
+| `profile [keep]` › `move` `line` `arc` `curve` `follow` `spline` `repeat` `close` `shell` | a 2D outline; `shell` gives an open one thickness |
 | … `as name` after a profile point | names the edge loop that corner traces, so a bevel can pick it |
 | … `round r` / `chamfer d` after a profile point | rounds or cuts that corner in the outline itself (see below) |
-| `path` › `move` `line` `curve` `helix` | a 3D route to carry a profile along |
+| `path` › `move` `line` `curve` `follow` `spline` `repeat` `helix` | a 3D route to carry a profile along |
 | `revolve` `extrude` `sweep` `loft` | turn the profile(s) into a solid; `extrude depth round r` also rounds both end outlines |
 | `translate` `rotate` `scale` `array` | place and repeat it: `translate 0, 0, 1` or just `translate z 1`, `rotate x 90`, `scale 2` (even) or `scale z 2` |
 | `at (x, y, z), (x, y, z) …` | a copy at each position (bolt holes, feet, vents) |
@@ -44,6 +45,48 @@ inside a `curve`.
 nearest cell point; both are the same definitions ExpressNode uses, so a `curve` with
 `0.05 + 0.004 * noise(t * 12)` gives the same knurl, wear or rock face in Blender, in Python and in
 the browser, number for number.
+
+## Curves as code
+
+`def` names some maths so you can use it anywhere; a def whose body is a point is a curve.
+`follow` walks one, `spline` draws a smooth curve through points, and `repeat` runs the lines
+indented under it once per round:
+
+```
+param teeth 18 8 40
+let r = 0.002 * teeth / 2
+def polar(rad, turn) = (rad * cos(turn * tau), rad * sin(turn * tau))
+def lip(t) = (0.03 + 0.008 * sin(t * pi / 2), 0.25 + 0.012 * t)
+
+part gear
+  profile
+    repeat k teeth                                  # k = 0, 1, ... teeth - 1
+      line polar(r - 0.0025, k / teeth)[0], polar(r - 0.0025, k / teeth)[1]
+      line polar(r + 0.002, (k + 0.3) / teeth)[0], polar(r + 0.002, (k + 0.3) / teeth)[1]  round 0.0005
+    close
+  extrude 0.008
+
+part vase
+  profile
+    move 0, 0
+    line 0.045, 0
+    spline (0.07, 0.09), (0.03, 0.2), (0.03, 0.25)  # through these points, smoothly
+    follow lip                                      # along the def, t from 0 to 1
+    line 0, 0.262
+  revolve
+```
+
+- A def sees the sliders and lets; pick a coordinate of a point with `[0]`, `[1]` or `[2]`
+  (`polar(r, 0.25)[1]`). A def that calls itself is refused (it would never finish).
+- `follow lip` walks t from 0 to 1 (`from 0.2 to 0.8` for part of it, `steps n` for a count;
+  otherwise the count comes from `detail`). Write the call out to pass more inputs:
+  `follow ring(0.02, t)`. In a path the def gives `(x, y, z)`.
+- `spline (x, y), (x, y), ...` starts where the profile is (or at its first point) and passes
+  through every point: a centripetal Catmull-Rom curve, so bunched points don't make loops.
+- `repeat k n` runs the lines indented under it with k = 0, 1, ... n − 1; repeats nest, and a
+  slider can set the count. A `line` with nothing before it starts the outline, so a repeat
+  can draw the whole thing.
+- A slider that lines points up (a curve made straight) keeps them: the topology holds.
 
 ## Rounds and chamfers
 
@@ -151,8 +194,10 @@ included): the kernel fixes the topology at the sliders' defaults, as it already
 nodes compute every position from the sliders. Booleans use Mesh Boolean's exact solver, as the
 add-on does; the add-on also merges flat faces a boolean split, which nodes can't, so the
 node version of a cut shape has some more faces. A plain `finish › bevel` becomes a Bevel
-modifier after the node one. Paths (`sweep`, `helix`), `loft`, `shell` and bevels that pick
-edges by name have no node version yet; converting says which line.
+modifier after the node one. Paths (`sweep`, `helix`), `loft`, `shell`, bevels that pick
+edges by name, and `repeat` counts that follow a slider have no node version yet; converting
+says which line. `def`, `follow`, `spline` and fixed-count repeats convert. The running list of
+gaps, with how each could be closed, is [docs/shape-nodes-gaps.md](../../../docs/shape-nodes-gaps.md).
 
 ## The live page
 

@@ -370,6 +370,65 @@ part notch
     line 0, 0.02
   revolve
 """, [{}, {"s": 0.1}]),
+    "curves: def, follow, spline, repeat in profiles": ("""
+param teeth 12 6 30
+param belly 0.07 0.04 0.1
+let r = 0.002 * teeth / 2
+def at_angle(rad, a) = (rad * cos(a), rad * sin(a))
+def lip(t) = (0.03 + 0.006 * sin(t * pi), 0.25 + 0.01 * t)
+def bump(x, w) = exp(-(x / w) ** 2)
+part gear
+  profile
+    repeat k teeth
+      line at_angle(r - 0.0025, k / teeth * tau)[0], at_angle(r - 0.0025, k / teeth * tau)[1]
+      line at_angle(r + 0.002, (k + 0.25) / teeth * tau)[0], at_angle(r + 0.002, (k + 0.25) / teeth * tau)[1]  round 0.0004
+      line at_angle(r + 0.002, (k + 0.45) / teeth * tau)[0], at_angle(r + 0.002, (k + 0.45) / teeth * tau)[1]  round 0.0004
+      line at_angle(r - 0.0025, (k + 0.7) / teeth * tau)[0], at_angle(r - 0.0025, (k + 0.7) / teeth * tau)[1]
+    close
+  extrude 0.008
+part vase
+  profile
+    move 0, 0
+    line 0.045, 0
+    spline (belly, 0.08), (0.03, 0.2), (0.031, 0.25)
+    follow lip
+    line 0, 0.26
+  revolve
+  translate 0.2, 0, 0
+part bead
+  profile
+    move 0, 0
+    follow ring(0.02, t) steps 30
+    line 0, 0.04
+  revolve segments 16
+  translate -0.2, 0, 0
+def ring(rad, t) = (rad * (1 + 0.3 * bump(t - 0.5, 0.2)), 0.04 * t)
+""", [{}, {"teeth": 20, "belly": 0.09}]),
+    "curves: follow, spline and repeat in paths": ("""
+param turns 3 1 6
+def coil(t) = (0.03 * cos(t * tau * turns), 0.03 * sin(t * tau * turns), 0.08 * t)
+part spring
+  profile
+    move 0.003, 0
+    line 0, 0.003
+    line -0.003, 0
+    line 0, -0.003
+    close
+  path
+    move 0.03, 0, 0
+    follow coil from 0 to 1
+  sweep
+part cable
+  profile
+    move 0.002, 0
+    arc -0.002, 0 radius 0.002
+    arc 0.002, 0 radius 0.002
+  path
+    spline (0.1, 0, 0.02), (0.15, 0.05, 0.05), (0.2, 0, 0.08)
+    repeat k 3
+      line 0.2 + 0.01 * (k + 1), 0, 0.08
+  sweep
+""", [{}, {"turns": 5}]),
     "v3 classic detail rounds": ("""
 detail classic
 part tile
@@ -397,6 +456,12 @@ part ring
 }
 
 ERRORS = {
+    "curves: a point used as a number": "def p(t) = (t, 2 * t)\npart a\n  profile\n    move 0, 0\n    line p(1), 1\n    line 1, 0\n    close\n  extrude 1",
+    "curves: a def given the wrong inputs": "def w(x, y) = x * y\npart a\n  profile\n    move 0, 0\n    line w(1), 1\n    line 1, 0\n    close\n  extrude 1",
+    "curves: a def that calls itself": "def f(x) = f(x) + 1\npart a\n  profile\n    move 0, 0\n    line f(1), 1\n    line 1, 0\n    close\n  extrude 1",
+    "curves: follow a number": "def n(t) = t\npart a\n  profile\n    move 0, 0\n    follow n\n    line 1, 0\n    close\n  extrude 1",
+    "curves: spline without points": "part a\n  profile\n    move 0, 0\n    spline 1, 2\n    close\n  extrude 1",
+    "curves: a solid word inside a repeat": "part a\n  profile\n    repeat k 3\n      line k, 0\n      extrude 1",
     "unknown name": "part a\n  profile\n    move 0, 0\n    line wide, 1\n  revolve",
     "bad command": "part a\n  wobble 3",
     "radius too small": "part a\n  profile\n    move 0, 0\n    arc 1, 0 radius 0.1\n  revolve",
