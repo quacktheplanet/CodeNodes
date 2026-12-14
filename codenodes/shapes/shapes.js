@@ -1220,15 +1220,29 @@ function drapeSolid(solid, named, scope, others, line) {
   let floor = Infinity;
   if (named.floor !== undefined) floor = number(named.floor, scope, "floor");
   else for (let i = 2; i < target.verts.length; i += 3) floor = Math.min(floor, target.verts[i]);
-  const v = Float64Array.from(solid.verts), n = v.length / 3, top = tops(v, target);
-  const support = new Float64Array(n);
-  for (let i = 0; i < n; i++) support[i] = Math.max(top[i] + gap, floor);
-  const seen = new Set(), edges = [];
-  for (const poly of solid.polygons()) for (let k = 0; k < poly.length; k++) {
+  const v = Float64Array.from(solid.verts), n = v.length / 3;
+  const seen = new Map(), edges = [], polys = solid.polygons();
+  for (const poly of polys) for (let k = 0; k < poly.length; k++) {
     const a = Math.min(poly[k], poly[(k + 1) % poly.length]), b = Math.max(poly[k], poly[(k + 1) % poly.length]);
     const key = a * 4294967296 + b;
-    if (!seen.has(key)) { seen.add(key); edges.push(a, b); }
+    if (!seen.has(key)) { seen.set(key, edges.length / 2); edges.push(a, b); }
   }
+  // the support: high enough that no face round a vertex dips into the part (solids.drape_support)
+  const tVert = tops(v, target);
+  const mids = new Float64Array(3 * (edges.length / 2)), cents = new Float64Array(3 * polys.length);
+  for (let e = 0; e < edges.length; e += 2) for (let k = 0; k < 3; k++) mids[3 * (e / 2) + k] = 0.5 * (v[3 * edges[e] + k] + v[3 * edges[e + 1] + k]);
+  polys.forEach((poly, f) => { for (let k = 0; k < 3; k++) { let sum = 0; for (const i of poly) sum += v[3 * i + k]; cents[3 * f + k] = sum / poly.length; } });
+  const tEdge = tops(mids, target), tFace = tops(cents, target), held = Float64Array.from(tVert);
+  polys.forEach((poly, f) => {
+    let high = tFace[f];
+    for (let k = 0; k < poly.length; k++) {
+      const a = Math.min(poly[k], poly[(k + 1) % poly.length]), b = Math.max(poly[k], poly[(k + 1) % poly.length]);
+      high = Math.max(high, tVert[poly[k]], tEdge[seen.get(a * 4294967296 + b)]);
+    }
+    for (const i of poly) held[i] = Math.max(held[i], high);
+  });
+  const support = new Float64Array(n);
+  for (let i = 0; i < n; i++) support[i] = Math.max(held[i] + gap, floor);
   const deg = new Float64Array(n);
   for (const i of edges) deg[i] += 1;
   let z = Float64Array.from(support);

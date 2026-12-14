@@ -1384,16 +1384,41 @@ def tops(points, solid):
     return out
 
 
-def drape(solid, onto, rounds=20, gap=0.0, floor=None):
-    """A cloth laid over `onto`: every vertex keeps its x and y and starts on what is under
-    it (the highest face of `onto` plus `gap`, or the floor: `onto`'s lowest point unless
-    given), then `rounds` times its height is evened out with its neighbours (as relax does,
-    heights only) and lifted back onto anything it sank into. Few rounds hug the shape;
-    more make a stiffer cloth that tents between the high points."""
-    v = np.asarray(solid.verts, np.float64).copy()
+def drape_support(solid, onto, gap=0.0, floor=None):
+    """How low each vertex of a cloth may go over `onto`: high enough that none of the faces
+    around it dips into `onto` (`gap` clear of it), or the floor (`onto`'s lowest point unless
+    given). A face is held up by the highest of `onto` under its corners, the middles of its
+    edges and its centre; each vertex by the highest of the faces round it. Checking the
+    vertices alone let the faces between them cut through, most of all where the cloth leaves
+    the edge of what it lies on."""
+    v = np.asarray(solid.verts, np.float64)
     target = np.asarray(onto.verts, np.float64)
     floor = float(target[:, 2].min()) if floor is None else float(floor)
-    support = np.maximum(tops(v, onto) + gap, floor)
+    polys = solid.polygons()
+    edges = mesh_edges(solid)
+    t_vert = tops(v, onto)
+    t_edge = tops(0.5 * (v[edges[:, 0]] + v[edges[:, 1]]), onto) if len(edges) else np.zeros(0)
+    t_face = tops(np.array([v[list(p)].mean(axis=0) for p in polys]), onto) if polys else np.zeros(0)
+    edge_of = {(int(a), int(b)): k for k, (a, b) in enumerate(edges)}
+    held = t_vert.copy()
+    for f, poly in enumerate(polys):
+        n = len(poly)
+        high = max(t_face[f], max(t_vert[i] for i in poly),
+                   max(t_edge[edge_of[(min(poly[i], poly[(i + 1) % n]), max(poly[i], poly[(i + 1) % n]))]]
+                       for i in range(n)))
+        for i in poly:
+            held[i] = max(held[i], high)
+    return np.maximum(held + gap, floor)
+
+
+def drape(solid, onto, rounds=20, gap=0.0, floor=None):
+    """A cloth laid over `onto`: every vertex keeps its x and y and starts on its support
+    (drape_support: high enough that no face around it dips into `onto`), then `rounds` times
+    its height is evened out with its neighbours (as relax does, heights only) and lifted back
+    onto the support. Few rounds hug the shape; more make a stiffer cloth that tents between
+    the high points."""
+    v = np.asarray(solid.verts, np.float64).copy()
+    support = drape_support(solid, onto, gap, floor)
     z = support.copy()
     e = mesh_edges(solid)
     deg = np.bincount(e.ravel(), minlength=len(v)).astype(np.float64)

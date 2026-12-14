@@ -184,7 +184,7 @@ def test_drape():
     v = np.asarray(hug.verts, float)
     centre = np.argmin(np.hypot(v[:, 0], v[:, 1]))
     check(abs(v[centre, 2] - 0.1) < 1e-3 and abs(v[:, 2].min()) < 1e-9,
-          "rounds 0: every vertex lies on what is under it, the ball's top or the floor (the ball's lowest point)")
+          "rounds 0: the cloth lies on what is under it, the ball's top or the floor (the ball's lowest point)")
     check(np.allclose(v[:, :2], np.asarray(solid(CLOTH).verts, float)[:, :2]), "x and y never move: only heights change")
     tent = solid(CLOTH + "  drape onto ball rounds 40\n")
     t = np.asarray(tent.verts, float)
@@ -195,6 +195,16 @@ def test_drape():
     lifted = solid(CLOTH + "  drape onto ball rounds 0 gap 0.01 floor -0.02\n")
     w = np.asarray(lifted.verts, float)
     check(abs(w[centre, 2] - 0.11) < 1e-3 and abs(w[:, 2].min() + 0.02) < 1e-9, "gap lifts it off the ball; floor sets the ground")
+    # nothing pokes through: points all over the ball's faces stay under the cloth, by the gap
+    ball = parts(CLOTH)[0].solid
+    tri = solids.triangles_of(ball)
+    weights = np.random.default_rng(0).dirichlet([1, 1, 1], (len(tri), 6))
+    on_ball = np.einsum("tsk,tkd->tsd", weights, tri).reshape(-1, 3)
+    for rounds, gap in ((0, 0.002), (0, 0.0), (5, 0.002), (40, 0.0)):
+        cloth = solid(CLOTH + f"  drape onto ball rounds {rounds} gap {gap}\n")
+        clear = float(np.min(solids.tops(on_ball, cloth) - on_ball[:, 2]))
+        check(clear >= gap - 1e-6, f"rounds {rounds}, gap {gap}: the ball never shows through the cloth "
+                                   f"(closest {clear * 1000:.3f} mm), not even where the cloth leaves its sides")
     v0 = solids.tops(np.array([[0.0, 0.0, 9.0], [0.2, 0.0, 0.0]]), solid(CLOTH.split("part cloth")[0]))
     check(abs(v0[0] - 0.1) < 1e-3 and v0[1] == -np.inf, "tops(): the highest face over a point, or nothing")
     check(raises(lambda: parts(CLOTH + "  drape rounds 3\n"), "drape needs something to lie on"), "drape without onto")
