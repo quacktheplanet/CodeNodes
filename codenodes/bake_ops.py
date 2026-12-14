@@ -164,7 +164,27 @@ class CODENODES_OT_bake_nodes(bpy.types.Operator):
         return {'FINISHED'}
 
 
-classes = (CODENODES_OT_bake, CODENODES_OT_unbake, CODENODES_OT_bake_nodes)
+class CODENODES_OT_shape_nodes(bpy.types.Operator):
+    bl_idname = "codenodes.shape_nodes"
+    bl_label = "Shape to Nodes"
+    bl_description = ("Rebuild this shape as native Geometry Nodes: the sliders move to the modifier, "
+                      "the same mesh is built by stock nodes, and the file works without CodeNodes")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    object_name: StringProperty(options={'HIDDEN'})
+
+    def execute(self, context):
+        from . import api
+        name = self.object_name or (context.active_object.name if context.active_object else "")
+        result = api.shape_to_nodes(name)
+        if not result["ok"]:
+            self.report({'ERROR'}, result["error"])
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"'{name}' is built by nodes now ({result['group']})")
+        return {'FINISHED'}
+
+
+classes = (CODENODES_OT_bake, CODENODES_OT_unbake, CODENODES_OT_bake_nodes, CODENODES_OT_shape_nodes)
 
 
 def register():

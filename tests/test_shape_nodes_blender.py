@@ -1,0 +1,359 @@
+"""Code Shapes as Geometry Nodes: the node tree builds the same mesh the add-on does.
+
+    blender -b --factory-startup --python tests/test_shape_nodes_blender.py
+
+Every shape is built twice, by the add-on's Python build (shape_build.build_into) and by
+the node tree shape_nodes compiles, at several slider values, and the two are compared:
+without booleans they must have the same vertices (to float precision), faces and volume;
+with booleans the same volume, genus and closedness (the add-on tidies flat faces after a
+boolean, which nodes can't, so the face counts there can differ). The noise group is
+checked against expr.py number for number, and a saved file reopens and still builds.
+"""
+import os
+import sys
+import tempfile
+import traceback
+
+import bpy
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from codenodes import shape_build, shape_nodes  # noqa: E402
+from codenodes.shapes import TEMPLATE, expr, language  # noqa: E402
+from codenodes.shapes import report as shape_report  # noqa: E402
+
+_checks = 0
+
+
+class Fail(Exception):
+    pass
+
+
+def check(cond, msg):
+    global _checks
+    _checks += 1
+    if not cond:
+        raise Fail(msg)
+    print(f"  ok: {msg}", flush=True)
+
+
+def example(name):
+    with open(os.path.join(ROOT, "examples", "shapes", name + ".shape"), encoding="utf-8") as fh:
+        return fh.read()
+
+
+SQUARE = """
+part plate
+  profile
+    move -0.05, -0.05
+    line {b}
+    line 0.05, 0.05
+    line {d}
+    close
+  extrude 0.02
+"""
+
+PLATE = """
+param w 0.1 0.05 0.2
+param r 0.008 0.002 0.012
+part plate
+  profile
+    move -w / 2, -0.03      round r
+    line w / 2, -0.03       round r
+    line w / 2, 0.03        chamfer 0.006
+    line -w / 2, 0.03       round r
+    close
+  extrude 0.012 round 0.003
+part knob
+  profile
+    move 0, 0.012
+    line 0.012, 0.012
+    line 0.012, 0.03       round 0.004
+    line 0, 0.03
+  revolve
+part rail
+  profile
+    move -0.004, 0         chamfer 0.001
+    line 0.004, 0          chamfer 0.001
+    line 0.004, 0.006      round 0.002
+    line -0.004, 0.006     round 0.002
+    close
+  extrude 0.05 axis y
+"""
+
+TURNS = """
+param n 6 1 12
+param lean 20 0 45
+let reach = 0.1 + 0.02 * n
+part cam
+  profile
+    move 0, 0
+    line 0.05, 0
+    arc 0.06, 0.01 radius 0.01
+    line 0.06, 0.1
+    line 0, 0.1
+  revolve segments 16 degrees 270
+part spike
+  profile
+    move -0.01, -0.01
+    line 0.01, -0.01
+    line 0.01, 0.01
+    line -0.01, 0.01
+    close
+  extrude 0.05 taper 0
+  translate reach, 0, 0
+part fins
+  profile
+    move 0, 0
+    line 0.04, 0
+    line 0.04 if n > 3 else 0.03, 0.01
+    line 0, 0.01
+    close
+  extrude 0.004 steps 2 taper 0.5 axis x
+  rotate 0, lean, 0
+  translate 0.2, 0, 0
+  array n around z
+part pair
+  profile
+    move 0.01, 0
+    line 0.02, 0
+    line 0.02, 0.03
+    line 0.01, 0.03
+    close
+  revolve segments 10
+  scale 1, 1, -1
+  translate 0, 0.3, 0
+  mirror x
+"""
+
+ROCK = """
+param rough 0.004 0 0.01
+part rock
+  profile
+    move 0, 0
+    curve x = 0.05 + rough * noise(t * 12, 3.5) - 0.002 * voronoi(t * 9, 1.5)  y = 0.12 * t
+    line 0, 0.12
+  revolve
+"""
+
+CLASSIC = "detail classic\n" + PLATE
+
+
+def arrays(me):
+    v = np.empty(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", v)
+    return v.reshape(-1, 3), [list(p.vertices) for p in me.polygons]
+
+
+def volume(v, faces):
+    total = 0.0
+    for f in faces:
+        a = v[f[0]]
+        for i in range(1, len(f) - 1):
+            total += np.dot(a, np.cross(v[f[i]], v[f[i + 1]]))
+    return total / 6
+
+
+def directed(a, b):
+    """The furthest any point of a is from b."""
+    if not len(a):
+        return 0.0
+    out = 0.0
+    for chunk in range(0, len(a), 512):
+        d = np.sqrt(((a[chunk:chunk + 512, None, :] - b[None, :, :]) ** 2).sum(-1)).min(axis=1)
+        out = max(out, float(d.max()))
+    return out
+
+
+def evaluated(obj):
+    dg = bpy.context.evaluated_depsgraph_get()
+    dg.update()
+    ev = obj.evaluated_get(dg)
+    me = bpy.data.meshes.new_from_object(ev)
+    return me
+
+
+def both(label, source, values=None, obj=None):
+    me = bpy.data.meshes.new("addon_" + label)
+    shape_build.build_into(me, source, values)
+    full = {name: default for name, default, _lo, _hi in language.parse(source).params}
+    full.update(values or {})
+    if obj is None:
+        obj = shape_nodes.make_object(source, "nodes_" + label, full)
+    else:
+        shape_nodes.set_values(obj, full)
+    nm = evaluated(obj)
+    return me, nm, obj
+
+
+def same_mesh(label, source, value_sets, booleans=False):
+    obj = None
+    for values in value_sets:
+        me, nm, obj = both(label, source, values, obj)
+        kv, kf = arrays(me)
+        nv, nf = arrays(nm)
+        km, mm = shape_report.measure_mesh(me), shape_report.measure_mesh(nm)
+        kvol, nvol = volume(kv, kf), volume(nv, nf)
+        size = float(np.ptp(kv, axis=0).max()) or 1.0
+        tag = f"{label} {values or 'defaults'}"
+        if booleans:
+            # where the add-on's boolean leaves a hole (parts touching exactly), the nodes'
+            # weld may close it; otherwise the two must agree
+            agree = km["closed"] == mm["closed"] and km["genus"] == mm["genus"]
+            better = mm["closed"] and not km["closed"]
+            check((agree or better) and abs(kvol - nvol) <= 5e-3 * abs(kvol) + 1e-12,
+                  f"{tag}: the same solid after the booleans (genus {km['genus']} / {mm['genus']}, "
+                  f"closed {km['closed']} / {mm['closed']}, volume {kvol:.6g} / {nvol:.6g}; "
+                  f"{len(kf)} faces in the add-on, {len(nf)} in nodes)")
+        else:
+            far = max(directed(kv, nv), directed(nv, kv))
+            check(len(kv) == len(nv) and len(kf) == len(nf) and km["genus"] == mm["genus"]
+                  and abs(kvol - nvol) <= 1e-5 * abs(kvol) + 1e-12 and far <= 2e-6 * size,
+                  f"{tag}: the same mesh, {len(kv)} vertices and {len(kf)} faces, every vertex "
+                  f"within {far:.1e} m, volume {kvol:.6g}")
+        bpy.data.meshes.remove(me)
+        bpy.data.meshes.remove(nm)
+    return obj
+
+
+def noise_parity():
+    """noise() and voronoi() in nodes against expr.py at scattered points."""
+    rng = np.random.default_rng(7)
+    pts = rng.uniform(-20, 20, (48, 3))
+    tree = bpy.data.node_groups.new("noise probe", "GeometryNodeTree")
+    g = shape_nodes.Graph(tree)
+    xs, ys, zs = (g.table(pts[:, k].tolist(), g.index) for k in range(3))
+    cloud = g.geo("GeometryNodePoints", Count=len(pts), Position=g.xyz(xs, ys, zs)).outputs[0]
+    ex = shape_nodes.Exprs(g, lambda name: {"x": xs, "y": ys, "z": zs}.get(name))
+    for name, text in (("n", "noise(x, y, z)"), ("v", "voronoi(x, y, z)"), ("n1", "noise(x)")):
+        store = g.node("GeometryNodeStoreNamedAttribute", data_type="FLOAT", domain="POINT")
+        g.links.new(cloud, shape_nodes._in(store, "Geometry"))
+        shape_nodes._in(store, "Name").default_value = name
+        g.put(shape_nodes._in(store, "Value"), ex(text))
+        cloud = shape_nodes._out(store, "Geometry")
+    mesh = g.geo("GeometryNodePointsToVertices", cloud).outputs[0]
+    g.output("Geometry", mesh)
+    obj = bpy.data.objects.new("noise probe", bpy.data.meshes.new("noise probe"))
+    bpy.context.scene.collection.objects.link(obj)
+    obj.modifiers.new("probe", "NODES").node_group = tree
+    me = evaluated(obj)
+    for name, text in (("n", "noise(x, y, z)"), ("v", "voronoi(x, y, z)"), ("n1", "noise(x)")):
+        got = np.array([d.value for d in me.attributes[name].data])
+        want = expr.evaluate(text, {"x": pts[:, 0], "y": pts[:, 1], "z": pts[:, 2]})
+        worst = float(np.abs(got - want).max())
+        check(worst < 2e-6, f"{text} in nodes matches expr.py at 48 points (largest difference {worst:.1e})")
+
+
+def run():
+    print("noise")
+    noise_parity()
+
+    print("shapes without booleans: the same mesh")
+    same_mesh("square ccw", SQUARE.format(b="0.05, -0.05", d="-0.05, 0.05"), [{}])
+    same_mesh("square cw", SQUARE.format(b="-0.05, 0.05", d="0.05, -0.05"), [{}])
+    same_mesh("lamp", TEMPLATE, [{}, {"height": 0.6, "shade_r": 0.3}, {"base_r": 0.05, "stem_r": 0.03}])
+    same_mesh("rounds", PLATE, [{}, {"w": 0.18, "r": 0.011}, {"w": 0.06, "r": 0.005}])
+    same_mesh("classic", CLASSIC, [{}, {"w": 0.15}])
+    same_mesh("turns", TURNS, [{}, {"n": 11, "lean": 40}, {"n": 2, "lean": 0}])
+    same_mesh("rock", ROCK, [{}, {"rough": 0.009}, {"rough": 0.0}])
+    for name in ("knob", "fitting", "housing", "pebble"):
+        src = example(name)
+        parts = src.split("\npart ")
+        head = parts[0]
+        for block in parts[1:]:
+            part = block.split()[0]
+            same_mesh(f"{name} › {part}", head + "\npart " + block.replace(" subtract", "", 1), [{}])
+
+    print("shapes with booleans: the same solid")
+    for name in ("knob", "fitting", "housing", "pebble"):
+        src = example(name)
+        sh = language.parse(src)
+        same_mesh(name, src, [{}, {p[0]: p[3] for p in sh.params}, {p[0]: p[2] for p in sh.params}],
+                  booleans=True)
+
+    print("sliders, files, and what has no node version")
+    obj = shape_nodes.make_object(example("fitting"), "Fitting")
+    tree = obj.modifiers[0].node_group
+    names = [i.name for i in tree.interface.items_tree if getattr(i, "in_out", "") == "INPUT"]
+    flange = next(i for i in tree.interface.items_tree if getattr(i, "name", "") == "flange_r")
+    check(names == ["flange_r", "neck_r", "bolts"] and abs(flange.min_value - 0.05) < 1e-6
+          and abs(flange.max_value - 0.12) < 1e-6,
+          f"each param is a modifier input with its range ({', '.join(names)})")
+    stock = {n.bl_idname for t in bpy.data.node_groups for n in t.nodes}
+    check(all(i.startswith(("GeometryNode", "FunctionNode", "ShaderNode", "NodeGroup", "NodeFrame", "NodeReroute"))
+              for i in stock), f"the trees use only stock nodes ({len(stock)} kinds)")
+    before = len(evaluated(obj).vertices)
+    path = os.path.join(tempfile.mkdtemp(), "fitting_nodes.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+    bpy.ops.wm.open_mainfile(filepath=path)
+    again = bpy.data.objects["Fitting"]
+    check(len(evaluated(again).vertices) == before,
+          f"a saved file reopens and builds the same mesh with no add-on code involved ({before} vertices)")
+    shape_nodes.set_values(again, {"flange_r": 0.11})
+    check(shape_report.measure_mesh(evaluated(again))["genus"] == 7, "and its sliders still work (genus 7)")
+
+    bev = shape_nodes.make_object(example("knob") + "finish\n  bevel 0.0005 segments 2\n", "Bevelled")
+    mods = [m.type for m in bev.modifiers]
+    check(mods == ["NODES", "BEVEL"] and abs(bev.modifiers[1].width - 0.0005) < 1e-7
+          and bev.modifiers[1].limit_method == 'ANGLE',
+          "a plain `finish › bevel` becomes a Bevel modifier, limited by angle")
+
+    sweep = "part s\n  profile\n    move 0, 0\n    line 0.01, 0\n    line 0, 0.01\n    close\n" \
+            "  path\n    move 0, 0, 0\n    line 0, 0, 1\n  sweep\n"
+    try:
+        shape_nodes.compile_shape(sweep, "Nope")
+        said = None
+    except shape_nodes.NotInNodes as exc:
+        said = str(exc)
+    check(said is not None and said.startswith("line 7") and "path" in said,
+          f"a sweep says it has no node version yet, naming the line ({said})")
+    check(shape_nodes.check(example("pebble")) == [], "the examples have no unsupported parts")
+
+    print("from the add-on: Shape to Nodes")
+    import codenodes
+    from codenodes import api
+    codenodes.register()
+    made = api.code_to_shape(example("housing"), name="Housing")
+    obj = bpy.data.objects["Housing"]
+    next(p for p in obj.codenodes.params if p.name == "vents").value = 3
+    obj.codenodes.params[0].value = 0.15
+    from codenodes import live
+    live.rebuild(obj)
+    tuned = {p.name: p.value for p in obj.codenodes.params}
+    want = bpy.data.meshes.new("want")
+    shape_build.build_into(want, example("housing"), tuned)
+    result = bpy.ops.codenodes.shape_nodes(object_name="Housing")
+    mod = next(m for m in obj.modifiers if m.type == 'NODES')
+    from codenodes import mod_inputs
+    vents_id = next(i.identifier for i in mod.node_group.interface.items_tree if getattr(i, "name", "") == "vents")
+    check(made.get("ok") is not False and result == {'FINISHED'} and not obj.codenodes.enabled
+          and abs(mod_inputs.of(mod)[vents_id] - 3) < 1e-6,
+          "the button turns a Code Shape into a node modifier, keeping the tuned slider values")
+    got = evaluated(obj)
+    gv, gf = arrays(got)
+    wv, wf = arrays(want)
+    check(shape_report.measure_mesh(got)["genus"] == shape_report.measure_mesh(want)["genus"]
+          and abs(volume(gv, gf) - volume(wv, wf)) <= 5e-3 * abs(volume(wv, wf)),
+          f"and the node version is the same solid at those values (volume {volume(gv, gf):.6g})")
+    refused = api.shape_to_nodes("Nope")
+    check(not refused["ok"] and "no Code Shape" in refused["error"], "something that isn't a Code Shape is refused")
+
+
+def main():
+    def tick():
+        try:
+            run()
+            print(f"\nALL {_checks} CHECKS PASSED", flush=True)
+        except Fail as exc:
+            print(f"FAIL: {exc}", flush=True)
+        except Exception:
+            traceback.print_exc()
+            print("FAIL: exception", flush=True)
+        bpy.ops.wm.quit_blender()
+        return None
+
+    bpy.app.timers.register(tick, first_interval=0.5)
+
+
+main()

@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased: Shape to Nodes — Code Shapes as native Geometry Nodes
+
+- **Shape to Nodes** (Code Shape panel, `api.shape_to_nodes`, `agent.shape_to_nodes`, MCP
+  `shape_to_nodes`): a shape becomes an ordinary Geometry Nodes modifier. Each `param` is a
+  modifier input with its range, the maths is Math nodes, and stock nodes build the mesh every
+  evaluation, so the file works without CodeNodes. `codenodes/shape_nodes.py`.
+- **The same mesh as the add-on**: the kernel fixes the topology at the sliders' defaults (as it
+  already does) and records where every profile point came from; the nodes compute each position
+  from the sliders. Profiles (line, arc, curve, round, chamfer), revolve and part turns, extrude
+  (steps, taper, round, axis), translate/rotate/scale, `at`, `mirror`, `array` (a slider can set
+  the count), `let`, conditionals. `noise()`/`voronoi()` are the same uint32 hash built from
+  Blender's integer and bit nodes (within 1.3e-6 of Python).
+- Booleans use Mesh Boolean (exact) with the add-on's order and its sliver weld; a plain
+  `finish › bevel` becomes a Bevel modifier. Not yet: paths, lofts, shells, bevels by name.
+- Moving a slider is faster in nodes than rebuilding in the add-on (fitting 102 ms vs 149 ms,
+  knob 58 vs 96, pebble 25 vs 54).
+- Tests: tests/test_shape_nodes_blender.py (52): every part of every example and test shape
+  against build_into at several slider values (same vertex and face counts, every vertex within
+  2e-6 of size, same volume), booleans (same volume, genus, closed), noise parity, a saved file
+  reopening and rebuilding, and the panel button.
+
 ## Unreleased: Code Shapes v3 — rounds, noise, and everything live in the browser
 
 The whole model now lives in the browser, booleans included, and the language gains exact
