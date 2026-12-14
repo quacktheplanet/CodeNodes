@@ -178,8 +178,11 @@ def build_shape(obj):
     values = props.sync_params(s, source, 'SHAPE')
     if obj.mode == 'EDIT':
         raise SdfCodeError(f"'{obj.name}' is in Edit Mode; leave Edit Mode to rebuild it")
-    shape_build.build_into(obj.data, source, values, s.smooth)
-    return None, shape_build.mesh_stats(obj.data)
+    report = {}
+    shape_build.build_into(obj.data, source, values, s.smooth, report=report)
+    st = shape_build.mesh_stats(obj.data)
+    st["report"] = report
+    return None, st
 
 
 def rebuild(obj):
@@ -232,9 +235,13 @@ def rebuild(obj):
         if s.kind == 'SHAPE':
             _solid, st = build_shape(obj)
             s.last_error = ""
-            s.stats = (f"{st['quads']:,} quads + {st['tris']:,} tris · "
-                       f"{st['sharp_edges']:,} sharp · "
-                       f"{st['size'][0]:g} × {st['size'][1]:g} × {st['size'][2]:g} m")
+            rep = st.get("report") or {}
+            warnings = [m for sev, m in rep.get("notes", []) if sev == "warn"]
+            s.stats = rep.get("line") or (f"{st['quads']:,} quads + {st['tris']:,} tris · "
+                                          f"{st['sharp_edges']:,} sharp · "
+                                          f"{st['size'][0]:g} × {st['size'][1]:g} × {st['size'][2]:g} m")
+            if warnings:
+                s.stats += f" · ⚠ {warnings[0]}" + (f" (+{len(warnings) - 1} more)" if len(warnings) > 1 else "")
             return ""
         if s.kind == 'PARTICLES':
             state, st = simulate_object(obj)

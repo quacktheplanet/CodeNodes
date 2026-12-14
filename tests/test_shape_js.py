@@ -184,6 +184,143 @@ part wavy
     line 0, 1
   revolve segments 24 axis y cap no
 """, [{}, {"bumps": 7}]),
+    # --- v2: worked-out detail, named edges, at / mirror / let, flat ends, lofts that line up
+    "v2 bottle, every count worked out": ("""
+param h 0.3 0.1 1
+param neck 0.016 0.01 0.05
+part body
+  profile
+    move 0, 0
+    line 0.042, 0
+    arc 0.05, 0.008 radius 0.008
+    line 0.05, 0.16
+    curve x = 0.05 - (0.05 - neck) * smoothstep(0, 1, t)  y = 0.16 + (h - 0.06 - 0.16) * t
+    line neck, h
+    line neck * 1.25, h
+    line neck * 1.25, h + 0.008   as lip
+    line 0, h + 0.008
+  revolve
+""", [{}, {"h": 0.8, "neck": 0.04}]),
+    "v2 detail presets and a tolerance": ("""
+detail fine
+param r 0.05 0.01 0.2
+part disc
+  profile
+    move 0, 0
+    line r, 0
+    arc r + 0.01, 0.01 radius 0.01
+    line r + 0.01, 0.03
+    line 0, 0.03
+  revolve
+part knob
+  profile
+    move 0, 0.03
+    curve x = 0.02 * (1 - t * t)  y = 0.03 + 0.02 * t
+  revolve degrees 300
+""", [{}, {"r": 0.15}]),
+    "v2 absolute detail, a swept maths path": ("""
+detail 0.0005
+part handle
+  profile
+    move -0.01, -0.01
+    line 0.01, -0.01
+    line 0.01, 0.01
+    line -0.01, 0.01
+    close
+  path
+    move 0, 0, 0
+    curve x = 0.1 * sin(t * pi)  y = 0.02 * t  z = 0.2 * t
+  sweep
+""", [{}]),
+    "v2 concave L, at, mirror, let": ("""
+param th 0.006 0.003 0.012
+let reach = 0.08 - th
+part body
+  profile
+    move 0, 0
+    line 0.08, 0
+    line 0.08, th
+    line th + 0.006, th
+    arc th, th + 0.006 radius 0.006 clockwise yes
+    line th, 0.05
+    line 0, 0.05
+    close
+  extrude 0.04 axis y
+part pegs
+  profile
+    move 0, 0
+    line 0.003, 0
+    line 0.003, 0.01
+    line 0, 0.01
+  revolve segments 12
+  at (reach * 0.7, -0.01, th), (reach * 0.7, -0.03, th), (reach * 0.4, -0.02, th)
+part fins
+  profile
+    move 0, 0
+    line 0.01, 0
+    line 0.01, 0.02
+    line 0, 0.02
+    close
+  extrude 0.002
+  translate 0.02, 0.01, 0
+  mirror x y
+""", [{}, {"th": 0.01}]),
+    "v2 part turn on the axis, taper to a point, profile keep": ("""
+part cam
+  profile
+    move 0, 0
+    line 0.05, 0
+    line 0.05, 0.1
+    line 0, 0.1
+  revolve segments 16 degrees 270
+part spike
+  profile
+    move -0.01, -0.01
+    line 0.01, -0.01
+    line 0.01, 0.01
+    line -0.01, 0.01
+    close
+  extrude 0.05 taper 0
+part cone
+  profile keep
+    move 0, 0
+    curve x = 0.1 * t  y = 0.2 * t  steps 10
+    line 0, 0.2
+  revolve segments 12
+""", [{}]),
+    "v2 loft lines up and keeps corners": ("""
+param w 0.2 0.1 0.4
+part hull
+  profile
+    move -w, -0.1
+    line w, -0.1
+    line w, 0.1
+    line -w, 0.1
+    close
+  profile
+    curve x = 0.16 * cos(t * tau)  y = 0.09 * sin(t * tau)
+    close
+  profile
+    move 0.05, 0
+    line 0, 0.04
+    line -0.05, 0
+    line 0, -0.04
+    close
+  loft steps 4 axis x
+""", [{}, {"w": 0.35}]),
+    "v2 classic detail, a part's own named bevel": ("""
+detail classic
+part ring
+  profile
+    move 0.02, 0
+    line 0.05, 0
+    line 0.05, 0.01   as edge
+    line 0.02, 0.01
+    close
+  revolve
+  bevel edge 0.001
+  bevel cap vertical 0.0005
+""", [{}]),
 }
 
 ERRORS = {
@@ -191,6 +328,12 @@ ERRORS = {
     "bad command": "part a\n  wobble 3",
     "radius too small": "part a\n  profile\n    move 0, 0\n    arc 1, 0 radius 0.1\n  revolve",
     "no solid": "part a\n  profile\n    move 0, 0\n    line 1, 1",
+    "v2 unknown edge name": "part a\n  profile\n    move 0, 0\n    line 1, 0\n    line 1, 1\n    line 0, 1\n    close\n  extrude 1\n  bevel lipp 0.1",
+    "v2 cut before the booleans": "part a\n  profile\n    move 0, 0\n    line 1, 0\n    line 1, 1\n    close\n  extrude 1\n  bevel cut 0.1",
+    "v2 bad detail": "detail -2\npart a\n  profile\n    move 0, 0\n    line 1, 0\n    line 1, 1\n    close\n  extrude 1",
+    "v2 let with an unknown name": "let a = nope * 2\npart b\n  profile\n    move 0, 0\n    line a, 0\n    line 1, 1\n    close\n  extrude 1",
+    "v2 at missing a number": "part a\n  profile\n    move 0, 0\n    line 1, 0\n    line 1, 1\n    close\n  extrude 1\n  at (1, 2), (3, 4, 5)",
+    "v2 a name that is a selector": "part a\n  profile\n    move 0, 0\n    line 1, 0  as top\n    line 1, 1\n    close\n  extrude 1",
 }
 
 _checks = 0
