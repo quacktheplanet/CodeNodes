@@ -20,8 +20,11 @@ Geometry Nodes' Mesh Boolean, the same exact solver the add-on uses.
     obj = shape_nodes.make_object(source, name="Knob")       # an object carrying it
 
 What has no node version yet raises NotInNodes naming the line: paths (sweep, helix),
-profile-to-profile lofts (a `surface` converts), shells, bevels that pick edges by name, and repeat counts that follow a slider. A plain `finish › bevel`
-becomes a Bevel modifier after the node modifier, limited by angle like the add-on's.
+profile-to-profile lofts (a `surface` converts), shells, bevels that pick edges by an `as` name,
+a part name, cap, cut or join, and repeat counts that follow a slider. Other bevels (on a part
+or under `finish`) are Mesh Bevel nodes in the tree. After the node modifier, `attach` adds the
+add-on's Weighted Normal settings and, for shapes with cuts, a Decimate › Planar that does the
+add-on's flat-face tidy. docs/shape-nodes-gaps.md keeps the full list.
 """
 
 from __future__ import annotations
@@ -39,11 +42,12 @@ from .shapes.language import (CLASSIC, KEYWORDS, ShapeError, _build_profile, _gr
 PREFIX = "CS "
 PROFILE_WORDS = {"move", "line", "arc", "curve", "follow", "spline", "repeat", "close", "keep"}
 PART_WORDS = {"profile", "revolve", "extrude", "surface", "translate", "rotate", "scale", "at",
-              "mirror", "array", "smooth"}
+              "mirror", "array", "smooth", "displace", "relax", "drape"}
 FINISH_WORDS = {"smooth", "bevel", "normals"}
 CONSTANTS = {"pi": math.pi, "tau": math.tau, "e": math.e}
 SHARP_ANGLE = 30.0          # degrees: the add-on re-marks sharp edges by this angle after building
 SLIVER = 1e-5               # metres: what shape_build._weld_slivers merges after each boolean
+BEVEL_FACES = "cn_bevel_face"   # as shape_build.BEVEL_FACES
 SEED, M1, M2 = 0x9E3779B1, 0x85EBCA77, 0xC2B2AE3D
 
 
@@ -1015,8 +1019,8 @@ def _surface(g, ex, positional, named, scope, res, line_no, distance):
     mesh = g.geo("GeometryNodeSetPosition", mesh, Position=g.vector(at(u, v))).outputs[0]
     pieces = [mesh]
     if cap and closed_u and not closed_v:
-        # Mesh Grid's quads wind the other way from the kernel's, so the start end's n-gon is
-        # flipped and the far end's isn't (the whole part is turned outward at the end)
+        # Mesh Grid's quads look along u x v; the start end's n-gon is flipped to match and
+        # the far end's isn't (a closed part is turned outward at the end of the part)
         for end in (0, 1):
             ring = g.geo("GeometryNodeMeshCircle", Vertices=n_u)
             ring.fill_type = "NGON"
@@ -1026,6 +1030,7 @@ def _surface(g, ex, positional, named, scope, res, line_no, distance):
             if end == 0:
                 placed = g.geo("GeometryNodeFlipFaces", placed).outputs[0]
             pieces.append(placed)
+    # an open sheet keeps Mesh Grid's winding (faces look along u x v), as solids.surface winds it
     return _merge(g, g.join(pieces), distance)
 
 
@@ -1050,9 +1055,11 @@ def _transform(g, geometry, move=(0.0, 0.0, 0.0), rotate=(0.0, 0.0, 0.0), scale=
     return out
 
 
-def _outward(g, geometry):
+def _outward(g, geometry, open_too=False):
     """Flip the whole part if its faces point in (signed volume below zero), as the kernel's
-    orient_outward does."""
+    orient_outward does. Right after a revolve or extrude that goes for open parts too, as in
+    the kernel; later (after transforms, which move an open part's signed volume about) only a
+    closed part is turned."""
     pos, normal = _position(g), g.node("GeometryNodeInputNormal").outputs[0]
     area = g.node("GeometryNodeInputMeshFaceArea").outputs[0]
     dot = g.node("ShaderNodeVectorMath", operation="DOT_PRODUCT")
@@ -1061,8 +1068,16 @@ def _outward(g, geometry):
     stat = g.node("GeometryNodeAttributeStatistic", data_type="FLOAT", domain="FACE")
     g.links.new(geometry, _in(stat, "Geometry"))
     g.put(_in(stat, "Attribute"), g.mul(_out(dot, "Value"), area))
+    # closed: every edge has exactly two faces (solids.is_closed)
+    neighbours = g.node("GeometryNodeInputMeshEdgeNeighbors")
+    open_edge = g.sub(1.0, g.math("COMPARE", _out(neighbours, "Face Count"), 2.0, 0.5))
+    edges = g.node("GeometryNodeAttributeStatistic", data_type="FLOAT", domain="EDGE")
+    g.links.new(geometry, _in(edges, "Geometry"))
+    g.put(_in(edges, "Attribute"), open_edge)
+    closed = g.math("LESS_THAN", _out(edges, "Max"), 0.5)
     flip = g.geo("GeometryNodeFlipFaces", geometry)
-    g.put(flip.inputs["Selection"], g.math("LESS_THAN", _out(stat, "Sum"), 0.0))
+    g.put(flip.inputs["Selection"], g.math("LESS_THAN", _out(stat, "Sum"), 0.0) if open_too
+          else g.mul(g.math("LESS_THAN", _out(stat, "Sum"), 0.0), closed))
     return flip.outputs[0]
 
 
@@ -1084,8 +1099,7 @@ GAPS = {
     "path": "a path (sweep along it, helix)",
     "loft": "a loft between profiles (write it as a `surface` instead)",
     "shell": "a shell (an open profile given thickness)",
-    "part-bevel": "a bevel on a part, before the booleans (put it under finish)",
-    "named-bevel": "a bevel that picks edges by name",
+    "named-bevel": "a bevel that picks edges by an `as` name, a part name, cap, cut or join",
     "slider-repeat": "a repeat whose count follows a slider",
 }
 _WORD_GAPS = {"path": "path", "sweep": "path", "helix": "path", "loft": "loft", "shell": "shell"}
@@ -1118,7 +1132,12 @@ def check(source, ids=False):
             if word == "profile":
                 profile_problems(rest)
             elif word == "bevel":
-                found.append((line, "part-bevel"))
+                try:
+                    picked = language._bevel_options(rest, shape.values(), line)["select"]
+                except (ShapeError, ExprError):
+                    picked = []
+                if set(picked) - NODE_SELECTORS:
+                    found.append((line, "named-bevel"))
             elif word == "sweep" and paths:
                 continue                 # the path block above already said so
             elif word not in PART_WORDS:
@@ -1128,8 +1147,11 @@ def check(source, ids=False):
         if word not in FINISH_WORDS:
             gap(line, word)
         elif word == "bevel":
-            head = split_args(rest, KEYWORDS["bevel"])[0]
-            if head and any(not _is_number(w) for w in head[0].split()):
+            try:
+                picked = language._bevel_options(rest, shape.values(), line)["select"]
+            except (ShapeError, ExprError):
+                picked = []
+            if set(picked) - NODE_SELECTORS:
                 found.append((line, "named-bevel"))
     return found if ids else [(line, GAPS.get(g, g)) for line, g in found]
 
@@ -1147,13 +1169,6 @@ def _varying(shape):
             names |= {k for k, _t, _l in shape.lets if other.get(k) != base.get(k)}
     return names
 
-
-def _is_number(word):
-    try:
-        float(word)
-        return True
-    except ValueError:
-        return False
 
 
 def compile_shape(source, name="Code Shape", smooth=True):
@@ -1188,9 +1203,9 @@ def compile_shape(source, name="Code Shape", smooth=True):
     for lname, text, _line in shape.lets:
         values[lname] = ex(text)
 
-    parts = []
+    parts, others = [], {}
     for pname, mode, ops in shape.parts:
-        geometry = _part(g, ex, pname, ops, scope, res, distance)
+        geometry = _part(g, ex, pname, ops, scope, res, distance, others)
         parts.append((pname, mode, geometry))
 
     adds = [p for p in parts if p[1] == "add"]
@@ -1217,12 +1232,38 @@ def compile_shape(source, name="Code Shape", smooth=True):
             result = _merge(g, _out(b, "Mesh"), SLIVER)
 
     finish = shape.finish_options()
+    old_bevels = []
+    if finish.get("bevels") and not _has_mesh_bevel():
+        # before Blender 5.3 there is no Mesh Bevel node: a bevel of every sharp edge becomes a
+        # Bevel modifier after the node one (limited by angle), as Shape to Nodes did before
+        picky = [b for b in finish["bevels"] if b["select"]]
+        if picky:
+            raise NotInNodes(f"line {picky[0]['line']}: a bevel that picks edges needs Blender 5.3 or "
+                             "newer (its Mesh Bevel node); keep this one as an add-on Code Shape")
+        old_bevels, finish["bevels"] = finish["bevels"], []
+    if finish.get("bevels"):
+        # bevels once everything is cut, in the tree (Mesh Bevel), so widths follow sliders
+        # tidy first, as the add-on does: merge what sits closer than a quarter of the
+        # narrowest bevel (a sliver edge a boolean left would make the bevel overlap itself)
+        widths = [ex(b["texts"]["width"]) for b in finish["bevels"]]
+        narrowest = widths[0]
+        for w in widths[1:]:
+            narrowest = g.math("MINIMUM", narrowest, w)
+        result = _merge(g, result, g.mul(narrowest, 0.25))
+        result = _bevel(g, ex, result, finish["bevels"])
     if smooth:
         result = _shade(g, result, finish.get("smooth", False))
     g.output("Geometry", result)
     _layout(tree)
-    tree["codenodes_bevels"] = repr([(b["width"], b.get("segments", 1), b.get("angle", 30.0))
-                                     for b in finish.get("bevels", [])])
+    # Bevel modifiers attach adds: only on a Blender without the Mesh Bevel node
+    tree["codenodes_bevels"] = repr([(b["width"], b.get("segments", 1), b.get("angle", 30.0)) for b in old_bevels])
+    # face-area weighted normals, the add-on's default: the same Weighted Normal modifier
+    # shape_build.weighted_normals uses, after the node one (attach adds it)
+    tree["codenodes_normals"] = finish.get("normals", "weighted") if smooth else ""
+    # after booleans the add-on joins faces a cut split but left flat (shape_build._tidy_flat,
+    # bmesh's limited dissolve); nodes can't dissolve, so attach adds a Decimate (Planar)
+    # modifier, the same dissolve, after the node one
+    tree["codenodes_tidy"] = bool(cuts)
     return tree
 
 
@@ -1231,16 +1272,251 @@ def _shade(g, geometry, all_smooth):
     g.links.new(geometry, faces.inputs[0])
     faces.inputs["Shade Smooth"].default_value = True
     if all_smooth:
-        return faces.outputs[0]
+        return _drop(g, faces.outputs[0], BEVEL_FACES)
     edges = g.node("GeometryNodeSetShadeSmooth", domain="EDGE")
     g.links.new(faces.outputs[0], edges.inputs[0])
     angle = g.node("GeometryNodeInputMeshEdgeAngle").outputs["Unsigned Angle"]
-    g.put(edges.inputs["Shade Smooth"], g.math("LESS_THAN", angle, math.radians(SHARP_ANGLE)))
-    return edges.outputs[0]
+    # sharp where the surface turns, except round a bevel's own faces (shape_build.smooth_bevels)
+    made = g.node("GeometryNodeInputNamedAttribute", data_type="FLOAT")
+    _in(made, "Name").default_value = BEVEL_FACES
+    per_face = g.node("GeometryNodeFieldOnDomain", domain="FACE", data_type="FLOAT")
+    g.links.new(_out(made, "Attribute"), _in(per_face, "Value"))
+    on_edge = g.node("GeometryNodeFieldOnDomain", domain="EDGE", data_type="FLOAT")
+    g.links.new(_out(per_face, "Value"), _in(on_edge, "Value"))
+    smooth = g.math("MAXIMUM", g.math("LESS_THAN", angle, math.radians(SHARP_ANGLE)),
+                    g.math("GREATER_THAN", _out(on_edge, "Value"), 0.0))
+    g.put(edges.inputs["Shade Smooth"], smooth)
+    return _drop(g, edges.outputs[0], BEVEL_FACES)
 
 
-def _part(g, ex, pname, ops, scope, res, distance):
+def _drop(g, geometry, name):
+    drop = g.geo("GeometryNodeRemoveAttribute", geometry)
+    _in(drop, "Name").default_value = name
+    return drop.outputs[0]
+
+
+# bevel selector words nodes can test edge by edge (the rest need part and name attributes:
+# see `named-bevel` in docs/shape-nodes-gaps.md)
+NODE_SELECTORS = {"sharp", "vertical", "horizontal", "top", "bottom", "convex", "concave"}
+
+
+def _has_mesh_bevel():
+    """Blender 5.3 added the Mesh Bevel node; before it, bevels go the old way (or not at all)."""
+    import bpy
+    return hasattr(bpy.types, "GeometryNodeMeshBevel")
+
+
+def _shortest_diagonal(tri):
+    """Triangulate splitting quads along their shorter diagonal: a menu socket in Blender 5,
+    a property before."""
+    if "Quad Method" in tri.inputs:
+        _in(tri, "Quad Method").default_value = "Shortest Diagonal"
+    else:
+        tri.quad_method = 'SHORTEST_DIAGONAL'
+    return tri
+
+
+def _bevel_selection(g, ex, bevel):
+    """0/1 per edge, as shape_build.edge_selection picks: of the edges between two faces
+    that turn by `angle` or more, the ones every selector word matches."""
+    texts = bevel["texts"]
+    neighbours = g.node("GeometryNodeInputMeshEdgeNeighbors")
+    two = g.math("COMPARE", _out(neighbours, "Face Count"), 2.0, 0.5)
+    angles = g.node("GeometryNodeInputMeshEdgeAngle")
+    limit = g.math("RADIANS", ex(texts["angle"]))
+    real = g.mul(two, g.math("GREATER_THAN", _out(angles, "Unsigned Angle"), g.sub(limit, 1e-6)))
+    keep = real
+    direction_z = None
+    for word in bevel["select"]:
+        if word == "sharp":
+            pick = real
+        elif word in ("vertical", "horizontal"):
+            if direction_z is None:
+                ends = g.node("GeometryNodeInputMeshEdgeVertices")
+                d = g.node("ShaderNodeVectorMath", operation="SUBTRACT")
+                g.links.new(_out(ends, "Position 2"), d.inputs[0])
+                g.links.new(_out(ends, "Position 1"), d.inputs[1])
+                unit = g.node("ShaderNodeVectorMath", operation="NORMALIZE")
+                g.links.new(_out(d, "Vector"), unit.inputs[0])
+                sep = g.node("ShaderNodeSeparateXYZ")
+                g.links.new(_out(unit, "Vector"), sep.inputs[0])
+                direction_z = g.math("ABSOLUTE", sep.outputs[2])
+            pick = g.mul(real, g.math("GREATER_THAN", direction_z, math.cos(math.radians(10)))
+                         if word == "vertical" else g.math("LESS_THAN", direction_z, math.sin(math.radians(10))))
+        elif word in ("top", "bottom"):
+            sep = g.node("ShaderNodeSeparateXYZ")
+            g.links.new(g.node("GeometryNodeInputNormal").outputs[0], sep.inputs[0])
+            facing = (g.math("GREATER_THAN", sep.outputs[2], 0.9) if word == "top"
+                      else g.math("LESS_THAN", sep.outputs[2], -0.9))
+            # read per face, then carried to the edges: the mean of an edge's two faces is
+            # above 0 when either of them looks that way
+            per_face = g.node("GeometryNodeFieldOnDomain", domain="FACE", data_type="FLOAT")
+            g.put(_in(per_face, "Value"), facing)
+            on_edge = g.node("GeometryNodeFieldOnDomain", domain="EDGE", data_type="FLOAT")
+            g.links.new(_out(per_face, "Value"), _in(on_edge, "Value"))
+            pick = g.mul(real, g.math("GREATER_THAN", _out(on_edge, "Value"), 0.25))
+        elif word in ("convex", "concave"):
+            signed = _out(angles, "Signed Angle")
+            pick = g.mul(real, g.math("GREATER_THAN", signed, 0.0) if word == "convex"
+                         else g.math("LESS_THAN", signed, 0.0))
+        else:
+            raise NotInNodes(f"line {bevel.get('line')}: {GAPS['named-bevel']} has no Geometry Nodes "
+                             "version yet (keep this one as an add-on Code Shape)")
+        keep = g.mul(keep, pick)
+    return keep
+
+
+def _bevel(g, ex, geometry, bevels):
+    """Bevels in turn with the Mesh Bevel node, as shape_build.apply_bevels does with bmesh:
+    every set is picked on the unbevelled mesh first (kept as an edge attribute through the
+    bevels before it), widths and segments can follow sliders."""
+    names = []
+    for k, bevel in enumerate(bevels):
+        name = f"cn_bevel_{k}"
+        store = g.node("GeometryNodeStoreNamedAttribute", data_type="BOOLEAN", domain="EDGE")
+        g.links.new(geometry, store.inputs[0])
+        _in(store, "Name").default_value = name
+        g.put(_in(store, "Value"), g.math("GREATER_THAN", _bevel_selection(g, ex, bevel), 0.5))
+        geometry = store.outputs[0]
+        names.append(name)
+    for bevel, name in zip(bevels, names):
+        texts = bevel["texts"]
+        picked = g.node("GeometryNodeInputNamedAttribute", data_type="BOOLEAN")
+        _in(picked, "Name").default_value = name
+        node = g.geo("GeometryNodeMeshBevel", geometry)
+        g.links.new(_out(picked, "Attribute"), node.inputs["Selection"])
+        width = ex(texts["width"])
+        for key in ("Offset", "Start Left Offset", "Start Right Offset", "End Left Offset", "End Right Offset"):
+            g.put(node.inputs[key], width)
+        segments = ex(texts["segments"])
+        g.put(node.inputs["Segments"], max(1, min(64, int(round(segments)))) if isinstance(segments, float)
+              else g.to_int(g.math("MINIMUM", g.math("MAXIMUM", segments, 1.0), 64.0), "ROUND"))
+        g.put(node.inputs["Shape"], ex(texts["shape"]))
+        # remember the faces it made: their edges shade smooth (_shade, shape_build.smooth_bevels)
+        mark = g.node("GeometryNodeStoreNamedAttribute", data_type="BOOLEAN", domain="FACE")
+        g.links.new(node.outputs[0], mark.inputs[0])
+        _in(mark, "Name").default_value = BEVEL_FACES
+        before = g.node("GeometryNodeInputNamedAttribute", data_type="BOOLEAN")
+        _in(before, "Name").default_value = BEVEL_FACES
+        made = g.math("MAXIMUM", g.math("MAXIMUM", _out(node, "Edge Face"), _out(node, "Vertex Face")),
+                      _out(before, "Attribute"))
+        g.put(_in(mark, "Value"), g.math("GREATER_THAN", made, 0.5))
+        geometry = mark.outputs[0]
+    for name in names:
+        drop = g.geo("GeometryNodeRemoveAttribute", geometry)
+        _in(drop, "Name").default_value = name
+        geometry = drop.outputs[0]
+    return geometry
+
+
+def _displace(g, ex, solid, positional, named, others, line_no):
+    """Each vertex moved along its normal by maths of x, y, z (solids.displace): the part is
+    turned outward first so the normals point out, Subdivide Mesh does `refine`, Geometry
+    Proximity measures `distance(part)`, and Set Position moves by normal x amount."""
+    text, needed = language.displace_maths(", ".join(positional), others, line_no)
+    solid = _outward(g, solid)
+    if "refine" in named:
+        level = ex(named["refine"])
+        sub = g.geo("GeometryNodeSubdivideMesh", solid)
+        g.put(sub.inputs["Level"], max(0, min(6, int(round(level)))) if isinstance(level, float)
+              else g.to_int(g.math("MINIMUM", g.math("MAXIMUM", level, 0.0), 6.0), "ROUND"))
+        solid = sub.outputs[0]
+    sep = g.node("ShaderNodeSeparateXYZ")
+    g.links.new(_position(g), sep.inputs[0])
+    extra = {"x": sep.outputs[0], "y": sep.outputs[1], "z": sep.outputs[2]}
+    for other in needed:
+        # split quads along the shorter diagonal first, as the kernel does: a quad that isn't
+        # flat then measures the same wherever its loop starts (see `quad-start`)
+        tri = _shortest_diagonal(g.geo("GeometryNodeTriangulate", others[other]))
+        prox = g.node("GeometryNodeProximity")
+        prox.target_element = "FACES"
+        g.links.new(tri.outputs[0], prox.inputs[0])
+        extra[f"_distance_{other}"] = _out(prox, "Distance")
+    amount = ex(text, extra)
+    offset = g.node("ShaderNodeVectorMath", operation="SCALE")
+    g.links.new(g.node("GeometryNodeInputNormal").outputs[0], offset.inputs[0])
+    g.put(_in(offset, "Scale"), amount)
+    moved = g.geo("GeometryNodeSetPosition", solid)
+    g.links.new(_out(offset, "Vector"), moved.inputs["Offset"])
+    return moved.outputs[0]
+
+
+def _relax(g, ex, solid, positional, named):
+    """Blur Attribute on the positions (solids.relax): Iterations rounds, the strength as the
+    Weight (held at 0 or above), worked out on the mesh before the first round."""
+    rounds = ex(positional[0])
+    blur = g.node("GeometryNodeBlurAttribute", data_type="FLOAT_VECTOR")
+    g.links.new(_position(g), _in(blur, "Value"))
+    g.put(blur.inputs["Iterations"], max(0, min(1000, int(round(rounds)))) if isinstance(rounds, float)
+          else g.to_int(g.math("MINIMUM", g.math("MAXIMUM", rounds, 0.0), 1000.0), "ROUND"))
+    if "strength" in named:
+        sep = g.node("ShaderNodeSeparateXYZ")
+        g.links.new(_position(g), sep.inputs[0])
+        weight = ex(named["strength"], {"x": sep.outputs[0], "y": sep.outputs[1], "z": sep.outputs[2]})
+        g.put(blur.inputs["Weight"], g.math("MAXIMUM", weight, 0.0))
+    else:
+        blur.inputs["Weight"].default_value = 1.0
+    moved = g.geo("GeometryNodeSetPosition", solid)
+    g.links.new(_out(blur, "Value"), moved.inputs["Position"])
+    return moved.outputs[0]
+
+
+def _drape(g, ex, solid, named, others, line_no):
+    """A cloth over another part (solids.drape): Raycast straight down onto it (Triangulate ›
+    Shortest Diagonal first, as the kernel splits quads) gives each vertex its support, kept
+    as an attribute; then a Repeat Zone evens the heights out (Blur Attribute, one round) and
+    lifts them back onto the support, `rounds` times."""
+    target = others[language.drape_target(named, others, line_no)]
+    tri = _shortest_diagonal(g.geo("GeometryNodeTriangulate", target))
+    box = g.geo("GeometryNodeBoundBox", target)
+    low, high = g.node("ShaderNodeSeparateXYZ"), g.node("ShaderNodeSeparateXYZ")
+    g.links.new(_out(box, "Min"), low.inputs[0])
+    g.links.new(_out(box, "Max"), high.inputs[0])
+    z_min, z_max = low.outputs[2], high.outputs[2]
+    floor = ex(named["floor"]) if "floor" in named else z_min
+    gap = ex(named.get("gap", "0"))
+    here = g.node("ShaderNodeSeparateXYZ")
+    g.links.new(_position(g), here.inputs[0])
+    ray = g.node("GeometryNodeRaycast")
+    g.links.new(tri.outputs[0], _in(ray, "Target Geometry"))
+    start = g.add(z_max, 1.0)
+    g.put(_in(ray, "Source Position"), g.xyz(here.outputs[0], here.outputs[1], start))
+    _in(ray, "Ray Direction").default_value = (0.0, 0.0, -1.0)
+    g.put(_in(ray, "Ray Length"), g.add(g.sub(start, z_min), 1.0))
+    hit_z = g.node("ShaderNodeSeparateXYZ")
+    g.links.new(_out(ray, "Hit Position"), hit_z.inputs[0])
+    hit = _out(ray, "Is Hit")
+    support = g.math("MAXIMUM", g.mix(floor, g.add(hit_z.outputs[2], gap), hit), floor)
+    store = g.node("GeometryNodeStoreNamedAttribute", data_type="FLOAT", domain="POINT")
+    g.links.new(solid, store.inputs[0])
+    _in(store, "Name").default_value = "cn_support"
+    g.put(_in(store, "Value"), support)
+    held = g.node("GeometryNodeInputNamedAttribute", data_type="FLOAT")
+    _in(held, "Name").default_value = "cn_support"
+    held = _out(held, "Attribute")
+    placed = g.geo("GeometryNodeSetPosition", store.outputs[0])
+    g.links.new(g.xyz(here.outputs[0], here.outputs[1], held), placed.inputs["Position"])
+    rounds = ex(named.get("rounds", "20"))
+    zone_in, zone_out = g.node("GeometryNodeRepeatInput"), g.node("GeometryNodeRepeatOutput")
+    zone_in.pair_with_output(zone_out)
+    g.put(zone_in.inputs["Iterations"], max(0, min(1000, int(round(rounds)))) if isinstance(rounds, float)
+          else g.to_int(g.math("MINIMUM", g.math("MAXIMUM", rounds, 0.0), 1000.0), "ROUND"))
+    g.links.new(placed.outputs[0], zone_in.inputs["Geometry"])
+    blur = g.node("GeometryNodeBlurAttribute", data_type="FLOAT")
+    g.links.new(here.outputs[2], _in(blur, "Value"))
+    blur.inputs["Iterations"].default_value = 1
+    blur.inputs["Weight"].default_value = 1.0
+    lifted = g.geo("GeometryNodeSetPosition", zone_in.outputs["Geometry"])
+    g.links.new(g.xyz(here.outputs[0], here.outputs[1], g.math("MAXIMUM", _out(blur, "Value"), held)),
+                lifted.inputs["Position"])
+    g.links.new(lifted.outputs[0], zone_out.inputs["Geometry"])
+    return _drop(g, zone_out.outputs["Geometry"], "cn_support")
+
+
+def _part(g, ex, pname, ops, scope, res, distance, others=None):
+    others = {} if others is None else others
     solid = None
+    bevels = []
     cloud = None
     carried = any(w == "revolve" for w, _r, _l in ops)
     for word, rest, line_no in ops:
@@ -1265,13 +1541,26 @@ def _part(g, ex, pname, ops, scope, res, distance):
                     segments = solids.revolve_segments(kernel_profile.finish()[0], 360.0, res.tolerance)
             angle_text = named.get("degrees", named.get("angle"))
             partial = angle_text is not None and abs(language.number(angle_text, scope, "degrees")) < 359.999
-            solid = _revolve(g, cloud, n, closed, segments, named.get("axis", "z"), distance,
-                             degrees=ex(angle_text) if partial else None,
-                             cap=str(named.get("cap", "yes")).lower() not in ("0", "no", "false"))
+            solid = _outward(g, _revolve(g, cloud, n, closed, segments, named.get("axis", "z"), distance,
+                                         degrees=ex(angle_text) if partial else None,
+                                         cap=str(named.get("cap", "yes")).lower() not in ("0", "no", "false")),
+                             open_too=True)
         elif word == "extrude":
-            solid = _extrude(g, ex, cloud, n, closed, named, positional, scope, res, line_no, distance)
+            solid = _outward(g, _extrude(g, ex, cloud, n, closed, named, positional, scope, res, line_no,
+                                         distance), open_too=True)
         elif word == "surface":
             solid = _surface(g, ex, positional, named, scope, res, line_no, distance)
+        elif word == "displace":
+            solid = _displace(g, ex, solid, positional, named, others, line_no)
+        elif word == "relax":
+            solid = _relax(g, ex, solid, positional, named)
+        elif word == "drape":
+            solid = _drape(g, ex, solid, named, others, line_no)
+        elif word == "bevel":
+            if not _has_mesh_bevel():
+                raise NotInNodes(f"line {line_no}: a bevel on a part needs Blender 5.3 or newer (its Mesh "
+                                 "Bevel node); keep this one as an add-on Code Shape, or bevel under `finish`")
+            bevels.append(language._bevel_options(rest, scope, line_no))
         elif word in ("translate", "rotate", "scale"):
             vec = tuple(ex(v) if isinstance(v, str) else float(v) for v in
                         _vector_exprs(positional, named, (1.0, 1.0, 1.0) if word == "scale" else (0.0, 0.0, 0.0)))
@@ -1305,7 +1594,12 @@ def _part(g, ex, pname, ops, scope, res, distance):
             solid = g.geo("GeometryNodeRealizeInstances", inst.outputs[0]).outputs[0]
     if solid is None:
         raise ShapeError(f"part '{pname}' never becomes a solid")
-    return _outward(g, solid)
+    solid = _outward(g, solid)
+    # what later parts measure `distance` to: the part as the kernel built it, before its
+    # bevels (the add-on bevels in Blender, after the kernel)
+    others[pname] = solid
+    # like the add-on: a part's bevels come once it is whole, before anything is cut
+    return _bevel(g, ex, solid, bevels) if bevels else solid
 
 
 # ---------------------------------------------------------------------------------------
@@ -1359,7 +1653,7 @@ def convert(obj):
 
 def make_object(source, name="Code Shape", values=None, collection=None):
     """A new object whose mesh comes from the shape's node tree: an empty mesh with a Nodes
-    modifier, plus a Bevel modifier for a plain `finish › bevel`."""
+    modifier, plus a Weighted Normal modifier for the add-on's weighted normals."""
     import bpy
     tree = compile_shape(source, name)
     mesh = bpy.data.meshes.new(name)
@@ -1377,6 +1671,16 @@ def attach(obj, tree, values=None):
     set_values(obj, values or {})
     for b in [m for m in obj.modifiers if m.type == 'BEVEL' and m.name.startswith("Code Shape bevel")]:
         obj.modifiers.remove(b)
+    for m in [m for m in obj.modifiers if m.type in ('WEIGHTED_NORMAL', 'DECIMATE')
+              and m.name.startswith(("Code Shape normals", "Code Shape tidy"))]:
+        obj.modifiers.remove(m)
+    if tree.get("codenodes_tidy", False):
+        tidy = obj.modifiers.new("Code Shape tidy", 'DECIMATE')
+        tidy.decimate_type = 'DISSOLVE'
+        tidy.angle_limit = math.radians(0.05)
+        tidy.delimit = {'SEAM', 'SHARP', 'UV'}
+        tidy.use_dissolve_boundaries = False
+    # the add-on's order: tidy after the booleans, bevel, then weighted normals last
     for k, (width, segments, angle) in enumerate(ast.literal_eval(tree.get("codenodes_bevels", "[]"))):
         bev = obj.modifiers.new(f"Code Shape bevel {k + 1}", 'BEVEL')
         bev.width = float(width)
@@ -1384,6 +1688,11 @@ def attach(obj, tree, values=None):
         bev.limit_method = 'ANGLE'
         bev.angle_limit = math.radians(float(angle))
         bev.harden_normals = False
+    if tree.get("codenodes_normals", "") == "weighted":
+        wn = obj.modifiers.new("Code Shape normals", 'WEIGHTED_NORMAL')
+        wn.mode = 'FACE_AREA'
+        wn.weight = 50
+        wn.keep_sharp = True
     return mod
 
 

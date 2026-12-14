@@ -14,7 +14,7 @@ if ($Deps) { $env:PYTHONPATH = $Deps }
 $T = "$Repo\tests"
 New-Item -ItemType Directory -Force "$env:TEMP\codenodes-tests" | Out-Null
 function Want($s) { return ($Only.Count -eq 0) -or ($Only -contains $s) }
-foreach ($s in 'test_mesher.py', 'test_graph.py', 'test_rpc.py', 'test_shapes.py', 'test_shapes_v2.py', 'test_shapes_v3.py', 'test_shapes_curves.py', 'test_shapes_surface.py', 'test_shape_nodes_gaps.py', 'test_shape_js.py', 'test_factory.py', 'test_decl.py') {
+foreach ($s in 'test_mesher.py', 'test_graph.py', 'test_rpc.py', 'test_shapes.py', 'test_shapes_v2.py', 'test_shapes_v3.py', 'test_shapes_curves.py', 'test_shapes_surface.py', 'test_shapes_finish.py', 'test_shape_nodes_gaps.py', 'test_shape_js.py', 'test_factory.py', 'test_decl.py') {
     if (-not (Want $s) -or -not (Test-Path "$T\$s")) { continue }
     $out = & $py "$T\$s" 2>&1 | Select-Object -Last 1
     "{0,-22} {1}" -f $s, $out

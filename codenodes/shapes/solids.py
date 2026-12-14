@@ -1145,6 +1145,10 @@ def surface(points, us, vs, closed_u, closed_v, cap=True):
             if poles[end]:
                 remap[row * cols:(row + 1) * cols] = row * cols
         solid = _weld(solid, remap)
+    if not is_closed(solid):
+        # an open skin can't be turned outward: wind it so its faces look along u x v
+        # (a sheet with x = u, y = v faces up), which is also Mesh Grid's way in nodes
+        return _flipped(solid)
     return orient_outward(solid)
 
 
@@ -1154,6 +1158,261 @@ def _flat2d(loop):
     centred = pts - pts.mean(axis=0)
     _u, _s, vt = np.linalg.svd(centred, full_matrices=False)
     return centred @ vt[:2].T
+
+
+# ---- displacement: vertex normals, simple subdivision ---------------------------------------
+
+def vertex_normals(solid):
+    """Vertex normals as Blender works them out: each face's normal (its vector area,
+    normalised) added to its corners weighted by the corner's angle, then normalised. A
+    vertex with no usable faces points away from the origin."""
+    v = np.asarray(solid.verts, np.float64)
+    acc = np.zeros_like(v)
+    for poly in (solid.faces, solid.tris) + tuple(g[None, :] for g in solid.ngons):
+        if not len(poly):
+            continue
+        poly = np.asarray(poly, np.int64)
+        pts = v[poly]                                         # (f, n, 3)
+        nxt = np.roll(pts, -1, axis=1)
+        area = np.cross(pts, nxt).sum(axis=1)                 # Newell: twice the vector area
+        length = np.linalg.norm(area, axis=1, keepdims=True)
+        normal = np.divide(area, length, out=np.zeros_like(area), where=length > 0)
+        to_prev = np.roll(pts, 1, axis=1) - pts
+        to_next = nxt - pts
+        lp = np.linalg.norm(to_prev, axis=2, keepdims=True)
+        ln = np.linalg.norm(to_next, axis=2, keepdims=True)
+        to_prev = np.divide(to_prev, lp, out=np.zeros_like(to_prev), where=lp > 0)
+        to_next = np.divide(to_next, ln, out=np.zeros_like(to_next), where=ln > 0)
+        angle = np.arccos(np.clip((to_prev * to_next).sum(axis=2), -1.0, 1.0))   # (f, n)
+        np.add.at(acc, poly.ravel(), (normal[:, None, :] * angle[:, :, None]).reshape(-1, 3))
+    length = np.linalg.norm(acc, axis=1, keepdims=True)
+    fallback = v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-30)
+    return np.where(length > 1e-30, acc / np.maximum(length, 1e-30), fallback)
+
+
+def subdivide(solid, levels=1):
+    """Simple subdivision, as Blender's Subdivide Mesh node does it: a point in the middle of
+    every edge and every face (the average of its corners), each n-sided face becoming n
+    quads. The shape doesn't change; UVs, sharp edges and named edges carry over."""
+    for _ in range(int(levels)):
+        solid = _subdivide_once(solid)
+    return solid
+
+
+def _subdivide_once(solid):
+    v = np.asarray(solid.verts, np.float64)
+    polys = solid.polygons()
+    loop_uv = solid.loop_uvs()
+    edge_mid = {}
+    verts = list(v)
+
+    def mid(a, b):
+        key = (a, b) if a < b else (b, a)
+        if key not in edge_mid:
+            edge_mid[key] = len(verts)
+            verts.append(0.5 * (v[a] + v[b]))
+        return edge_mid[key]
+
+    quads, uvs, corner = [], [], 0
+    for poly in polys:
+        n = len(poly)
+        centre = len(verts)
+        verts.append(v[list(poly)].mean(axis=0))
+        mids = [mid(poly[i], poly[(i + 1) % n]) for i in range(n)]
+        if loop_uv is not None:
+            fuv = loop_uv[corner:corner + n].astype(np.float64)
+            cuv = fuv.mean(axis=0)
+        for i in range(n):
+            quads.append((poly[i], mids[i], centre, mids[i - 1]))
+            if loop_uv is not None:
+                uvs.append((fuv[i], 0.5 * (fuv[i] + fuv[(i + 1) % n]), cuv, 0.5 * (fuv[i - 1] + fuv[i])))
+        corner += n
+
+    def split(edges):
+        out = set()
+        for a, b in edges:
+            m = edge_mid.get((a, b) if a < b else (b, a))
+            if m is None:
+                continue
+            out.add((min(a, m), max(a, m)))
+            out.add((min(b, m), max(b, m)))
+        return out
+    return Solid(np.asarray(verts), quads, np.asarray(uvs) if loop_uv is not None else None,
+                 split(solid.sharp), tags={k: split(e) for k, e in solid.tags.items()})
+
+
+def triangles_of(solid):
+    """(t, 3, 3) corner positions: quads split along their shorter diagonal (so a quad that
+    isn't flat gives the same triangles wherever its loop starts; nodes use Triangulate's
+    Shortest Diagonal), n-gons by ear clipping."""
+    v = np.asarray(solid.verts, np.float64)
+    tris = []
+    for poly in solid.polygons():
+        if len(poly) == 3:
+            tris.append(poly)
+        elif len(poly) == 4:
+            a, b, c, d = poly
+            if ((v[a] - v[c]) ** 2).sum() <= ((v[b] - v[d]) ** 2).sum():
+                tris += [(a, b, c), (a, c, d)]
+            else:
+                tris += [(b, c, d), (b, d, a)]
+        else:
+            tris += [tuple(t) for t in triangulate(v, list(poly))]
+    return v[np.asarray(tris, np.int64).reshape(-1, 3)]
+
+
+def distance_to(points, solid):
+    """How far each point is from the nearest face of `solid` (not signed). Cheap bounds per
+    triangle (a sphere round each) pick the few worth measuring exactly."""
+    pts = np.asarray(points, np.float64).reshape(-1, 3)
+    tri = triangles_of(solid)
+    if not len(tri):
+        raise ExprError("distance: that part has no faces")
+    centre = tri.mean(axis=1)
+    radius = np.linalg.norm(tri - centre[:, None, :], axis=2).max(axis=1)
+    out = np.empty(len(pts))
+    step = max(1, 4_000_000 // max(1, len(tri)))
+    for start in range(0, len(pts), step):
+        p = pts[start:start + step]
+        d = np.linalg.norm(p[:, None, :] - centre[None, :, :], axis=2)
+        upper = (d + radius).min(axis=1)
+        pi, ti = np.nonzero(d - radius <= upper[:, None] + 1e-12)
+        exact = _point_triangle(p[pi], tri[ti])
+        best = np.full(len(p), np.inf)
+        np.minimum.at(best, pi, exact)
+        out[start:start + step] = best
+    return out
+
+
+def _point_triangle(p, tri):
+    """Distance from each point to its triangle (closest point by region, Ericson 5.1.5)."""
+    a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
+    ab, ac, ap = b - a, c - a, p - a
+    d1, d2 = (ab * ap).sum(1), (ac * ap).sum(1)
+    bp = p - b
+    d3, d4 = (ab * bp).sum(1), (ac * bp).sum(1)
+    cp = p - c
+    d5, d6 = (ab * cp).sum(1), (ac * cp).sum(1)
+    va, vb, vc = d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2
+    q = np.empty_like(p)
+    done = np.zeros(len(p), bool)
+
+    def put(mask, value):
+        nonlocal done
+        mask = mask & ~done
+        q[mask] = value[mask] if value.ndim == 2 else value
+        done = done | mask
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        put((d1 <= 0) & (d2 <= 0), a)
+        put((d3 >= 0) & (d4 <= d3), b)
+        t = d1 / (d1 - d3)
+        put((vc <= 0) & (d1 >= 0) & (d3 <= 0), a + ab * t[:, None])
+        put((d6 >= 0) & (d5 <= d6), c)
+        t = d2 / (d2 - d6)
+        put((vb <= 0) & (d2 >= 0) & (d6 <= 0), a + ac * t[:, None])
+        t = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+        put((va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0), b + (c - b) * t[:, None])
+        denom = va + vb + vc
+        v_, w_ = vb / denom, vc / denom
+        inside = a + ab * v_[:, None] + ac * w_[:, None]
+        put(np.isfinite(inside).all(axis=1), inside)
+        put(np.ones(len(p), bool), a)                    # a degenerate triangle: its first corner
+    return np.linalg.norm(p - q, axis=1)
+
+
+def mesh_edges(solid):
+    """Every edge once, as an (e, 2) array of vertex pairs, smaller index first."""
+    pairs = []
+    for poly in solid.polygons():
+        n = len(poly)
+        pairs += [(poly[i], poly[(i + 1) % n]) for i in range(n)]
+    if not pairs:
+        return np.zeros((0, 2), np.int64)
+    e = np.sort(np.asarray(pairs, np.int64), axis=1)
+    return np.unique(e, axis=0)
+
+
+def relax(solid, rounds, weights=1.0):
+    """Even the mesh out, as Blender's Blur Attribute node does to positions: each round,
+    every vertex moves to (itself + w x the sum of its neighbours) / (1 + w x how many), all at
+    once; w (one per vertex, 0 holds it still) is worked out before the first round. It
+    shrinks a shape as it smooths it."""
+    v = np.asarray(solid.verts, np.float64)
+    w = np.maximum(np.broadcast_to(np.asarray(weights, np.float64), (len(v),)), 0.0)
+    if not np.isfinite(w).all():
+        raise ExprError("relax: the strength is not finite — check the maths")
+    e = mesh_edges(solid)
+    deg = np.bincount(e.ravel(), minlength=len(v)).astype(np.float64)
+    for _ in range(int(rounds)):
+        total = np.zeros_like(v)
+        np.add.at(total, e[:, 0], v[e[:, 1]])
+        np.add.at(total, e[:, 1], v[e[:, 0]])
+        v = (v + w[:, None] * total) / (1.0 + w * deg)[:, None]
+    return solid.copy(verts=v)
+
+
+def tops(points, solid):
+    """For each point, the height of the highest face of `solid` straight below or above it
+    (what a ray coming down from above `solid` would hit first), or -inf where nothing is
+    under it. Quads split along their shorter diagonal, as distance_to does."""
+    pts = np.asarray(points, np.float64).reshape(-1, 3)
+    tri = triangles_of(solid)
+    out = np.full(len(pts), -np.inf)
+    if not len(tri):
+        return out
+    lo, hi = tri[:, :, :2].min(axis=1), tri[:, :, :2].max(axis=1)
+    a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
+    det = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (b[:, 1] - a[:, 1])
+    flat = np.abs(det) > 1e-30                       # triangles seen edge-on from above have no area
+    step = max(1, 4_000_000 // max(1, len(tri)))
+    for start in range(0, len(pts), step):
+        p = pts[start:start + step, :2]
+        inside = ((p[:, None, 0] >= lo[None, :, 0] - 1e-12) & (p[:, None, 0] <= hi[None, :, 0] + 1e-12)
+                  & (p[:, None, 1] >= lo[None, :, 1] - 1e-12) & (p[:, None, 1] <= hi[None, :, 1] + 1e-12)
+                  & flat[None, :])
+        pi, ti = np.nonzero(inside)
+        q = p[pi]
+        ta, tb, tc, d = a[ti], b[ti], c[ti], det[ti]
+        w1 = ((q[:, 0] - ta[:, 0]) * (tc[:, 1] - ta[:, 1]) - (tc[:, 0] - ta[:, 0]) * (q[:, 1] - ta[:, 1])) / d
+        w2 = ((tb[:, 0] - ta[:, 0]) * (q[:, 1] - ta[:, 1]) - (q[:, 0] - ta[:, 0]) * (tb[:, 1] - ta[:, 1])) / d
+        hit = (w1 >= -1e-12) & (w2 >= -1e-12) & (w1 + w2 <= 1 + 1e-12)
+        z = ta[:, 2] + w1 * (tb[:, 2] - ta[:, 2]) + w2 * (tc[:, 2] - ta[:, 2])
+        best = np.full(len(p), -np.inf)
+        np.maximum.at(best, pi[hit], z[hit])
+        out[start:start + step] = best
+    return out
+
+
+def drape(solid, onto, rounds=20, gap=0.0, floor=None):
+    """A cloth laid over `onto`: every vertex keeps its x and y and starts on what is under
+    it (the highest face of `onto` plus `gap`, or the floor: `onto`'s lowest point unless
+    given), then `rounds` times its height is evened out with its neighbours (as relax does,
+    heights only) and lifted back onto anything it sank into. Few rounds hug the shape;
+    more make a stiffer cloth that tents between the high points."""
+    v = np.asarray(solid.verts, np.float64).copy()
+    target = np.asarray(onto.verts, np.float64)
+    floor = float(target[:, 2].min()) if floor is None else float(floor)
+    support = np.maximum(tops(v, onto) + gap, floor)
+    z = support.copy()
+    e = mesh_edges(solid)
+    deg = np.bincount(e.ravel(), minlength=len(v)).astype(np.float64)
+    for _ in range(int(rounds)):
+        total = np.zeros(len(v))
+        np.add.at(total, e[:, 0], z[e[:, 1]])
+        np.add.at(total, e[:, 1], z[e[:, 0]])
+        z = np.maximum((z + total) / (1.0 + deg), support)
+    v[:, 2] = z
+    return solid.copy(verts=v)
+
+
+def displace(solid, amounts, normals=None):
+    """Each vertex moved along its normal by its amount (a number, or one per vertex)."""
+    n = vertex_normals(solid) if normals is None else normals
+    amounts = np.broadcast_to(np.asarray(amounts, np.float64), (len(solid.verts),))
+    if not np.isfinite(amounts).all():
+        raise ExprError("displace produced values that are not finite — check the maths")
+    return solid.copy(verts=np.asarray(solid.verts, np.float64) + n * amounts[:, None])
 
 
 def _rotate_about(vector, axis, angle):
@@ -1540,12 +1799,15 @@ def is_closed(solid):
 
 
 def orient_outward(solid):
-    """Make a closed solid's faces point outward.
+    """Make a solid's faces point outward (signed volume above zero).
 
     Which way a sweep winds depends on how the profile was drawn, and Blender's Manifold
-    boolean solver refuses a solid that is inside out.
+    boolean solver refuses a solid that is inside out. An open part (a lamp shade, a revolve
+    with `cap no`) has no inside, but the same rule makes it face away from the origin on
+    balance, and gives Shape to Nodes a rule it can follow exactly (an open `surface` is
+    wound along u x v instead).
     """
-    if not is_closed(solid) or _signed_volume(solid) >= 0:
+    if _signed_volume(solid) >= 0:
         return solid
     return _flipped(solid)
 

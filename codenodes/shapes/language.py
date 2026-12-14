@@ -41,6 +41,11 @@ A part can also be one function of u (around) and v (along) giving a point, a dy
     part body
       surface hull                   # around n / along m / cap no
 
+A part can be finished: `displace 0.002 * noise(x * 40, y * 40, z * 40) refine 2` moves each
+vertex along its normal (`distance(other)` in that maths measures to a part above), and
+`relax 5 strength 0.5` evens the mesh out, and `drape onto table rounds 20` lays a sheet over a
+part above.
+
 Every number can be maths (`height * 0.45`, `sin(t * tau)`), so a shape is a formula,
 not a list of coordinates. Nothing here can run code: the words below are the whole
 language, and numbers go through the expression evaluator.
@@ -89,6 +94,9 @@ KEYWORDS = {
     "curve": ("x", "y", "z", "steps", "as"),
     "follow": ("from", "to", "steps", "as"),
     "surface": ("around", "along", "cap"),
+    "displace": ("refine",),
+    "relax": ("strength",),
+    "drape": ("onto", "rounds", "gap", "floor"),
     "spline": ("steps", "as"),
     "repeat": (),
     "helix": ("radius", "pitch", "turns", "steps", "start"),
@@ -130,7 +138,7 @@ def _key(line_no, rounds):
     or its line and the repeat rounds it sits in."""
     return (line_no,) + tuple(rounds) if rounds else line_no
 SOLID_WORDS = ("revolve", "extrude", "sweep", "loft", "surface", "translate", "rotate", "scale",
-               "array", "smooth", "bevel", "at", "mirror")
+               "array", "smooth", "bevel", "at", "mirror", "displace", "relax", "drape")
 
 # How finely to cut curves when no count is given: the most a facet may stray from the
 # true curve, as a fraction of the whole shape's size. `classic` is the old fixed counts.
@@ -365,14 +373,14 @@ class Shape:
         kind, value, label = self._detail()
         scope = self.values()
         if kind == "classic":
-            parts = [Part(n, m, *_build_part(n, m, ops, scope, None)) for n, m, ops in self.parts]
+            parts = _build_all(self.parts, scope, None)
             self._cache = ({}, None, parts, label, [], [])
             return self._cache
         if kind == "relative":
             draft = _Resolution("draft", None)
             lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
-            for n, m, ops in self.parts:
-                solid, _ = _build_part(n, m, ops, scope, draft)
+            for part in _build_all(self.parts, scope, draft):
+                solid = part.solid
                 if len(solid.verts):
                     lo = np.minimum(lo, solid.verts.min(axis=0))
                     hi = np.maximum(hi, solid.verts.max(axis=0))
@@ -382,7 +390,7 @@ class Shape:
         else:
             tolerance = value
         res = _Resolution("plan", tolerance)
-        parts = [Part(n, m, *_build_part(n, m, ops, scope, res)) for n, m, ops in self.parts]
+        parts = _build_all(self.parts, scope, res)
         self._cache = (res.plan, tolerance, parts, label, res.chosen, res.notes)
         return self._cache
 
@@ -396,7 +404,7 @@ class Shape:
             return [Part(p.name, p.mode, p.solid.copy(), list(p.bevels)) for p in at_defaults]
         scope = self.values(overrides)
         res = _Resolution("use", tolerance, plan) if tolerance is not None else None
-        return [Part(n, m, *_build_part(n, m, ops, scope, res)) for n, m, ops in self.parts]
+        return _build_all(self.parts, scope, res)
 
     def finish_options(self, overrides=None):
         """What to do once the parts are combined: bevels, smooth."""
@@ -641,7 +649,10 @@ def _bevel_options(rest, scope, line_no):
                 "shape": number(named.get("shape", 0.5), scope, "shape"),
                 "angle": number(named.get("angle", 30.0), scope, "angle"),
                 "select": [s for s in select if s != "all"],
-                "line": line_no}
+                "line": line_no,
+                # the maths as written, so Geometry Nodes can follow sliders
+                "texts": {"width": str(width), "segments": str(named.get("segments", 2)),
+                          "shape": str(named.get("shape", 0.5)), "angle": str(named.get("angle", 30.0))}}
     except ShapeError:
         raise
     except ExprError as exc:
@@ -926,7 +937,87 @@ def _curved(ops):
                for w, r, _l in ops)
 
 
-def _build_part(name, mode, ops, scope, res=None):
+def _build_all(parts, scope, res):
+    """Every part in order; a part's maths can measure the distance to one built before it."""
+    built, others = [], {}
+    for n, m, ops in parts:
+        part = Part(n, m, *_build_part(n, m, ops, scope, res, others))
+        built.append(part)
+        others[n] = part.solid
+    return built
+
+
+DISTANCE_CALL = re.compile(r"\bdistance\s*\(\s*([A-Za-z_]\w*)\s*\)")
+
+
+def displace_maths(text, others, line_no):
+    """`distance(handle)` in displace maths -> a name for the per-vertex distances, and the
+    part names it needs. Only parts written above this one can be measured."""
+    needed = []
+
+    def swap(match):
+        name = match.group(1)
+        if name not in others:
+            _fail(line_no, f"distance({name}): there is no part called '{name}' above this one "
+                           "(a part can measure the distance to parts written before it)")
+        if name not in needed:
+            needed.append(name)
+        return f"_distance_{name}"
+    text = DISTANCE_CALL.sub(swap, text)
+    if re.search(r"\bdistance\s*\(", text):
+        _fail(line_no, "distance takes the name of a part: `distance(handle)`")
+    return text, needed
+
+
+def _displace(solid, positional, named, scope, others, line_no):
+    if not positional:
+        _fail(line_no, "displace needs an amount, as maths of x, y and z: "
+                       "`displace 0.002 * noise(x * 40, y * 40, z * 40)`")
+    text, needed = displace_maths(", ".join(positional), others, line_no)
+    if "refine" in named:
+        solid = solids.subdivide(solid, integer(named["refine"], scope, "refine", 0, 6))
+    v = np.asarray(solid.verts, np.float64)
+    names = dict(scope)
+    names["x"], names["y"], names["z"] = v[:, 0], v[:, 1], v[:, 2]
+    for other in needed:
+        names[f"_distance_{other}"] = solids.distance_to(v, others[other])
+    amounts = np.broadcast_to(np.asarray(evaluate(text, names), float), (len(v),))
+    return solids.displace(solid, amounts)
+
+
+def _relax(solid, positional, named, scope, line_no):
+    if not positional:
+        _fail(line_no, "relax needs how many rounds: `relax 10`, or `relax 10 strength 0.5`")
+    rounds = integer(positional[0], scope, "rounds", 0, 1000)
+    weights = 1.0
+    if "strength" in named:
+        v = np.asarray(solid.verts, np.float64)
+        names = dict(scope)
+        names["x"], names["y"], names["z"] = v[:, 0], v[:, 1], v[:, 2]
+        weights = evaluate(named["strength"], names)
+    return solids.relax(solid, rounds, weights)
+
+
+def drape_target(named, others, line_no):
+    name = str(named.get("onto", "")).strip()
+    if not name:
+        _fail(line_no, "drape needs something to lie on: `drape onto table`")
+    if name not in others:
+        _fail(line_no, f"drape onto {name}: there is no part called '{name}' above this one "
+                       "(a part can only lie on parts written before it)")
+    return name
+
+
+def _drape(solid, named, scope, others, line_no):
+    target = others[drape_target(named, others, line_no)]
+    rounds = integer(named.get("rounds", 20), scope, "rounds", 0, 1000)
+    gap = number(named.get("gap", 0), scope, "gap")
+    floor = number(named["floor"], scope, "floor") if "floor" in named else None
+    return solids.drape(solid, target, rounds, gap, floor)
+
+
+def _build_part(name, mode, ops, scope, res=None, others=None):
+    others = {} if others is None else others
     profiles = []
     path = None
     solid = None
@@ -1077,6 +1168,18 @@ def _build_part(name, mode, ops, scope, res=None):
                 solid = solids.mirror(solid, axes)
             elif word == "smooth":
                 smooth_only = True
+            elif word == "displace":
+                if solid is None:
+                    _fail(line_no, "displace needs something to move: put it after revolve, extrude, surface…")
+                solid = _displace(solid, positional, named, scope, others, line_no)
+            elif word == "relax":
+                if solid is None:
+                    _fail(line_no, "relax needs something to even out: put it after revolve, extrude, surface…")
+                solid = _relax(solid, positional, named, scope, line_no)
+            elif word == "drape":
+                if solid is None:
+                    _fail(line_no, "drape needs a sheet to lay down: a `surface` (or any part) above it")
+                solid = _drape(solid, named, scope, others, line_no)
         except ShapeError:
             raise
         except ExprError as exc:
