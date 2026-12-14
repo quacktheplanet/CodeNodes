@@ -23,6 +23,7 @@ from .shapes import report as shape_report
 TAG_PREFIX = "cn_tag_"
 PART_ATTR = "cn_part"
 BEVEL_SETS = "cn_bevel_sets"
+BEVEL_FACES = "cn_bevel_face"     # faces a bevel made: their edges shade smooth (see smooth_bevels)
 
 
 def _recalculate_normals(me):
@@ -124,7 +125,10 @@ def fill_mesh(me, solid, smooth=True, uv_name="UVMap", part_index=None):
         coords[:4 * len(solid.faces)] = solid.uvs.reshape(-1, 2)
         set_uvs(layer, coords)
     me.validate(verbose=False)
-    _recalculate_normals(me)
+    if solids.is_closed(solid):
+        # an open part (a sheet, a revolve with `cap no`) has no outside to point at: keep the
+        # kernel's winding, which Shape to Nodes matches, rather than bmesh's guess
+        _recalculate_normals(me)
 
     if smooth:
         me.shade_smooth()
@@ -143,6 +147,22 @@ def fill_mesh(me, solid, smooth=True, uv_name="UVMap", part_index=None):
 
 
 # ---- picking edges -------------------------------------------------------------------
+
+def _first_loop_starts(me):
+    """For every edge: the vertex it starts from as its first face winds round (-1 for none),
+    which says which way the edge runs in that face."""
+    loops_edge = np.empty(len(me.loops), np.int64)
+    me.loops.foreach_get("edge_index", loops_edge)
+    loops_vert = np.empty(len(me.loops), np.int64)
+    me.loops.foreach_get("vertex_index", loops_vert)
+    order = np.argsort(loops_edge, kind="stable")
+    count = np.bincount(loops_edge, minlength=len(me.edges))
+    starts = np.concatenate([[0], np.cumsum(count)[:-1]])
+    out = np.full(len(me.edges), -1, np.int64)
+    has = count >= 1
+    out[has] = loops_vert[order[starts[has]]]
+    return out
+
 
 def _edge_faces(me):
     """For every edge: its two faces (-1 where it has fewer), and how many it has."""
@@ -175,9 +195,6 @@ def edge_selection(me, select, angle=30.0, part_modes=None, part_names=None):
     normals = np.empty(len(me.polygons) * 3, np.float64)
     me.polygons.foreach_get("normal", normals)
     normals = normals.reshape(-1, 3)
-    centers = np.empty(len(me.polygons) * 3, np.float64)
-    me.polygons.foreach_get("center", centers)
-    centers = centers.reshape(-1, 3)
     f1, f2 = np.where(manifold, first, 0), np.where(manifold, second, 0)
     n1, n2 = normals[f1], normals[f2]
     turn = np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", n1, n2), -1.0, 1.0)))
@@ -190,7 +207,6 @@ def edge_selection(me, select, angle=30.0, part_modes=None, part_names=None):
     ev = ev.reshape(-1, 2)
     direction = co[ev[:, 1]] - co[ev[:, 0]]
     direction /= np.maximum(np.linalg.norm(direction, axis=1, keepdims=True), 1e-12)
-    mid = (co[ev[:, 0]] + co[ev[:, 1]]) / 2
 
     # names only ever narrow down the real edges (turning by `angle` or more): the facets
     # of a curved wall turn a little at every edge and must never be bevelled
@@ -215,7 +231,12 @@ def edge_selection(me, select, angle=30.0, part_modes=None, part_names=None):
         elif name == "bottom":
             pick = real & (np.minimum(n1[:, 2], n2[:, 2]) < -0.9)
         elif name in ("convex", "concave"):
-            outward = np.einsum("ij,ij->i", centers[f2] - mid, n1) < 0
+            # which way the faces fold, from the edge as the first face winds round it: a
+            # face's centre can sit on the wrong side when the face itself is concave (an L)
+            start = _first_loop_starts(me)
+            end = ev[:, 0] + ev[:, 1] - start
+            run = co[end] - co[np.maximum(start, 0)]
+            outward = np.einsum("ij,ij->i", np.cross(n1, n2), run) > 0
             pick = creased & (outward if name == "convex" else ~outward)
         elif name in ("cut", "join"):
             boundary = creased & (p1 != p2)
@@ -267,14 +288,22 @@ def apply_bevels(me, bevels, part_modes=None, part_names=None):
         try:
             bm.from_mesh(me)
             layer = bm.edges.layers.int.get(BEVEL_SETS)
+            # the face layer first: adding one later invalidates the faces the bevel returns
+            faces_layer = bm.faces.layers.int.get(BEVEL_FACES) or bm.faces.layers.int.new(BEVEL_FACES)
             edges = [e for e in bm.edges if e[layer] & (1 << k) and len(e.link_faces) == 2]
             if edges:
                 verts = list({v.index: v for e in edges for v in e.verts}.values())
-                bmesh.ops.bevel(bm, geom=edges + verts,
-                                offset=float(b["width"]), offset_type='OFFSET',
-                                segments=int(b.get("segments", 2)),
-                                profile=float(b.get("shape", 0.5)),
-                                affect='EDGES', clamp_overlap=True, loop_slide=True)
+                # no clamping: bmesh clamps every bevel in the mesh to what its shortest
+                # neighbouring edge allows, so one sliver left by a boolean would quietly
+                # thin all of them (the knob's 0.5 mm bevel came out about 0.03 mm). This is
+                # also what Geometry Nodes' Mesh Bevel does, so Shape to Nodes matches.
+                made = bmesh.ops.bevel(bm, geom=edges + verts,
+                                       offset=float(b["width"]), offset_type='OFFSET',
+                                       segments=int(b.get("segments", 2)),
+                                       profile=float(b.get("shape", 0.5)),
+                                       affect='EDGES', clamp_overlap=False, loop_slide=False)
+                for face in made["faces"]:
+                    face[faces_layer] = 1
             bm.to_mesh(me)
         except Exception as exc:
             where = f"line {b['line']}: " if b.get("line") else ""
@@ -332,6 +361,13 @@ def _measure_solid(solid):
     return volume, (verts.min(axis=0), verts.max(axis=0))
 
 
+def bevel_tidy_distance(bevels):
+    """How close two vertices may be before a finish bevel merges them: a quarter of the
+    narrowest bevel (0 when there is none)."""
+    widths = [float(b.get("width", 0.0)) for b in bevels if float(b.get("width", 0.0)) > 0]
+    return min(widths) / 4.0 if widths else 0.0
+
+
 def _weld_slivers(me, distance=1e-5):
     """Merge vertices a boolean left a hair apart (where two parts' seams line up), which
     otherwise become zero-length edges that the next boolean trips over."""
@@ -362,8 +398,10 @@ def _tidy_flat(me, degrees=0.05):
                      and e.link_faces[0][layer] == e.link_faces[1][layer]]
         else:
             edges = list(bm.edges)
+        # vertices too: a point left in the middle of a straight run goes (as Blender's
+        # Decimate › Planar does, which is what Shape to Nodes adds after its tree)
         bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(degrees), use_dissolve_boundaries=False,
-                                 verts=[], edges=edges, delimit={'SEAM', 'SHARP', 'UV'})
+                                 verts=list(bm.verts), edges=edges, delimit={'SEAM', 'SHARP', 'UV'})
         after = len(bm.faces)
         bm.to_mesh(me)
     finally:
@@ -544,12 +582,18 @@ def build_into(me, source, values=None, smooth=True, report=None):
         else:
             _join_meshes(meshes, work)
         if bevels:
+            # tidy first: an edge a boolean left shorter than a quarter of the narrowest
+            # bevel would only make that bevel overlap itself
+            tidy = bevel_tidy_distance(bevels)
+            if tidy:
+                _weld_slivers(work, tidy)
             apply_bevels(work, bevels, part_modes, part_names)
         if smooth:
             work.shade_smooth()
             # A boolean throws away some of the sharp edges we marked, so a hex head would
             # come back shaded as a blob. Re-mark by angle: smooth along curves, crisp at corners.
             mark_sharp_by_angle(work, options.get("sharp_angle", 30.0))
+            smooth_bevels(work)
             if options.get("normals", "weighted") == "weighted":
                 weighted_normals(work)
         work.update()
@@ -597,6 +641,25 @@ def weighted_normals(me, weight=50):
         _copy_into(result, me)
     finally:
         bpy.data.meshes.remove(result)
+    return me
+
+
+def smooth_bevels(me):
+    """Every edge of a face a bevel made shades smooth, whatever its angle: the strips are
+    there to catch light as one curve (with weighted normals keeping the flat faces beside
+    them flat). Without this a strip inherits the sharp corner it replaced and shows facets."""
+    attr = me.attributes.get(BEVEL_FACES)
+    if attr is None:
+        return me
+    made = np.zeros(len(me.polygons), np.int32)
+    attr.data.foreach_get("value", made)
+    if made.any():
+        first, second, count = _edge_faces(me)
+        touch = ((first >= 0) & (made[np.maximum(first, 0)] > 0)) | ((second >= 0) & (made[np.maximum(second, 0)] > 0))
+        sharp = np.zeros(len(me.edges), bool)
+        me.edges.foreach_get("use_edge_sharp", sharp)
+        me.edges.foreach_set("use_edge_sharp", sharp & ~touch)
+    me.attributes.remove(me.attributes[BEVEL_FACES])
     return me
 
 

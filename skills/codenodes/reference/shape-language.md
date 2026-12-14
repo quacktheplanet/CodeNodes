@@ -116,6 +116,35 @@ part column
 - Pass more than u and v by writing the call out: `surface hull(0.3, u, v)`.
 - A surface is a part like any other: transforms, arrays, booleans and bevels all apply.
 
+## Finishing a part: displace, distance, relax, drape
+
+```
+part stone
+  surface pebble
+  displace rough * noise(x * grain, y * grain, z * grain) * clamp(distance(plinth) / fade, 0, 1) refine 1
+  relax soften strength 0.5
+```
+
+- `displace amount [refine k]`: each vertex moves along its normal (angle-weighted, as Blender
+  works them out) by maths of `x, y, z`. Positive is outward. `refine k` (0 to 6) splits every
+  face k times first (simple subdivision: the shape doesn't change), so there is something to move.
+- `distance(name)` in that maths: how far the vertex is from the part called `name`, which must be
+  written above (the part as built: before its bevels, before booleans). Not signed: inside
+  counts as distance to the surface.
+- `relax n [strength w]`: n rounds (up to 1000) of each vertex moving to
+  (itself + w x its neighbours' sum) / (1 + w x how many), all at once, as Blender's Blur Attribute
+  does. `w` defaults to 1, can be maths of `x, y, z` (worked out before the first round), 0 holds
+  a vertex still. Shrinks a little as it smooths.
+- `drape onto name [rounds n] [gap g] [floor f]`: a sheet laid over a part written above. Each
+  vertex keeps x and y and starts on the highest face of `name` below or above it, plus `gap`, or
+  on the floor (`name`'s lowest point unless `floor` says) where nothing is under it. Then `n`
+  rounds (default 20) of evening heights with neighbours, each followed by lifting back onto that
+  support. 0 hugs the shape; more is a stiffer cloth tenting out from the high points (a lot of
+  rounds lifts it all toward the top). An open sheet's faces look along u x v (up, for
+  `x = u, y = v`).
+- With `detail`, counts follow the finished size, so a displace or relax that changes the size
+  changes the counts a surface gets; give `around` / `along` to pin them.
+
 ## Rounds and chamfers
 
 Put `round r` or `chamfer d` after a profile point to round or cut that corner:
@@ -224,8 +253,11 @@ add-on does; the add-on also merges flat faces a boolean split, which nodes can'
 node version of a cut shape has some more faces. A plain `finish › bevel` becomes a Bevel
 modifier after the node one. Paths (`sweep`, `helix`), `loft` between profiles, `shell`, bevels
 that pick edges by name, and `repeat` counts that follow a slider have no node version yet;
-converting says which line. `def`, `follow`, `spline`, fixed-count repeats and `surface` (counts on
-sliders included) convert. The running list of
+converting says which line. `def`, `follow`, `spline`, fixed-count repeats, `surface` (counts on
+sliders included), `displace` (with `refine` and `distance`), `relax`, `drape`, and bevels that pick edges
+with `all`, `sharp`, `vertical`, `horizontal`, `top`, `bottom`, `convex` or `concave` (on a part or
+under `finish`, widths on sliders, as the Mesh Bevel node) convert. Bevels picked by an `as` name,
+a part name, `cap`, `cut` or `join` don't yet. The running list of
 gaps, with how each could be closed, is [docs/shape-nodes-gaps.md](../../../docs/shape-nodes-gaps.md).
 
 ## The live page

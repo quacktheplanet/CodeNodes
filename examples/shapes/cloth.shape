@@ -1,0 +1,15 @@
+# Cloth over a ball: a sheet laid on a ball and the table under it, stiffer with more rounds.
+# drape keeps each vertex's x and y, starts it on whatever is below, then evens the heights
+# out and lifts them back onto the ball, `rounds` times.
+param stiff 45 0 120          # rounds: how stiff the cloth is (0 hugs the ball)
+param gap 0.002 0 0.01        # how far the cloth sits off the ball
+param size 0.05 0.03 0.08     # the ball's radius
+def ball(u, v) = (size * sin(v * pi) * cos(u * tau), size * sin(v * pi) * sin(u * tau), size - size * cos(v * pi))
+def sheet(u, v) = (-0.14 + 0.28 * u, -0.14 + 0.28 * v, 0)
+
+part ball
+  surface ball
+
+part cloth
+  surface sheet around 56 along 56
+  drape onto ball rounds stiff gap gap

@@ -1,4 +1,4 @@
-"""Seven Code Shapes on one live page, no Blender needed: pick a model, drag its sliders or
+"""Nine Code Shapes on one live page, no Blender needed: pick a model, drag its sliders or
 edit its source, and it rebuilds in the browser, holes and pockets cut by Manifold.
 
     python examples/shape_playground.py [playground.html]
@@ -25,6 +25,6 @@ def read(name):
 page = next((a for a in sys.argv[1:] if a.endswith(".html")), os.path.join(ROOT, "examples", "playground.html"))
 title, subtitle, source = read("knob")
 info = web.shape_page(page, source, title=title, subtitle=subtitle,
-                      examples=[read(n) for n in ("column", "gear", "vase", "fitting", "housing", "pebble")],
+                      examples=[read(n) for n in ("column", "stone", "cloth", "gear", "vase", "fitting", "housing", "pebble")],
                       colors={"knob": [0.09, 0.1, 0.11], "dish": [0.55, 0.52, 0.47]})
 print(f"{page}: {info['bytes']:,} bytes; open it in a browser")

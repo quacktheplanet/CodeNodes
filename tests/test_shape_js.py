@@ -463,6 +463,68 @@ part tube
   surface tube(0.02 + a, u, v) around n cap no
   translate 0.2, 0, 0
 """, [{}, {"a": 0.02, "n": 7}, {"a": 0.01, "n": 33}]),
+    "finishing: displace (noise, refine), distance to an earlier part": ("""
+param bump 0.002 0 0.005
+param reach 0.01 0.004 0.02
+def ball(u, v) = (0.02 * sin(v * pi) * cos(u * tau), 0.02 * sin(v * pi) * sin(u * tau), -0.02 * cos(v * pi))
+def donut(u, v) = ((0.045 + 0.006 * cos(v * tau)) * cos(u * tau), (0.045 + 0.006 * cos(v * tau)) * sin(u * tau), 0.02 + 0.006 * sin(v * tau))
+part knob
+  profile
+    move 0, 0
+    line 0.03, 0
+    line 0.03, 0.04
+    line 0, 0.04
+  revolve
+  displace bump * noise(x * 60, y * 60, z * 60) refine 2
+part cap
+  surface ball
+  translate 0, 0, 0.06
+  displace 0.001 * sin(z * 400)
+part ring
+  surface donut
+  displace -0.004 * clamp(1 - distance(knob) / reach, 0, 1)
+part block
+  profile
+    move -0.01, -0.01
+    line 0.01, -0.01
+    line 0.01, 0.01
+    line -0.01, 0.01
+    close
+  extrude 0.02
+  translate 0.08, 0, 0
+  displace 0.002 * (1 - smoothstep(0, 0.03, distance(cap))) refine 1
+""", [{}, {"bump": 0.005, "reach": 0.02}, {"bump": 0.0, "reach": 0.004}]),
+    "finishing: relax with a strength of x, y, z": ("""
+param rounds 6 0 20
+param soft 0.6 0 1
+def ball(u, v) = (0.05 * sin(v * pi) * cos(u * tau), 0.05 * sin(v * pi) * sin(u * tau), -0.05 * cos(v * pi))
+part rock
+  surface ball around 24 along 12
+  displace 0.012 * noise(x * 30, y * 30, z * 30) - 0.004
+  relax rounds strength soft * clamp(z / 0.05 + 0.5, 0, 1)
+part block
+  profile
+    move -0.03, -0.03
+    line 0.03, -0.03
+    line 0.03, 0.03
+    line -0.03, 0.03
+    close
+  extrude 0.06
+  translate 0.12, 0, 0
+  displace 0 refine 2
+  relax rounds
+""", [{}, {"rounds": 20, "soft": 1}, {"rounds": 0}]),
+    "simulation: a cloth draped over a ball": ("""
+param stiff 25 0 80
+param gap 0.002 0 0.01
+def ball(u, v) = (0.05 * sin(v * pi) * cos(u * tau), 0.05 * sin(v * pi) * sin(u * tau), 0.05 - 0.05 * cos(v * pi))
+def sheet(u, v) = (-0.13 + 0.26 * u, -0.13 + 0.26 * v, 0)
+part ball
+  surface ball
+part cloth
+  surface sheet around 48 along 48
+  drape onto ball rounds stiff gap gap
+""", [{}, {"stiff": 0, "gap": 0.0}, {"stiff": 80, "gap": 0.01}]),
     "v3 classic detail rounds": ("""
 detail classic
 part tile
@@ -490,6 +552,8 @@ part ring
 }
 
 ERRORS = {
+    "finishing: displace with no amount": "part a\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  displace",
+    "finishing: distance to a part that isn't above": "part a\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  displace distance(b)",
     "lofts: a surface def that isn't a 3D point": "def flat(u, v) = (u, v)\npart a\n  surface flat",
     "lofts: surface without a def": "part a\n  surface",
     "curves: a point used as a number": "def p(t) = (t, 2 * t)\npart a\n  profile\n    move 0, 0\n    line p(1), 1\n    line 1, 0\n    close\n  extrude 1",
@@ -669,6 +733,8 @@ part block intersect
 
 with open(os.path.join(ROOT, "examples", "shapes", "column.shape"), encoding="utf-8") as _fh:
     CSG_SOURCES["twisted column (a surface with a bore cut)"] = _fh.read()
+with open(os.path.join(ROOT, "examples", "shapes", "stone.shape"), encoding="utf-8") as _fh:
+    SOURCES["example: stone (displace by distance, relax)"] = (_fh.read(), [{}, {"rough": 0.012, "grain": 60, "soften": 12, "fade": 0.04}])
 
 CSG_NODE = r"""
 import fs from "node:fs";

@@ -15,6 +15,7 @@ import tempfile
 import traceback
 
 import bpy
+import math
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -160,6 +161,105 @@ part cone
   translate 0, 0.2, 0
 """
 
+FINISHING = """
+param bump 0.002 0 0.005
+param reach 0.01 0.004 0.02
+def ball(u, v) = (0.02 * sin(v * pi) * cos(u * tau), 0.02 * sin(v * pi) * sin(u * tau), -0.02 * cos(v * pi))
+def donut(u, v) = ((0.045 + 0.006 * cos(v * tau)) * cos(u * tau), (0.045 + 0.006 * cos(v * tau)) * sin(u * tau), 0.02 + 0.006 * sin(v * tau))
+part knob
+  profile
+    move 0, 0
+    line 0.03, 0
+    line 0.03, 0.04
+    line 0, 0.04
+  revolve
+  displace bump * noise(x * 60, y * 60, z * 60) refine 2
+part cap
+  surface ball
+  translate 0, 0, 0.06
+  displace 0.001 * sin(z * 400)
+part ring
+  surface donut
+  displace -0.004 * clamp(1 - distance(knob) / reach, 0, 1)
+part block
+  profile
+    move -0.01, -0.01
+    line 0.01, -0.01
+    line 0.01, 0.01
+    line -0.01, 0.01
+    close
+  extrude 0.02
+  translate 0.08, 0, 0
+  displace 0.002 * (1 - smoothstep(0, 0.03, distance(cap))) refine 1
+"""
+
+RELAX = """
+param rounds 6 0 20
+param soft 0.6 0 1
+def ball(u, v) = (0.05 * sin(v * pi) * cos(u * tau), 0.05 * sin(v * pi) * sin(u * tau), -0.05 * cos(v * pi))
+part rock
+  surface ball around 24 along 12
+  displace 0.012 * noise(x * 30, y * 30, z * 30) - 0.004
+  relax rounds strength soft * clamp(z / 0.05 + 0.5, 0, 1)
+part block
+  profile
+    move -0.03, -0.03
+    line 0.03, -0.03
+    line 0.03, 0.03
+    line -0.03, 0.03
+    close
+  extrude 0.06
+  translate 0.12, 0, 0
+  displace 0 refine 2
+  relax rounds
+"""
+
+BEVELS = """
+param w 0.004 0.001 0.008
+part box
+  profile
+    move -0.03, -0.03
+    line 0.03, -0.03
+    line 0.03, 0.03
+    line -0.03, 0.03
+    close
+  extrude 0.04
+  bevel vertical w segments 2
+part ell
+  profile
+    move 0, 0
+    line 0.06, 0
+    line 0.06, 0.02
+    line 0.02, 0.02
+    line 0.02, 0.06
+    line 0, 0.06
+    close
+  extrude 0.03
+  translate 0.08, 0, 0
+  bevel concave 0.003 segments 2
+part drum
+  profile
+    move 0, 0
+    line 0.025, 0
+    line 0.025, 0.03
+    line 0, 0.03
+  revolve
+  translate -0.08, 0, 0
+  bevel top w * 0.5 segments 2
+"""
+
+CLOTH = """
+param stiff 25 0 80
+param gap 0.002 0 0.01
+def ball(u, v) = (0.05 * sin(v * pi) * cos(u * tau), 0.05 * sin(v * pi) * sin(u * tau), 0.05 - 0.05 * cos(v * pi))
+def sheet(u, v) = (-0.13 + 0.26 * u, -0.13 + 0.26 * v, 0)
+part ball
+  surface ball
+part cloth
+  surface sheet around 48 along 48
+  drape onto ball rounds stiff gap gap
+"""
+
 CURVES = """
 param module 0.002 0.001 0.004
 param belly 0.07 0.04 0.1
@@ -253,6 +353,29 @@ def both(label, source, values=None, obj=None):
     return me, nm, obj
 
 
+def corner_normals(me):
+    """[(vertex position, corner normal)] for every face corner."""
+    co = np.array([v.co[:] for v in me.vertices])
+    verts = np.array([lp.vertex_index for lp in me.loops])
+    normals = np.array([c.vector[:] for c in me.corner_normals])
+    return co[verts], normals
+
+
+def same_normals(label, source):
+    """The node object's shading (after its Weighted Normal modifier) matches the add-on's."""
+    me, nm, obj = both(label, source, {})
+    kp, kn = corner_normals(me)
+    np_, nn = corner_normals(nm)
+    worst = 0.0
+    for p, n in zip(np_, nn):
+        near = np.linalg.norm(kp - p, axis=1) < 1e-6
+        best = float(np.max(kn[near] @ n)) if near.any() else -1.0
+        worst = max(worst, math.degrees(math.acos(min(1.0, max(-1.0, best)))))
+    check(worst < 0.5, f"{label}: every corner shades the same as the add-on (within {worst:.2g} degrees)")
+    bpy.data.meshes.remove(me)
+    bpy.data.meshes.remove(nm)
+
+
 def same_mesh(label, source, value_sets, booleans=False):
     obj = None
     for values in value_sets:
@@ -326,6 +449,17 @@ def run():
     same_mesh("curves as code", CURVES, [{}, {"module": 0.003, "belly": 0.09, "lift": 0.011},
                                           {"module": 0.0012, "belly": 0.05, "lift": 0.0}])
     same_mesh("surfaces", SURFACES, [{}, {"r": 0.08, "a": 0.02, "n": 9}, {"r": 0.03, "a": 0.01, "n": 30}])
+    same_mesh("displace and distance", FINISHING, [{}, {"bump": 0.005, "reach": 0.02}, {"bump": 0.0, "reach": 0.004}])
+    same_mesh("relax", RELAX, [{}, {"rounds": 20, "soft": 1}, {"rounds": 0}])
+    same_mesh("drape: a cloth over a ball (Raycast, a Repeat Zone of Blur Attribute)", CLOTH,
+              [{}, {"stiff": 0, "gap": 0.0}, {"stiff": 80, "gap": 0.01}])
+    same_normals("weighted normals on bevelled parts", BEVELS)
+    same_mesh("bevels on parts (vertical, concave, top; width on a slider)", BEVELS,
+              [{}, {"w": 0.008}, {"w": 0.001}])
+    same_mesh("finish bevel convex", BEVELS.replace("  bevel concave 0.003 segments 2\n", "")
+              + "finish\n  bevel convex 0.002 segments 2\n", [{}, {"w": 0.007}])
+    same_mesh("finish bevel on the knob (tidied first, after the booleans)",
+              example("knob") + "finish\n  bevel 0.0005 segments 2\n", [{}, {"dia": 0.05, "flutes": 9}], booleans=True)
     for name in ("knob", "fitting", "housing", "pebble", "column"):
         src = example(name)
         parts = src.split("\npart ")
@@ -333,6 +467,10 @@ def run():
         for block in parts[1:]:
             part = block.split()[0]
             same_mesh(f"{name} › {part}", head + "\npart " + block.replace(" subtract", "", 1), [{}])
+    sh = language.parse(example("stone"))
+    same_mesh("stone (displace by distance to a bevelled plinth, relax)", example("stone"),
+              [{}, {p[0]: p[3] for p in sh.params}, {p[0]: p[2] for p in sh.params}])
+    same_normals("stone's shading", example("stone"))
 
     print("shapes with booleans: the same solid")
     for name in ("knob", "fitting", "housing", "pebble", "column"):
@@ -364,9 +502,25 @@ def run():
 
     bev = shape_nodes.make_object(example("knob") + "finish\n  bevel 0.0005 segments 2\n", "Bevelled")
     mods = [m.type for m in bev.modifiers]
-    check(mods == ["NODES", "BEVEL"] and abs(bev.modifiers[1].width - 0.0005) < 1e-7
-          and bev.modifiers[1].limit_method == 'ANGLE',
-          "a plain `finish › bevel` becomes a Bevel modifier, limited by angle")
+    kinds = {n.bl_idname for n in bev.modifiers[0].node_group.nodes}
+    real = shape_nodes._has_mesh_bevel
+    shape_nodes._has_mesh_bevel = lambda: False          # as on Blender 5.0-5.2
+    try:
+        old = shape_nodes.make_object(example("knob") + "finish\n  bevel 0.0005 segments 2\n", "Old Blender")
+        old_mods = [m.type for m in old.modifiers]
+        try:
+            shape_nodes.make_object(BEVELS, "Old Blender part bevel")
+            refused = False
+        except shape_nodes.NotInNodes as exc:
+            refused = "5.3" in str(exc)
+    finally:
+        shape_nodes._has_mesh_bevel = real
+    check(old_mods == ["NODES", "DECIMATE", "BEVEL", "WEIGHTED_NORMAL"] and refused,
+          "without the Mesh Bevel node (before Blender 5.3) a plain `finish › bevel` is a Bevel modifier "
+          "again, and a part's bevel is refused, saying it needs 5.3")
+    check(mods == ["NODES", "DECIMATE", "WEIGHTED_NORMAL"] and "GeometryNodeMeshBevel" in kinds,
+          "a `finish › bevel` is a Mesh Bevel node in the tree (no Bevel modifier), so its width can follow a "
+          "slider; after the tree come the add-on's flat-face tidy (Decimate › Planar) and weighted normals")
 
     sweep = "part s\n  profile\n    move 0, 0\n    line 0.01, 0\n    line 0, 0.01\n    close\n" \
             "  path\n    move 0, 0, 0\n    line 0, 0, 1\n  sweep\n"

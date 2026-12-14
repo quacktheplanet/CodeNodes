@@ -119,8 +119,9 @@ def shape_to_nodes(name):
     the file then opens, edits and renders without CodeNodes. The same mesh as the add-on
     builds; booleans use Geometry Nodes' exact Mesh Boolean.
 
-    Shapes with paths (sweep, helix), profile-to-profile lofts (a `surface` converts), shells or bevels picked by name can't convert
-    yet: the answer names the line, and the object is left as it was.
+    Shapes with paths (sweep, helix), profile-to-profile lofts (a `surface` converts), shells,
+    repeat counts on sliders or bevels picked by an `as` name, a part name, cap, cut or join
+    can't convert yet: the answer names the line, and the object is left as it was.
     """
     from . import shape_nodes
     from .shapes import ShapeError

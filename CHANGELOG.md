@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased: Finishing — displace, distance, relax, drape, bevels in nodes
+
+- **`displace amount [refine k]`**: every vertex moves along its normal by maths of `x, y, z`.
+  Normals are worked out as Blender does (face normals weighted by corner angle), so the node
+  version matches. `refine k` (0–6) first splits each face k times (simple subdivision, the
+  Subdivide Mesh node in nodes).
+- **`distance(part)`** inside displace maths: how far each vertex is from a part written above
+  (as built, before its bevels and booleans). Exact point-to-triangle distances with quads split
+  along their shorter diagonal in every build; Geometry Proximity in nodes.
+- **`relax n [strength w]`**: Laplacian relaxing with Blender's Blur Attribute rule,
+  `(p + w·Σ neighbours) / (1 + w·count)` all at once; `w` can be maths of `x, y, z` (0 holds still).
+- **`drape onto part [rounds n] [gap g] [floor f]`**: a sheet laid over a part written above.
+  Each vertex keeps x and y and settles on the part (or the floor), then `rounds` of evening the
+  heights out and lifting them back onto the support make a stiffer cloth. In nodes: Raycast
+  straight down, then a Repeat Zone of Blur Attribute and a lift.
+- **Which way open parts face** is now the same in every build: the add-on keeps the kernel's
+  winding for an open part (it used to let bmesh guess), an open `surface` faces along u x v (a
+  sheet with x = u, y = v faces up), and open revolves and extrudes are turned by their signed
+  volume as they are made (nodes did that at the end of the part, after any transforms).
+- **Bevels in Geometry Nodes**: Blender 5.3's Mesh Bevel node. A part's `bevel` and `finish ›
+  bevel` convert when they pick edges by `all`, `sharp`, `vertical`, `horizontal`, `top`,
+  `bottom`, `convex` or `concave`; widths and segments can follow sliders. The `part-bevel` gap
+  is closed; `named-bevel` now covers only `as` names, part names, `cap`, `cut` and `join`.
+- **Bevels in the add-on (behaviour change)**:
+  - No clamping. bmesh shrank every bevel in the mesh to what its shortest neighbouring edge
+    allowed, so a sliver from a boolean silently thinned all of them (the knob's 0.5 mm finish
+    bevel came out at about 0.03 mm). The Mesh Bevel node doesn't clamp either.
+  - Before a `finish › bevel`, vertices closer than a quarter of the narrowest bevel are merged
+    (in both builds), so such a sliver doesn't make the bevel overlap itself.
+  - A bevel's faces now shade smooth. They used to inherit the sharp corner they replaced, so a
+    2-segment round showed as facets; weighted normals keep the flat faces beside them flat.
+  - `convex` / `concave` read the fold from the edge's direction in its face instead of the
+    neighbouring face's centre, which sat on the wrong side for a concave face (the cap of an L)
+    and picked the wrong edges.
+- **Edge cleanup in nodes**: a Decimate › Planar modifier after the node one does the add-on's
+  flat-face tidy (the examples now have the same face counts as the add-on: knob 507 / 507), and
+  the add-on's tidy also drops points left in the middle of straight runs, as Decimate does.
+- **Weighted normals in nodes**: `attach` adds the same Weighted Normal modifier the add-on uses;
+  corners shade within 0.05° of the add-on.
+- Examples: `examples/shapes/stone.shape`, a pebble whose grain fades by its distance to a
+  bevelled plinth, relaxed; `examples/shapes/cloth.shape`, a sheet draped over a ball.
+- docs/roadmap.md: where everything stands, what's left and what could be better.
+- Tests: tests/test_shapes_finish.py (35), 4 JS parity shapes, the stone and 2 error cases (90), and in
+  tests/test_shape_nodes_blender.py (85) displace and distance, relax, drape, bevels on parts,
+  finish bevels (convex, the knob), shading parity and the stone.
+
 ## Unreleased: Surfaces — dynamic lofts
 
 - **`surface name`**: a def of `u` (around) and `v` (along) giving a point `(x, y, z)` is a whole
