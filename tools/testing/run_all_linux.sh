@@ -24,7 +24,7 @@ BLENDERS=("$@")
 LOGS="${TMPDIR:-/tmp}/codenodes_tests"; mkdir -p "$LOGS"
 PY="${PYTHON:-python3}"
 
-PLAIN="test_mesher test_graph test_rpc test_shapes test_shapes_v2 test_shapes_v3 test_shapes_curves test_shapes_surface test_shapes_finish test_shape_nodes_gaps test_shape_js test_factory test_decl"
+PLAIN="test_mesher test_graph test_rpc test_shapes test_shapes_v2 test_shapes_v3 test_shapes_curves test_shapes_surface test_shapes_finish test_noise_parity test_shape_nodes_gaps test_shape_js test_factory test_decl"
 BACKGROUND="test_shape_v2_blender test_shape_v3_blender test_shape_nodes_blender test_gn test_gn_library test_web test_factory_blender test_geonodes_library test_node_reference test_lists test_explode"
 # test_bake saves the .blend that test_farm opens, so it runs first
 HEADLESS="test_bake test_blender test_volume test_shape_blender test_particles test_galaxy test_bake_nodes test_gn_link
@@ -39,6 +39,9 @@ for s in $PLAIN; do
     want "$s" && [ -f "$T/$s.py" ] || continue
     printf "%-8s %-24s %s\n" python "$s" "$("$PY" "$T/$s.py" 2>&1 | tail -1)"
 done
+if want expressnode; then      # ExpressNode's own suite (pytest), no Blender
+    printf "%-8s %-24s %s\n" python expressnode "$("$PY" -m pytest "$T/expressnode" -q -p no:cacheprovider 2>&1 | tail -1)"
+fi
 for B in "${BLENDERS[@]}"; do
     V=$("$B" -b --factory-startup --python-expr "import bpy; print('CNVER', bpy.app.version_string)" 2>/dev/null \
         | awk '/^CNVER/ {print $2}')
@@ -75,3 +78,8 @@ for B in "${BLENDERS[@]}"; do
         printf "%-8s %s\n" "$V" "window suites skipped: no DISPLAY (tools/testing/xvfb_linux.sh makes one)"
     fi
 done
+# ExpressNode's Blender suites (Geometry Nodes against its reference, OSL in Cycles, the extension zip)
+if want expressnode_blender && [ ${#BLENDERS[@]} -gt 0 ]; then
+    ARGS=(); for B in "${BLENDERS[@]}"; do ARGS+=(--blender "$B"); done
+    "$PY" "$T/expressnode/blender/run_all.py" "${ARGS[@]}" --only gn,osl,install 2>&1 | tail -n 12
+fi

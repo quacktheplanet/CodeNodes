@@ -130,7 +130,7 @@ through a link are followed back to a Value or Integer node, a reroute, or the m
 A value computed by other nodes (Math, Scene Time, ...) is evaluated by a hidden helper and read
 back, so it works too, frame by frame (a field is read at the origin).
 **Make Native** replaces a GPU Surface node with real Geometry Nodes that do the same maths (needs
-the ExpressNode add-on), so the file no longer needs CodeNodes at all.
+[ExpressNode](expressnode/README.md), which is in this repository), so the file no longer needs CodeNodes at all.
 
 **The separate CodeNodes node editor** (Sidebar › **New Node Graph**, or switch any Node Editor's
 type to *CodeNodes*) combines several distance functions into one GPU program with Combine (union,
@@ -230,8 +230,8 @@ scene, the asteroids keep moving, but the planets they orbit stay where the real
 | **Explode / Collapse** | pull a script's top-level pieces (constants, helper functions) onto the graph and put them back; code nodes work inside node groups | works |
 | **Computed values into code nodes** | values computed by other nodes (Math, Scene Time…) feed code-node inputs | works (fields are read at the origin) |
 | **Live web pages from code nodes** | particle chains, GPU Surfaces and mesh chains run in a browser (WebGL2) with each node's sliders | works |
-| **Render form** | GPU Mesh code and warps compiled to native Geometry Nodes, so they render with no GPU code at all | experimental (needs the ExpressNode add-on) |
-| **Bake to Nodes** | the GLSL itself becomes a Geometry Nodes network | experimental (needs the ExpressNode add-on) |
+| **Render form** | GPU Mesh code and warps compiled to native Geometry Nodes, so they render with no GPU code at all | experimental (needs ExpressNode) |
+| **Bake to Nodes** | the GLSL itself becomes a Geometry Nodes network | experimental (needs ExpressNode) |
 | **Claude plugin (MCP + skill)** | Claude builds, renders and looks at its work in your open Blender; nothing to start in Blender; fixed tool list, no arbitrary code | works |
 | **Geometry Nodes agent** | build, explain and edit any node tree as data; a library of tested capabilities (terrain, scatter, walls, rooms, roofs, stairs, water, paths) | works |
 | **Web pages** | a scene as one self-contained page with sliders; Code Shapes rebuild live in the browser | works |
@@ -714,7 +714,7 @@ There are three phases.
    GPU and without this add-on. **Remove Cache** goes back to live.
 3. **Bake to Nodes (experimental).** The code itself becomes a Geometry Nodes network: no files, no
    GPU, evaluated natively every frame, sliders on the modifier. CodeNodes translates the GLSL into
-   the language of [ExpressNode](https://github.com/quacktheplanet/ExpressNode) (a separate add-on), which builds the node group;
+   the language of [ExpressNode](expressnode/README.md) (in this repository, installed as its own extension), which builds the node group;
    a Volume Cube (density = −sdf) and Volume to Mesh make the surface. Tested against the GPU mesh from
    the same code: the same vertices, after a slider change and on an animated frame. About 8 ms per
    rebuild at resolution 96.
@@ -756,7 +756,8 @@ api.bake_to_nodes("Ring")   # to nodes: {"ok": True, "sliders": [...]} or {"ok":
   mode is planned.
 - Roofs cover a plan's bounding box; L- and T-shaped plans don't get proper roofs yet.
 - Buildings from a spec and the `geonodes/` library are experimental (see above).
-- Bake to Nodes and the render form need the ExpressNode add-on.
+- Bake to Nodes and the render form need the ExpressNode extension installed (it's in `expressnode/`; running
+  from a checkout, CodeNodes finds it there by itself).
 - GPU nodes and Blender objects don't shadow each other, and the live additive glow isn't tone-mapped
   in the Solid viewport (dense glow can clip to white).
 
@@ -784,10 +785,12 @@ python tests/test_shapes_finish.py                             # displace, dista
 python tests/test_shape_nodes_gaps.py                          # the gaps list matches what Shape to Nodes refuses (14)
 python tests/test_rpc.py                                       # the MCP wire protocol, and the MCP server matches the add-on (31)
 python tests/test_factory.py                                   # spec, planner, generators, layout, verifier, edits (129)
+python -m pytest tests/expressnode -q                         # ExpressNode: frontend, grouping, planning, OSL/GLSL/WGSL, evaluator (295)
+python tests/expressnode/blender/run_all.py --blender <blender> # ExpressNode in Blender: Geometry Nodes vs its reference, OSL, the extension zip
 blender --factory-startup --python tests/test_blender.py       # needs a window: the GPU isn't available with -b (29)
 blender --factory-startup --python tests/test_nodes.py         # node editor, incl. save/reload (30)
 blender --factory-startup --python tests/test_bake.py          # baking, and playback through stock nodes (18)
-blender --factory-startup --python tests/test_bake_nodes.py    # code to nodes, against the GPU mesh (11; needs ExpressNode)
+blender --factory-startup --python tests/test_bake_nodes.py    # code to nodes, against the GPU mesh (11; uses expressnode/)
 blender -b --factory-startup --python tests/test_farm.py       # the bake renders with no GPU and no add-on (10)
 blender --factory-startup --python tests/test_volume.py        # density code -> OpenVDB -> Volume object (16)
 blender --factory-startup --python tests/test_particles.py     # GPU particle solver, incl. baking (22)
@@ -811,11 +814,21 @@ Run `test_bake.py` before `test_farm.py`: the first saves the .blend the second 
 windowed tests quit by themselves when they finish. Test output goes to your temp folder, not the
 repo.
 
+## ExpressNode
+
+[ExpressNode](expressnode/README.md) lives here too: type a Python-style maths expression, get a clean,
+readable Geometry Nodes group (and the same maths as OSL, GLSL or WGSL). It's what Bake to Nodes and
+Make Native use to turn CodeNodes' code into native nodes, and it still installs on its own as a small
+extension for people who only want expressions in Geometry Nodes:
+`python tools/expressnode/package_addon.py dist` builds the zip. It used to be a separate repository;
+its history came with it.
+
 ## Project layout
 
 | Folder | What's there |
 |---|---|
 | `codenodes/` | the Blender extension (the part you install) |
+| `expressnode/` | ExpressNode, the expression-to-Geometry-Nodes compiler, its own extension ([its README](expressnode/README.md)); its tests, docs, examples and tools are in the `expressnode/` folder of each |
 | `mcp/` | the MCP server that connects an assistant to the extension |
 | `geonodes/` | node-group assets and example scenes that need no add-on |
 | `examples/` | scripts that build the demo scenes and pages |
@@ -825,5 +838,5 @@ repo.
 
 ## Licence
 
-GPL-3.0-or-later, like Blender itself: see [LICENSE](LICENSE). That covers the add-on, the MCP
-server, the node-group assets and the examples.
+GPL-3.0-or-later, like Blender itself: see [LICENSE](LICENSE). That covers the add-on, ExpressNode, the
+MCP server, the node-group assets and the examples.

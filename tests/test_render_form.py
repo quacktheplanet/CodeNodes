@@ -1,5 +1,5 @@
 """Render form: GPU Mesh code and warps compiled to native Geometry Nodes. Background Blender, with
-ExpressNode as a sibling checkout (../ExpressNode) or at CODENODES_EXPRESSION_NODES:
+ExpressNode from this repository (expressnode/), or another checkout at CODENODES_EXPRESSION_NODES:
 
     blender -b --factory-startup --python tests/test_render_form.py
 
@@ -19,8 +19,8 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-sys.path.insert(0, os.environ.get("CODENODES_EXPRESSION_NODES",
-                                  os.path.join(os.path.dirname(ROOT), "ExpressNode")))
+if os.environ.get("CODENODES_EXPRESSION_NODES"):     # another ExpressNode checkout, to test against
+    sys.path.insert(0, os.environ["CODENODES_EXPRESSION_NODES"])
 import codenodes  # noqa: E402,F401
 from codenodes import deform, render_form, stage_templates  # noqa: E402
 from codenodes.bake_nodes import CannotConvert  # noqa: E402

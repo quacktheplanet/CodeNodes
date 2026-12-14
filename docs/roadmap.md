@@ -37,9 +37,8 @@ separate and goes onto `main`.
 2. Merging #4 (ExpressNode) will clash a little with the stack in `README.md`, `CHANGELOG.md`
    and the two test runners (`tools/testing/run_all_linux.sh`, `run_all_cn.ps1`): both sides
    add lines in the same places. Keep both sides' lines.
-3. After #4 is in, add a test that CodeNodes' `noise()` (codenodes/shapes/expr.py) gives the
-   same values as ExpressNode's reference noise, since there are now two copies in one repo. Or
-   make one import the other.
+3. Done: `tests/test_noise_parity.py` holds CodeNodes' `noise()` and `voronoi()` equal to
+   ExpressNode's reference (exactly, at 4,400 points including lattice planes).
 4. Run everything: `tools/testing/run_all_linux.sh` (Linux) or `run_all_cn.ps1` (Windows). The
    OSL part of the ExpressNode suite needs `oslquery`, which wasn't available here.
 
@@ -176,8 +175,8 @@ Still open there: `path` (sweep, helix), `loft` between profiles (a `surface` co
   groups" idea in the gaps list would keep large shapes readable.
 - **Slow Blender tests.** The node parity suite takes several minutes. Splitting it into a
   quick set (one value per feature) and the full set would help day-to-day work.
-- **One noise copy.** After #4, CodeNodes and ExpressNode should share one noise (see
-  *Landing it*).
+- **One noise copy.** CodeNodes and ExpressNode each still keep a copy of the noise, held
+  equal by `tests/test_noise_parity.py`; one could import the other.
 
 ## Numbers at the end of the run
 

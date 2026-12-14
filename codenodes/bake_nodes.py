@@ -6,8 +6,9 @@ natively on every frame, so the object renders anywhere, animates, and keeps its
     GLSL sdf(p)  --translate-->  a Python expression  --ExpressNode-->  a node group
     node group -> Volume Cube (density = -sdf) -> Volume to Mesh -> the surface
 
-The compiling is done by ExpressNode (quacktheplanet/ExpressNode), which must be
-installed; this module translates CodeNodes' GLSL into its language. Only a part of GLSL
+The compiling is done by ExpressNode (expressnode/ in this repository, installed as its own
+extension, or found beside this package when running from a checkout); this module
+translates CodeNodes' GLSL into its language. Only a part of GLSL
 translates: local variables, maths, `?:`, your own helper functions and CodeNodes' distance
 helpers. Loops, `if` statements and noise don't (CodeNodes' GPU noise has no exact twin in
 stock nodes), and those say so, so the caller can fall back to Bake to Disk.
@@ -405,8 +406,33 @@ WRAPPER_PREFIX = "CN Nodes "
 
 
 # ExpressNode's package was renamed from `coding_nodes` to `expressnode`, and it ships as a Blender
-# extension (then it lives under bl_ext.<repository>.expressnode). Try every place it can be.
+# extension (then it lives under bl_ext.<repository>.expressnode). Try every place it can be, and
+# last the expressnode/ folder beside this package in a checkout of the repository they share.
 EXPRESSNODE_PACKAGES = ("expressnode", "coding_nodes")
+
+
+def _from_checkout():
+    """Load expressnode/ from the repository this add-on is running from, if it is a checkout
+    (or a link to one), without putting the repository on sys.path."""
+    import importlib.util
+    import os
+    import sys
+    if "expressnode" in sys.modules:
+        return sys.modules["expressnode"]
+    here = os.path.dirname(os.path.realpath(__file__))
+    init = os.path.join(os.path.dirname(here), "expressnode", "__init__.py")
+    if not os.path.exists(init):
+        return None
+    spec = importlib.util.spec_from_file_location("expressnode", init,
+                                                  submodule_search_locations=[os.path.dirname(init)])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["expressnode"] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        del sys.modules["expressnode"]
+        return None
+    return module
 
 
 def _expression_nodes():
@@ -422,6 +448,11 @@ def _expression_nodes():
                 return importlib.import_module(f"{name}.{sub}").build_in_blender
             except (ImportError, AttributeError):
                 continue
+    if _from_checkout() is not None:
+        try:
+            return importlib.import_module("expressnode.backend.pipeline").build_in_blender
+        except (ImportError, AttributeError):
+            pass
     raise CannotConvert("Bake to Nodes needs the ExpressNode add-on "
                         "(github.com/quacktheplanet/ExpressNode) installed and enabled") from None
 
