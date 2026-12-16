@@ -136,6 +136,6 @@ guarantee, verified by
 
 ## Related
 
-- `design/PLAN.md` — milestones
-- `../TESTING.md` / `design/TESTING-CHECKLIST.md` — how to verify each milestone
-- `design/SPEC.md` — the GN emission strategy that consumes this
+- `../notes/expressnode/design/PLAN.md` — milestones
+- `TESTING.md` / `../notes/expressnode/design/TESTING-CHECKLIST.md` — how to verify each milestone
+- `../notes/expressnode/design/SPEC.md` — the GN emission strategy that consumes this

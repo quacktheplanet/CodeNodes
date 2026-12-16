@@ -1,6 +1,6 @@
 # ExpressNode — Build Plan
 
-> **Design and development notes,** written while ExpressNode was being built (it was called Coding Nodes then). Kept for anyone curious about how it works; some file paths and statuses describe the code at the time. For using ExpressNode, start with the [README](../../README.md).
+> **Design and development notes,** written while ExpressNode was being built (it was called Coding Nodes then). Kept for anyone curious about how it works; some file paths and statuses describe the code at the time. For using ExpressNode, start with the [README](../../../README.md).
 
 Concrete steps to ship the first version. Ordered so each step leaves
 a working artifact.

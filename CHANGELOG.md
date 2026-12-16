@@ -22,7 +22,13 @@
   and a first example in about 160 lines. The rest moved, unchanged, into pages under `docs/`:
   getting started, a tour of two scenes, the feature list, code objects, Code Shapes in Blender,
   assistants, web pages, rendering and limits, and tests. `docs/README.md` is the index.
-- `TODO.md` is now `ROADMAP.md`. The September 2026 roadmap moved to `docs/history/`. On Windows
+- **The guides are rewritten for readers who are new to CodeNodes:** getting started (a step-by-step
+  tutorial), GPU code nodes (a user guide), the feature list (grouped by purpose), the tour, code
+  objects, assistants, web pages, rendering and tests. Implementation notes moved to a new
+  `docs/internals.md`, and the starter-node proposals moved to the roadmap.
+- `TODO.md` is now `ROADMAP.md`. The September 2026 roadmap, the research pages and
+  ExpressNode's design plans and build history moved to `docs/notes/`, which is labelled as dated
+  working notes. On Windows
   and macOS, `docs/ROADMAP.md` and `docs/roadmap.md` were the same file name; that clash is gone.
 - The design proposal (`docs/design.md`) and the normal-map experiment moved to Code Shapes.
 

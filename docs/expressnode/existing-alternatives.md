@@ -105,6 +105,6 @@ GN trees."
 
 ## Related docs
 
-- `design/SPEC.md` — architecture
-- `design/SCOPE.md` — vision and audience
-- `design/PLAN.md` — build milestones
+- `../notes/expressnode/design/SPEC.md` — architecture
+- `../notes/expressnode/design/SCOPE.md` — vision and audience
+- `../notes/expressnode/design/PLAN.md` — build milestones

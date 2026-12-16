@@ -134,7 +134,7 @@ at `register()` time so the module imports without bpy.
 
 ## Related
 
-- `design/PLAN.md` — milestones and status
-- `../TESTING.md` / `design/TESTING-CHECKLIST.md` — the Blender verification checklist
+- `../notes/expressnode/design/PLAN.md` — milestones and status
+- `TESTING.md` / `../notes/expressnode/design/TESTING-CHECKLIST.md` — the Blender verification checklist
 - `grouping.md` — the M2 region tree this consumes
-- `design/SPEC.md` — the overall architecture
+- `../notes/expressnode/design/SPEC.md` — the overall architecture

@@ -1,13 +1,22 @@
-# Code that becomes objects
+# Code that becomes an object
 
-Besides code nodes in Geometry Nodes, CodeNodes can turn a piece of code straight into a Blender
-object: a mesh from a distance function, a volume from a density, or particles from a solver. This
-page also covers the Python API and the separate CodeNodes node editor.
+Most of CodeNodes is about code nodes inside Geometry Nodes. This page covers the older, simpler
+route: a piece of code that turns directly into a Blender object, with no node tree.
+
+Inside Blender, prefer the node versions; they do more. This route is still the easiest one from
+a script or an assistant, where one call makes one object.
+
+| You write | You get | In the interface | From Python |
+|---|---|---|---|
+| a distance function | a watertight quad mesh | Add › Mesh › Scripted (no nodes) › **Scripted Code Mesh** | `api.code_to_mesh` |
+| a density function | a volume (smoke, cloud, nebula) | not yet | `api.code_to_volume` |
+| a particle solver | a point cloud | Add › Mesh › Scripted (no nodes) › **Scripted Code Particles** | `api.code_to_particles` |
+| a shape description | an exact mesh | see [code-shapes.md](code-shapes.md) | `api.code_to_shape` |
 
 ## Code → Mesh
 
-Write a signed distance function (negative inside, positive outside). CodeNodes samples it on the
-GPU and builds a real, watertight quad mesh.
+Write a signed distance function: negative inside the shape, positive outside. CodeNodes samples
+it on the GPU and builds a real, watertight quad mesh.
 
 ```glsl
 // @param radius 1.0 0.2 2.0
@@ -17,14 +26,17 @@ float sdf(vec3 p) {
 }
 ```
 
-Each `// @param name default min max` line becomes a slider. Your slider values are kept when the
-code changes, so an assistant can rewrite the code without resetting what you tuned. **Live**
-rebuilds as you edit; **Animate** rebuilds every frame, with the time in `uTime`.
+- Each `// @param name default min max` line becomes a slider.
+- Slider values are kept when the code changes, so the code can be rewritten without resetting
+  what you tuned.
+- **Live** rebuilds as you edit. **Animate** rebuilds every frame, with the time in `uTime`.
+
+Because the mesh is sampled on a grid, sharp edges come out slightly rounded. For crisp edges,
+use a [Code Shape](code-shapes.md).
 
 ## Code → Volume
 
-Write a density instead of a distance and get smoke, cloud or nebula geometry that EEVEE and Cycles
-render natively:
+Write a density instead of a distance, and get a volume that EEVEE and Cycles render natively.
 
 ```glsl
 // @param scale 1.6 0.2 6.0
@@ -38,12 +50,13 @@ api.code_to_volume(source, name="Smoke", resolution=96)                    # one
 api.code_to_volume(source, name="Smoke", frame_start=1, frame_end=48)      # a .vdb sequence
 ```
 
-Volumes are written as OpenVDB files, so a sequence plays back natively with no add-on and no GPU.
+Volumes are written as OpenVDB files, so a sequence plays back with no add-on and no GPU. There
+is no panel for volumes yet; use Python or an assistant.
 
 ## Code → Particles
 
-Write the solver yourself. `spawn` places a particle, `update` moves it, and CodeNodes keeps the
-state on the GPU and steps it as the frame changes:
+Write the solver yourself. `spawn` places a particle and `update` moves it. CodeNodes keeps the
+state on the GPU and steps it as the frame changes.
 
 ```glsl
 // @param speed 1.0 0.0 4.0
@@ -57,45 +70,56 @@ void update(inout Particle p, float dt) {
 }
 ```
 
-`Particle` carries `position`, `velocity`, `age`, `life` and a per-particle `seed`. The points come
-out as a real point cloud with `velocity`, `speed`, `age` and `life` attributes, so Geometry Nodes
-can instance anything onto them and Cycles uses `velocity` for motion blur. (The Add › Code
-Particles template shows a curl-noise field written the same way.) Shade with **`speed`**, not
-`velocity`: Blender reserves that name for motion blur and a shader can't read it back.
-Add › Mesh › **Code Particles**, or `api.code_to_particles(source, name="Swirl", count=20000)`.
+A `Particle` carries `position`, `velocity`, `age`, `life` and a per-particle `seed`.
 
-300,000 particles simulate in about 12 ms per frame on an RTX A4500.
+The result is a real point cloud with `velocity`, `speed`, `age` and `life` attributes. Geometry
+Nodes can instance anything onto the points, and Cycles uses `velocity` for motion blur. In a
+shader, read **`speed`**, not `velocity`: Blender reserves that name for motion blur, and a
+shader can't read it back.
 
-## From a script
+As a guide to speed, 300,000 particles simulate in about 12 ms per frame on an NVIDIA RTX A4500.
+
+```python
+api.code_to_particles(source, name="Swirl", count=20000)
+```
+
+## The Python API
 
 ```python
 from bl_ext.user_default.codenodes import api      # the extension's module path
+
 api.code_to_mesh(source, name="Ring", resolution=128)
-# {"ok": True, "faces": 18432, ...}, or {"ok": False, "error": "line 3: undefined variable 'lenght'"}
+# {"ok": True, "faces": 18432, ...}
+# or {"ok": False, "error": "line 3: undefined variable 'lenght'"}
+
 api.set_params("Ring", radius=1.4)
-print(api.reference())                             # the helper functions available in GLSL
+print(api.reference())                             # the helper functions available in the code
 ```
 
-Errors never raise. They come back with the line number in *your* code, so a caller can fix the code
-and try again.
+Errors never raise an exception. They come back as a dictionary, with the line number in *your*
+code, so a script or an assistant can fix the code and try again.
 
-## Node editor
+To animate or bake a code object, see [rendering.md](rendering.md).
 
-Open a Node Editor and switch its type to **CodeNodes** (or View3D › Sidebar › CodeNodes ›
-**New Node Graph** for a starter graph).
+## The CodeNodes node editor
 
-| node | does |
+CodeNodes also has its own small node editor, separate from Geometry Nodes. It combines several
+pieces of code into one GPU program. Open a Node Editor and switch its type to **CodeNodes**, or
+use 3D View › Sidebar › CodeNodes › **New Node Graph** for a starter graph (a small Saturn).
+
+| Node | What it does |
 |---|---|
-| **SDF Code** | code in a Text block; each `@param` line becomes an input socket |
-| **Combine** | Union, Subtract, Intersect, Smooth Union, Smooth Subtract (blend width K) |
-| **Transform** | move, rotate, scale a shape |
-| **Offset** | grow or shrink a shape |
-| **Mesh Output** | Code → Mesh: target object, resolution, bounds, Live, Animate |
+| **SDF Code** | code in a text block; each `@param` line becomes an input socket |
+| **Combine** | Union, Subtract, Intersect, Smooth Union, Smooth Subtract (with a blend width) |
+| **Transform** | moves, rotates and scales a shape |
+| **Offset** | grows or shrinks a shape |
+| **Mesh Output** | builds the mesh: target object, resolution, bounds, Live, Animate |
 | **Particles** | a solver in code; its `@param` lines become input sockets |
-| **Points Output** | simulates and shows the points on an object, with the same Live / Animate / Bake |
-| **Shape** | a parametric description; its `param` lines become input sockets |
+| **Points Output** | simulates and shows the points on an object |
+| **Shape** | a Code Shape; its `param` lines become input sockets |
 
-The whole graph compiles into one GPU program. Each code node's functions and parameters get a
-per-node prefix, so two nodes can both define `bump()`. A compile error names the node and the line
-inside it, and that node shows the error too. Reroutes and muted nodes pass shapes through, and
-graphs can have up to 256 sliders.
+- The whole graph compiles into one GPU program.
+- Each code node's names are private to it, so two nodes can both define `bump()`.
+- A compile error names the node and the line inside it, and that node shows the error.
+- Reroutes and muted nodes pass shapes through.
+- A graph can have up to 256 sliders.

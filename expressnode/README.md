@@ -120,8 +120,8 @@ migration. With `--puppeteer` it also checks WGSL in a browser. Release checks c
 
 - [docs/expressnode/](../docs/expressnode/): the expression reference, the compiler's design (grouping, emission, evaluator,
   OSL, GLSL, WGSL) and a comparison with other tools.
-- [docs/expressnode/design/](../docs/expressnode/design/): the original scope, spec and build plan.
-- [docs/expressnode/HISTORY.md](../docs/expressnode/HISTORY.md): how it was built and verified.
+- [docs/notes/expressnode/design/](../docs/notes/expressnode/design/): the original scope, spec and build plan.
+- [docs/notes/expressnode/HISTORY.md](../docs/notes/expressnode/HISTORY.md): how it was built and verified.
 
 ## Licence
 

@@ -1,34 +1,78 @@
 # Everything CodeNodes does
 
-Every feature, with its status. *Works* means it is covered by tests on Blender 5.0, 5.1 and 5.2.
+Every feature, grouped by what it is for, with its status.
+
+- **Works** means the feature is covered by automated tests on Blender 5.0, 5.1 and 5.2.
+- **Experimental** means it runs and has tests, but its results are rough or its design may
+  change.
+
+## GPU code nodes in Geometry Nodes
+
+Guide: [GPU_NODES.md](GPU_NODES.md).
 
 | Feature | What it does | Status |
 |---|---|---|
-| **Code → Mesh** (scripted object) | GLSL signed distance function → watertight quad mesh, sampled on the GPU | works |
-| **Code → Shape** | a small shape language → exact, constructed meshes with sharp edges and real UVs | works |
-| **Code → Volume** | GLSL density → OpenVDB volume that renders natively | works (script/API only, no panel yet) |
-| **Code nodes you write** | a node's code declares its inputs (sliders, whole numbers, colours, functions) and outputs (streams, functions, per-particle attributes); sockets follow the code as you type | works |
-| **Graphs of code nodes** | streams split into branches (branches that only differ in looks share one simulation), merge with Join Particles, and one function feeds any number of nodes; every path compiles into one GPU program; errors name the node and line | works |
-| **GPU Cache** | bake a live particle simulation to disk (16-bit floats, compressed, next to the .blend) and play it back; Blender's own Bake node works after To Geometry too | works |
-| **Scene Lights / Material Look** | your lamps, world and Blender materials on code nodes: lit looks for particles, and lit GPU Surfaces | works |
-| **GPU Particles** | a particle source you write, drawn live (millions); Emit From another object's surface; To Geometry → points with velocity, age, life and the chain's attributes | works |
-| **GPU Stage** | behaviours, looks (glow, fireflies with flapping wings), warps (Bend, Taper on particles and meshes), mesh stages, functions | works |
-| **GPU Surface** | a distance function raymarched live in the viewport, lit, depth-tested with your objects; To Geometry → a watertight mesh | works |
-| **GPU Mesh** | code run on every vertex of the mesh wired into it; To Geometry → the same topology with new positions, `color` and `value` | works |
-| **To Geometry** | the node that turns a GPU node's result into real geometry: When (every frame / when changed / only for render), limits, attributes | works |
-| **Rendering GPU nodes** | F12, Ctrl+F12 and the Render menu: GPU and renderer take turns per frame, no bake needed | works |
-| **Everything on the node** | settings as node inputs (Template dropdown, count, colours, toggles), status in the header, ✎ Edit Code toggle opens a code pop-up | works |
-| **Node editor** | code nodes with typed sockets that compile into one GPU program | works |
-| **Bake to Disk** | animations written to files that play back with stock nodes; renders with no GPU and no add-on | works |
-| **Use lines** | each node decides what a shared function input (a wind field, say) means to it; one function, many meanings | works |
-| **Lists** | a List node (a table you edit) and list inputs on code nodes; real Geometry Nodes lists on Blender 5.2 | works |
-| **Explode / Collapse** | pull a script's top-level pieces (constants, helper functions) onto the graph and put them back; code nodes work inside node groups | works |
-| **Computed values into code nodes** | values computed by other nodes (Math, Scene Time…) feed code-node inputs | works (fields are read at the origin) |
-| **Live web pages from code nodes** | particle chains, GPU Surfaces and mesh chains run in a browser (WebGL2) with each node's sliders | works |
-| **Render form** | GPU Mesh code and warps compiled to native Geometry Nodes, so they render with no GPU code at all | experimental (needs ExpressNode) |
-| **Bake to Nodes** | the GLSL itself becomes a Geometry Nodes network | experimental (needs ExpressNode) |
-| **Claude plugin (MCP + skill)** | Claude builds, renders and looks at its work in your open Blender; nothing to start in Blender; fixed tool list, no arbitrary code | works |
-| **Geometry Nodes agent** | build, explain and edit any node tree as data; a library of tested capabilities (terrain, scatter, walls, rooms, roofs, stairs, water, paths) | works |
-| **Web pages** | a scene as one self-contained page with sliders; Code Shapes rebuild live in the browser | works |
-| **Buildings from a spec** | a written spec → floor plan → building → equipment → checks (factories, warehouses, simple houses) | experimental |
-| **`geonodes/` library** | node-group assets and example scenes that open in plain Blender, no add-on needed | experimental |
+| **Code nodes you write** | A node's code declares its inputs (sliders, whole numbers, colours, functions) and outputs (streams, functions, per-particle attributes). The sockets follow the code as you type. | works |
+| **GPU Particles** | A particle source you write, drawn live in the millions. Can emit from another object's surface. | works |
+| **GPU Stage** | One step in a chain: behaviours, looks (glow, fireflies with flapping wings), warps (Bend, Taper), mesh stages, or functions for other nodes. | works |
+| **GPU Surface** | A distance function raymarched live in the viewport, lit, and depth-tested against your objects. | works |
+| **GPU Mesh** | Code run on every vertex of the mesh wired into it. | works |
+| **Graphs of code nodes** | Streams split into branches and merge with Join Particles. One function can feed any number of nodes. Every path compiles into one GPU program. | works |
+| **To Geometry** | Turns a GPU result into real geometry: points with velocity, age and the chain's attributes, or a mesh. Can run every frame, when changed, or only for renders. | works |
+| **Settings on the node** | Template dropdown, counts, colours and toggles are node inputs. The header shows the status. ✎ Edit Code opens the code. | works |
+| **Use lines** | Each node decides what a shared function input, such as a wind field, means to it. | works |
+| **Lists** | A List node (a table you edit) and list inputs on code nodes. On Blender 5.2 these are real Geometry Nodes lists. | works |
+| **Explode / Collapse** | Pull a script's constants and helper functions out onto the graph as nodes, and put them back. Code nodes also work inside node groups. | works |
+| **Computed values as inputs** | Values computed by other nodes (Math, Scene Time and so on) feed code-node inputs. | works (a field is read at the origin) |
+
+## Rendering, lighting and baking
+
+| Feature | What it does | Status |
+|---|---|---|
+| **Rendering GPU nodes** | F12, Ctrl F12 and the Render menu include GPU nodes. No bake is needed. | works |
+| **Scene Lights / Material Look** | Your lamps, world and Blender materials on code nodes. | works |
+| **GPU Cache** | Bakes a live particle simulation to disk and plays it back. | works |
+| **Bake to Disk** | Writes an animated code object to files that play back with stock nodes. Renders with no GPU and no add-on. | works |
+| **Render form** | GPU Mesh code and warps compiled to native Geometry Nodes, so they render with no GPU code at all. | experimental (needs ExpressNode) |
+| **Bake to Nodes** | Distance-function code becomes a Geometry Nodes network. | experimental (needs ExpressNode) |
+
+## Code that becomes an object
+
+Guide: [code-objects.md](code-objects.md).
+
+| Feature | What it does | Status |
+|---|---|---|
+| **Code → Mesh** | A distance function becomes a watertight quad mesh, sampled on the GPU. | works |
+| **Code → Volume** | A density function becomes an OpenVDB volume that renders natively. | works (from scripts only; no panel yet) |
+| **CodeNodes node editor** | A separate editor where code nodes with typed sockets compile into one GPU program. | works |
+
+## Code Shapes
+
+Guide: [code-shapes.md](code-shapes.md).
+
+| Feature | What it does | Status |
+|---|---|---|
+| **Code Shape** | A model written as text becomes an exact, constructed mesh with sharp edges, bevels and UVs. | works |
+| **Shape to Nodes** | Turns a shape into a native Geometry Nodes modifier that builds the same mesh. | works (some commands don't convert yet) |
+
+## Assistants and Geometry Nodes
+
+Guide: [assistants.md](assistants.md).
+
+| Feature | What it does | Status |
+|---|---|---|
+| **Claude plugin** | Claude builds, renders and looks at its work in your open Blender. A fixed list of tools; no arbitrary code. | works |
+| **Geometry Nodes as data** | Build, explain and edit any node tree as plain data. | works |
+| **Capability library** | Tested Geometry Nodes setups: terrain, scatter, walls, rooms, roofs, stairs, water, paths. | works |
+| **Buildings from a spec** | A written spec becomes a floor plan, a building, equipment and a set of checks. | experimental |
+| **`geonodes/` library** | Node-group assets and example scenes that open in plain Blender, with no add-on. | experimental |
+
+## Web pages
+
+Guide: [web.md](web.md).
+
+| Feature | What it does | Status |
+|---|---|---|
+| **Live pages from code nodes** | Particle chains, GPU Surfaces and mesh chains run in a browser (WebGL2), with each node's sliders. | works |
+| **Scenes with sliders** | A Geometry Nodes scene as one self-contained page. | works |
+| **Live Code Shapes** | A shape rebuilds in the browser as its sliders move. | works |

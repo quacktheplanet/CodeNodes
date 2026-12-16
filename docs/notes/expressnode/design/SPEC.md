@@ -1,6 +1,6 @@
 # ExpressNode — Executive Specification
 
-> **Design and development notes,** written while ExpressNode was being built (it was called Coding Nodes then). Kept for anyone curious about how it works; some file paths and statuses describe the code at the time. For using ExpressNode, start with the [README](../../README.md).
+> **Design and development notes,** written while ExpressNode was being built (it was called Coding Nodes then). Kept for anyone curious about how it works; some file paths and statuses describe the code at the time. For using ExpressNode, start with the [README](../../../README.md).
 
 **Version:** 0.2 (focused)
 **Status:** Specification. Build queued.
@@ -245,6 +245,6 @@ of the node group; the user keeps typing.
 - `SCOPE.md` — vision, audience, success criteria.
 - `PLAN.md` — concrete build steps and milestones.
 - `docs/expression-reference.md` — full supported Python surface.
-- `docs/existing-alternatives.md` — Sverchok / Animation Nodes / OSL comparison.
+- `docs/expressnode/existing-alternatives.md` — Sverchok / Animation Nodes / OSL comparison.
 - `docs/examples/ripple.md` — hello-world walkthrough.
 - `docs/examples/curl-noise.md` — multi-step example.

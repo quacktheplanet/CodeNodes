@@ -21,7 +21,7 @@ all of them for a first public release:
 | `bake-to-nodes` | animation phase 3: the GLSL becomes a Geometry Nodes network through ExpressNode |
 | `roadmap-refresh` | this file |
 | `all-changes` | all of the above merged, for trying in one go |
-| `modeling-research` | `docs/MODELING_RESEARCH.md`: how others do language-to-buildings, and the plan |
+| `modeling-research` | `docs/notes/MODELING_RESEARCH.md`: how others do language-to-buildings, and the plan |
 | `factory-builder` | **experimental — the plan built (phases 0–7)**: spec → floor plan → building → equipment → verify, six MCP tools, the `geonodes/` library (on top of `modeling-research`, so it includes `all-changes`) |
 
 They were cut from `main` separately, so README.md and the MCP tool list will need a small hand
@@ -211,7 +211,7 @@ drive real solvers and CAD, not stand in for them.
     emissive geometry, and a light-meter reading Cycles passes (design guidance, not certified
     photometry).
 
-**P2.5 — the Geometry Nodes agent** (started 2026-09-26; see `docs/RESEARCH.md`)
+**P2.5 — the Geometry Nodes agent** (started 2026-09-26; see `docs/notes/RESEARCH.md`)
 
 The goal: *talk to an assistant and have it build a Geometry Nodes setup, understand it
 entirely, and edit it on the fly.*
@@ -328,7 +328,7 @@ open in shape.
    Solid Suzanne.
 
 **P2.8 — buildings from a spec: the factory builder** (experimental; branch `factory-builder`,
-plan in `docs/MODELING_RESEARCH.md`). The aim: *"make me a floor plan for a factory floor, given
+plan in `docs/notes/MODELING_RESEARCH.md`). The aim: *"make me a floor plan for a factory floor, given
 some specs"* becomes the building, the rooms and the equipment inside, checked.
 
 ![the example factory](../factory_demo.jpg)
