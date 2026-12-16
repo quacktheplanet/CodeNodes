@@ -126,7 +126,7 @@ part column
 part stone
   surface pebble
   displace rough * noise(x * grain, y * grain, z * grain) * clamp(distance(plinth) / fade, 0, 1) refine 1
-  relax soften strength 0.5
+  relax soften strength 0.5 keep size
 ```
 
 - `displace amount [refine k]`: each vertex moves along its normal (the faces around it, weighted
@@ -137,20 +137,31 @@ part stone
 - `distance(name)` in that maths: how far the vertex is from the part called `name`, which must be
   written above (the part as built: before its bevels, before booleans). Not signed: inside
   counts as distance to the surface.
-- `relax n [strength w]`: n rounds (up to 1000) of each vertex moving to
+- `signed_distance(name)`: the same distance, but negative inside `name`, so one line of maths
+  can treat the two sides differently (swell outside a part and sink inside it, or blend
+  across where two parts meet). `name` has to be closed; an open sheet has no inside, and
+  asking is an error that says to use `distance`.
+- `relax n [strength w] [keep size]`: n rounds (up to 1000) of each vertex moving to
   (itself + w x its neighbours' sum) / (1 + w x how many), all at once. `w` defaults to 1, can be maths of `x, y, z` (worked out before the first round), 0 holds
-  a vertex still. Shrinks a little as it smooths.
-- `drape onto name [rounds n] [gap g] [floor f]`: a sheet laid over a part written above. Each
+  a vertex still. Shrinks as it smooths: a 10 cm ball loses about a quarter of its volume in
+  20 rounds.
+  With `keep size`, each round is two steps: half-way to where that move would put the
+  vertex, then the same half step back out. Small bumps go and the shape stays the size it
+  was: the same ball changes by under half a percent in 100 rounds. Over many hundreds of
+  rounds it still loses a little, more on a coarse mesh; it never grows.
+- `drape onto name[, name…] [rounds n] [gap g] [floor f]`: a sheet laid over one or more parts
+  written above (`drape onto table, vase`). Each
   vertex keeps x and y and is held up high enough that none of the cloth faces around it dips
-  into `name` (`gap` clear of it; `name` is checked under the corners, edge middles and centre
-  of each face), or on the floor (`name`'s lowest point unless `floor` says) where nothing is
+  into any of them (`gap` clear; they are checked under the corners, edge middles and centre
+  of each face), or on the floor (their lowest point unless `floor` says) where nothing is
   under it. Then `n`
   rounds (default 20) of evening heights with neighbours, each followed by lifting back onto that
   support. 0 hugs the shape; more is a stiffer cloth tenting out from the high points (a lot of
   rounds lifts it all toward the top). An open sheet's faces look along u x v (up, for
   `x = u, y = v`).
-- With `detail`, counts follow the finished size, so a displace or relax that changes the size
-  changes the counts a surface gets; give `around` / `along` to pin them.
+- With `detail`, counts follow the shape's size, measured after `displace` and `drape` but
+  before any `relax`. A displace that changes the size changes the counts a surface gets;
+  give `around` / `along` to pin them.
 
 ## How a part looks: color, roughness, metal
 

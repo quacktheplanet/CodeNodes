@@ -28,6 +28,7 @@ import numpy as np
 
 from . import csg, solids
 from .expr import ExprError, evaluate
+from .language import measured
 
 
 class Mesh:
@@ -546,9 +547,7 @@ def _height(mesh, who, points):
     for text, needed, scope in part.detail:
         names = dict(scope)
         names["x"], names["y"], names["z"] = points[:, 0], points[:, 1], points[:, 2]
-        for other in needed:
-            target = next(p.solid for p in mesh._parts if p.name == other)
-            names[f"_distance_{other}"] = solids.distance_to(points, target)
+        names.update(measured(needed, points, {p.name: p.solid for p in mesh._parts}))
         total = total + np.broadcast_to(np.asarray(evaluate(text, names), float), (len(points),))
     return total
 

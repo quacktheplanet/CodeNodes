@@ -68,7 +68,7 @@ It is the same mesh the add-on builds: the same vertices, faces and volume.
 
 - **Converts:** profiles with rounds, arcs and curves; `def`, `follow`, `spline` and fixed-count
   `repeat`; `revolve` and `extrude`; `surface`, with counts on sliders; transforms, arrays and
-  mirrors; booleans; `displace` (with `refine` and `distance`), `relax` and `drape`;
+  mirrors; booleans; `displace` (with `refine`, `distance` and `signed_distance`), `relax` (plain and `keep size`) and `drape` (onto one part or several);
   `noise()` and `voronoi()`; bevels that pick edges with `all`, `sharp`, `vertical`,
   `horizontal`, `top`, `bottom`, `convex` or `concave` (as Mesh Bevel nodes, Blender 5.2+).
 - **Doesn't convert yet:** paths (`sweep`, `helix`), `loft` between profiles (write it as a

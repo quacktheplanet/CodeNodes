@@ -43,6 +43,7 @@ PREFIX = "CS "
 PROFILE_WORDS = {"move", "line", "arc", "curve", "follow", "spline", "repeat", "close", "keep"}
 PART_WORDS = {"profile", "revolve", "extrude", "surface", "translate", "rotate", "scale", "at",
               "mirror", "array", "smooth", "displace", "relax", "drape", "color", "roughness", "metal"}
+SKEW = (0.3713906763541037, 0.5570860145311556, 0.7427813527082074)   # (2, 3, 4) / sqrt(29): no part's faces line up with it by accident
 LOOK_WORDS = {"color", "roughness", "metal"}     # how a part looks: no geometry, so nothing to build
 FINISH_WORDS = {"smooth", "bevel", "normals"}
 CONSTANTS = {"pi": math.pi, "tau": math.tau, "e": math.e}
@@ -1425,14 +1426,30 @@ def _displace(g, ex, solid, positional, named, others, line_no):
     sep = g.node("ShaderNodeSeparateXYZ")
     g.links.new(_position(g), sep.inputs[0])
     extra = {"x": sep.outputs[0], "y": sep.outputs[1], "z": sep.outputs[2]}
-    for other in needed:
+    for kind, other in needed:
         # split quads along the shorter diagonal first, as the kernel does: a quad that isn't
         # flat then measures the same wherever its loop starts (see `quad-start`)
-        tri = _shortest_diagonal(g.geo("GeometryNodeTriangulate", others[other]))
+        signed = kind == "signed_distance"
+        tri = _shortest_diagonal(g.geo("GeometryNodeTriangulate", _outward(g, others[other]) if signed else others[other]))
         prox = g.node("GeometryNodeProximity")
         prox.target_element = "FACES"
         g.links.new(tri.outputs[0], prox.inputs[0])
-        extra[f"_distance_{other}"] = _out(prox, "Distance")
+        value = _out(prox, "Distance")
+        if signed:
+            # inside or out: a ray from the vertex meets the part's skin from behind (the face
+            # looks the way the ray goes) only when it starts inside. The kernel adds up solid
+            # angles instead (solids.inside); the two agree except for a ray that runs exactly
+            # along an edge, which a skew direction keeps rare.
+            ray = g.node("GeometryNodeRaycast")
+            g.links.new(tri.outputs[0], _in(ray, "Target Geometry"))
+            _in(ray, "Ray Direction").default_value = SKEW
+            _in(ray, "Ray Length").default_value = 1.0e4
+            facing = g.node("ShaderNodeVectorMath", operation="DOT_PRODUCT")
+            g.links.new(_out(ray, "Hit Normal"), facing.inputs[0])
+            facing.inputs[1].default_value = SKEW
+            within = g.mul(_out(ray, "Is Hit"), g.math("GREATER_THAN", _out(facing, "Value"), 0.0))
+            value = g.mul(value, g.sub(1.0, g.mul(2.0, within)))
+        extra[f"_{kind}_{other}"] = value
     amount = ex(text, extra)
     offset = g.node("ShaderNodeVectorMath", operation="SCALE")
     g.links.new(g.node("GeometryNodeInputNormal").outputs[0], offset.inputs[0])
@@ -1446,10 +1463,13 @@ def _relax(g, ex, solid, positional, named):
     """Blur Attribute on the positions (solids.relax): Iterations rounds, the strength as the
     Weight (held at 0 or above), worked out on the mesh before the first round."""
     rounds = ex(positional[0])
+    count = max(0, min(1000, int(round(rounds)))) if isinstance(rounds, float) \
+        else g.to_int(g.math("MINIMUM", g.math("MAXIMUM", rounds, 0.0), 1000.0), "ROUND")
+    if str(named.get("keep", "")).strip().lower() == "size":
+        return _relax_keeping_size(g, ex, solid, named, count)
     blur = g.node("GeometryNodeBlurAttribute", data_type="FLOAT_VECTOR")
     g.links.new(_position(g), _in(blur, "Value"))
-    g.put(blur.inputs["Iterations"], max(0, min(1000, int(round(rounds)))) if isinstance(rounds, float)
-          else g.to_int(g.math("MINIMUM", g.math("MAXIMUM", rounds, 0.0), 1000.0), "ROUND"))
+    g.put(blur.inputs["Iterations"], count)
     if "strength" in named:
         sep = g.node("ShaderNodeSeparateXYZ")
         g.links.new(_position(g), sep.inputs[0])
@@ -1462,12 +1482,53 @@ def _relax(g, ex, solid, positional, named):
     return moved.outputs[0]
 
 
+def _relax_keeping_size(g, ex, solid, named, count):
+    """`relax n keep size` (solids.relax, keep_size): a Repeat Zone of two steps, each one
+    round of Blur Attribute: half-way to where the blur puts a vertex, then the same half step
+    back out from where the next blur would put it. The strength is worked out once, before
+    the first round, and kept as an attribute for the blurs to read."""
+    if "strength" in named:
+        sep = g.node("ShaderNodeSeparateXYZ")
+        g.links.new(_position(g), sep.inputs[0])
+        weight = g.math("MAXIMUM", ex(named["strength"], {"x": sep.outputs[0], "y": sep.outputs[1], "z": sep.outputs[2]}), 0.0)
+    else:
+        weight = 1.0
+    store = g.node("GeometryNodeStoreNamedAttribute", data_type="FLOAT", domain="POINT")
+    g.links.new(solid, store.inputs[0])
+    _in(store, "Name").default_value = "cn_relax"
+    g.put(_in(store, "Value"), weight)
+    held = g.node("GeometryNodeInputNamedAttribute", data_type="FLOAT")
+    _in(held, "Name").default_value = "cn_relax"
+    zone_in, zone_out = g.node("GeometryNodeRepeatInput"), g.node("GeometryNodeRepeatOutput")
+    zone_in.pair_with_output(zone_out)
+    g.put(zone_in.inputs["Iterations"], count)
+    g.links.new(store.outputs[0], zone_in.inputs["Geometry"])
+    geometry = zone_in.outputs["Geometry"]
+    for step in (0.5, -0.5):
+        blur = g.node("GeometryNodeBlurAttribute", data_type="FLOAT_VECTOR")
+        g.links.new(_position(g), _in(blur, "Value"))
+        blur.inputs["Iterations"].default_value = 1
+        g.links.new(_out(held, "Attribute"), blur.inputs["Weight"])
+        toward = g.node("ShaderNodeVectorMath", operation="SUBTRACT")
+        g.links.new(_out(blur, "Value"), toward.inputs[0])
+        g.links.new(_position(g), toward.inputs[1])
+        scaled = g.node("ShaderNodeVectorMath", operation="SCALE")
+        g.links.new(_out(toward, "Vector"), scaled.inputs[0])
+        _in(scaled, "Scale").default_value = step
+        moved = g.geo("GeometryNodeSetPosition", geometry)
+        g.links.new(_out(scaled, "Vector"), moved.inputs["Offset"])
+        geometry = moved.outputs[0]
+    g.links.new(geometry, zone_out.inputs["Geometry"])
+    return _drop(g, zone_out.outputs["Geometry"], "cn_relax")
+
+
 def _drape(g, ex, solid, named, others, line_no):
-    """A cloth over another part (solids.drape): Raycast straight down onto it (Triangulate ›
+    """A cloth over one part or several joined (solids.drape): Raycast straight down onto it (Triangulate ›
     Shortest Diagonal first, as the kernel splits quads) at the vertices, edge middles and face
     centres gives each vertex its support, kept as an attribute; then a Repeat Zone evens the
     heights out (Blur Attribute, one round) and lifts them back onto the support, `rounds` times."""
-    target = others[language.drape_target(named, others, line_no)]
+    names = language.drape_targets(named, others, line_no)
+    target = others[names[0]] if len(names) == 1 else g.join([others[name] for name in names])
     tri = _shortest_diagonal(g.geo("GeometryNodeTriangulate", target))
     box = g.geo("GeometryNodeBoundBox", target)
     low, high = g.node("ShaderNodeSeparateXYZ"), g.node("ShaderNodeSeparateXYZ")

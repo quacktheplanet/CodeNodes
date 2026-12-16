@@ -1149,10 +1149,50 @@ function distanceTo(verts, solid) {
   }
   return out;
 }
+// true when every edge is shared by exactly two faces: the mesh has an inside (solids.is_closed)
+function isClosed(solid) {
+  const count = new Map();
+  for (const poly of solid.polygons()) for (let k = 0; k < poly.length; k++) {
+    const a = Math.min(poly[k], poly[(k + 1) % poly.length]), b = Math.max(poly[k], poly[(k + 1) % poly.length]);
+    count.set(a * 4294967296 + b, (count.get(a * 4294967296 + b) || 0) + 1);
+  }
+  if (!count.size) return false;
+  for (const c of count.values()) if (c !== 2) return false;
+  return true;
+}
+// which points are inside a closed solid: the winding number of its faces round each point
+// (Van Oosterom and Strackee's solid angles, added up); solids.inside
+function insideOf(verts, solid) {
+  const tris = trianglesOf(solid), n = verts.length / 3, out = new Uint8Array(n);
+  if (!tris.length) return out;
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const t of tris) for (const q of t) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]); }
+  for (let i = 0; i < n; i++) {
+    const px = verts[3 * i], py = verts[3 * i + 1], pz = verts[3 * i + 2];
+    if (px < lo[0] || px > hi[0] || py < lo[1] || py > hi[1] || pz < lo[2] || pz > hi[2]) continue;
+    let turns = 0;
+    for (const [A, B, C] of tris) {
+      const ax = A[0] - px, ay = A[1] - py, az = A[2] - pz, bx = B[0] - px, by = B[1] - py, bz = B[2] - pz, cx = C[0] - px, cy = C[1] - py, cz = C[2] - pz;
+      const la = Math.sqrt(ax * ax + ay * ay + az * az), lb = Math.sqrt(bx * bx + by * by + bz * bz), lc = Math.sqrt(cx * cx + cy * cy + cz * cz);
+      const triple = ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+      const under = la * lb * lc + (ax * bx + ay * by + az * bz) * lc + (bx * cx + by * cy + bz * cz) * la + (cx * ax + cy * ay + cz * az) * lb;
+      turns += Math.atan2(triple, under);
+    }
+    out[i] = Math.abs(turns / (2 * Math.PI)) > 0.5 ? 1 : 0;
+  }
+  return out;
+}
+function signedDistanceTo(verts, solid) {
+  const d = distanceTo(verts, solid), within = insideOf(verts, solid);
+  for (let i = 0; i < d.length; i++) if (within[i] && d[i] > 0) d[i] = -d[i];
+  return d;
+}
 // even the mesh out as Blur Attribute does: (p + w * sum of neighbours) / (1 + w * count), all at once (solids.relax)
 function relaxSolid(solid, pos, named, scope, line) {
   if (!pos.length) fail(line, "relax needs how many rounds: `relax 10`, or `relax 10 strength 0.5`");
   const rounds = integer(pos[0], scope, "rounds", 0, 1000);
+  const keep = String(named.keep ?? "").trim().toLowerCase();
+  if (named.keep !== undefined && keep !== "size") fail(line, `relax keep ${keep}: the only thing relax can keep is \`size\`: \`relax 10 keep size\``);
   let v = Float64Array.from(solid.verts);
   const n = v.length / 3;
   let w = new Float64Array(n).fill(1);
@@ -1173,7 +1213,7 @@ function relaxSolid(solid, pos, named, scope, line) {
   }
   const deg = new Float64Array(n);
   for (const i of edges) deg[i] += 1;
-  for (let r = 0; r < rounds; r++) {
+  const evened = (v) => {
     const total = new Float64Array(3 * n);
     for (let e = 0; e < edges.length; e += 2) {
       const a = edges[e], b = edges[e + 1];
@@ -1181,8 +1221,11 @@ function relaxSolid(solid, pos, named, scope, line) {
     }
     const next = new Float64Array(3 * n);
     for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) next[3 * i + k] = (v[3 * i + k] + w[i] * total[3 * i + k]) / (1 + w[i] * deg[i]);
-    v = next;
-  }
+    return next;
+  };
+  // keep size: half a step in, then the same half step back out (solids.relax, KEEP_STEP)
+  const stepped = (v, by) => { const e = evened(v); for (let i = 0; i < e.length; i++) e[i] = v[i] + by * (e[i] - v[i]); return e; };
+  for (let r = 0; r < rounds; r++) v = keep ? stepped(stepped(v, 0.5), -0.5) : evened(v);
   return new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tagNames);
 }
 // the highest face of `solid` straight above or below each point, or -Infinity (solids.tops)
@@ -1211,15 +1254,21 @@ function tops(verts, solid) {
 // a cloth laid over another part: start on what's under each vertex, then even the heights out
 // and lift them back onto anything they sank into, `rounds` times (solids.drape)
 function drapeSolid(solid, named, scope, others, line) {
-  const name = String(named.onto ?? "").trim();
-  if (!name) fail(line, "drape needs something to lie on: `drape onto table`");
-  if (!others.has(name)) fail(line, `drape onto ${name}: there is no part called '${name}' above this one (a part can only lie on parts written before it)`);
-  const target = others.get(name);
+  const names = String(named.onto ?? "").split(",").map((s) => s.trim());
+  if (!names.every((s) => /^[A-Za-z_]\w*$/.test(s))) fail(line, "drape needs something to lie on: `drape onto table`, or `drape onto table, ball`");
+  for (const name of names) if (!others.has(name)) fail(line, `drape onto ${name}: there is no part called '${name}' above this one (a part can only lie on parts written before it)`);
+  const targets = [...new Set(names)].map((name) => others.get(name));
+  // the highest of the targets under each point
+  const highest = (points) => {
+    const best = new Float64Array(points.length / 3).fill(-Infinity);
+    for (const target of targets) { const t = tops(points, target); for (let i = 0; i < best.length; i++) best[i] = Math.max(best[i], t[i]); }
+    return best;
+  };
   const rounds = integer(named.rounds ?? 20, scope, "rounds", 0, 1000);
   const gap = number(named.gap ?? 0, scope, "gap");
   let floor = Infinity;
   if (named.floor !== undefined) floor = number(named.floor, scope, "floor");
-  else for (let i = 2; i < target.verts.length; i += 3) floor = Math.min(floor, target.verts[i]);
+  else for (const target of targets) for (let i = 2; i < target.verts.length; i += 3) floor = Math.min(floor, target.verts[i]);
   const v = Float64Array.from(solid.verts), n = v.length / 3;
   const seen = new Map(), edges = [], polys = solid.polygons();
   for (const poly of polys) for (let k = 0; k < poly.length; k++) {
@@ -1228,11 +1277,11 @@ function drapeSolid(solid, named, scope, others, line) {
     if (!seen.has(key)) { seen.set(key, edges.length / 2); edges.push(a, b); }
   }
   // the support: high enough that no face round a vertex dips into the part (solids.drape_support)
-  const tVert = tops(v, target);
+  const tVert = highest(v);
   const mids = new Float64Array(3 * (edges.length / 2)), cents = new Float64Array(3 * polys.length);
   for (let e = 0; e < edges.length; e += 2) for (let k = 0; k < 3; k++) mids[3 * (e / 2) + k] = 0.5 * (v[3 * edges[e] + k] + v[3 * edges[e + 1] + k]);
   polys.forEach((poly, f) => { for (let k = 0; k < 3; k++) { let sum = 0; for (const i of poly) sum += v[3 * i + k]; cents[3 * f + k] = sum / poly.length; } });
-  const tEdge = tops(mids, target), tFace = tops(cents, target), held = Float64Array.from(tVert);
+  const tEdge = highest(mids), tFace = highest(cents), held = Float64Array.from(tVert);
   polys.forEach((poly, f) => {
     let high = tFace[f];
     for (let k = 0; k < poly.length; k++) {
@@ -1258,12 +1307,13 @@ function drapeSolid(solid, named, scope, others, line) {
 }
 function displaceMaths(text, others, line) {
   const needed = [];
-  text = text.replace(/\bdistance\s*\(\s*([A-Za-z_]\w*)\s*\)/g, (_m, name) => {
-    if (!others.has(name)) fail(line, `distance(${name}): there is no part called '${name}' above this one (a part can measure the distance to parts written before it)`);
-    if (!needed.includes(name)) needed.push(name);
-    return `_distance_${name}`;
+  text = text.replace(/\b(signed_distance|distance)\s*\(\s*([A-Za-z_]\w*)\s*\)/g, (_m, kind, name) => {
+    if (!others.has(name)) fail(line, `${kind}(${name}): there is no part called '${name}' above this one (a part can measure the distance to parts written before it)`);
+    if (kind === "signed_distance" && !isClosed(others.get(name))) fail(line, `signed_distance(${name}): '${name}' is open, so it has no inside; use distance(${name})`);
+    if (!needed.some(([k, n]) => k === kind && n === name)) needed.push([kind, name]);
+    return `_${kind}_${name}`;
   });
-  if (/\bdistance\s*\(/.test(text)) fail(line, "distance takes the name of a part: `distance(handle)`");
+  if (/\b(signed_)?distance\s*\(/.test(text)) fail(line, "distance takes the name of a part: `distance(handle)`");
   return [text, needed];
 }
 function displaceSolid(solid, pos, named, scope, others, line) {
@@ -1274,7 +1324,7 @@ function displaceSolid(solid, pos, named, scope, others, line) {
   const xs = new Float64Array(n), ys = new Float64Array(n), zs = new Float64Array(n);
   for (let i = 0; i < n; i++) { xs[i] = v[3 * i]; ys[i] = v[3 * i + 1]; zs[i] = v[3 * i + 2]; }
   const names = Object.assign({}, scope, { x: xs, y: ys, z: zs });
-  for (const other of needed) names[`_distance_${other}`] = distanceTo(v, others.get(other));
+  for (const [kind, other] of needed) names[`_${kind}_${other}`] = (kind === "distance" ? distanceTo : signedDistanceTo)(v, others.get(other));
   const amounts = broadcast(evaluate(text, names), n);
   const normals = vertexNormals(solid), moved = new Float64Array(v.length);
   for (let i = 0; i < n; i++) {
@@ -1638,7 +1688,7 @@ function mirror(solid, axes) {
 const SINGLE_WORD = new Set(["axis", "around", "clockwise", "cap", "as"]);
 const KEYWORDS = {
   move: ["as", "round", "chamfer"], line: ["as", "round", "chamfer"], arc: ["radius", "steps", "clockwise", "as"], curve: ["x", "y", "z", "steps", "as"],
-  follow: ["from", "to", "steps", "as"], spline: ["steps", "as"], repeat: [], surface: ["around", "along", "cap"], displace: ["refine"], relax: ["strength"], drape: ["onto", "rounds", "gap", "floor"],
+  follow: ["from", "to", "steps", "as"], spline: ["steps", "as"], repeat: [], surface: ["around", "along", "cap"], displace: ["refine"], relax: ["strength", "keep"], drape: ["onto", "rounds", "gap", "floor"],
   helix: ["radius", "pitch", "turns", "steps", "start"],
   revolve: ["segments", "degrees", "angle", "axis", "cap"], extrude: ["depth", "steps", "axis", "taper", "cap", "round"],
   sweep: ["twist", "scale", "cap"], loft: ["steps", "axis", "cap"],
@@ -2082,7 +2132,8 @@ function buildPart(name, ops, scope, res = null, others = new Map()) {
         solid = displaceSolid(solid, pos, named, scope, others, line);
       } else if (word === "relax") {
         if (!solid) fail(line, "relax needs something to even out: put it after revolve, extrude, surface…");
-        solid = relaxSolid(solid, pos, named, scope, line);
+        // the draft pass only measures the size; a plain relax shrinks a draft mesh a lot (language.py)
+        if (!res || res.mode !== "draft") solid = relaxSolid(solid, pos, named, scope, line);
       } else if (word === "drape") {
         if (!solid) fail(line, "drape needs a sheet to lay down: a `surface` (or any part) above it");
         solid = drapeSolid(solid, named, scope, others, line);

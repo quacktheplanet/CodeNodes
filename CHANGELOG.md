@@ -21,9 +21,20 @@
 - The install check expected more than 100 faces from a lamp shade that is correctly one ring of
   48, and stopped there. It now runs to the end (35 checks).
 
-## Unreleased: Code Shapes 0.8
+## Unreleased: Code Shapes 0.9
 
-- The copy of Code Shapes is updated from 0.1.0 to 0.8.0.
+- The copy of Code Shapes is updated from 0.1.0 to 0.9.0.
+- **New in the language, built by the add-on and converted by Shape to Nodes:**
+  `relax n keep size` (smooths without shrinking; in nodes, a Repeat Zone of two Blur Attribute
+  steps), `signed_distance(part)` in `displace` maths (negative inside the part; in nodes,
+  Geometry Proximity signed by a Raycast) and `drape onto table, vase` (several parts; in nodes
+  they are joined before the Raycast). The node versions match the add-on to within 3e-7 m on
+  the test shapes.
+- **Fixed: `relax` with many rounds could run out of memory** when `detail` chose the counts
+  (the default). `relax 100` on a ball asked for millions of faces. Shapes that relax may get
+  slightly different counts than before.
+- A new entry in the Shape to Nodes gap list, `drape-edge`: a cloth vertex exactly under the
+  outline of what it lies on is held up in the add-on and missed in nodes.
 - **Web pages show bevels.** A page written by `web.shape_page` now builds `bevel` in the
   browser instead of leaving it off. Bevels picked by `cap` or an `as` name are still built in
   Blender only; the page leaves those off and names the line.
