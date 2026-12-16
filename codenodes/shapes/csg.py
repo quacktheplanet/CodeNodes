@@ -19,7 +19,7 @@ import time
 
 import numpy as np
 
-from . import solids
+from . import bevel, solids
 from .expr import ExprError
 
 try:                                    # optional: everything else works without it
@@ -86,9 +86,65 @@ def _manifold(part):
     return solid, original
 
 
-def combine(parts):
+BEVEL_FACE = 1 << 24        # face numbers for the faces bevels make, clear of a part's own
+
+
+def _part_of_tri(mesh, owner, count):
+    part = np.full(count, -1, np.int64)
+    runs, starts = list(mesh.run_original_id), list(mesh.run_index)
+    for k, original in enumerate(runs):
+        part[int(starts[k]) // 3:int(starts[k + 1]) // 3] = owner.get(int(original), -1)
+    return part
+
+
+def _bevelled(result, owner, specs, parts, columns):
+    """`result` with each bevel in `specs` applied, in order. `owner` (original id -> part) is
+    added to: a bevel's faces belong to the part whose edge it was. `columns` is how many
+    numbers each vertex carries (3: a point; 8: point, UV, and where it was before displacing)."""
+    for number, spec in enumerate(specs or ()):
+        mesh = result.to_mesh()
+        props = np.asarray(mesh.vert_properties, np.float64)
+        tris = np.asarray(mesh.tri_verts, np.int64).reshape(-1, 3)
+        if not len(tris):
+            break
+        points, welded = bevel.weld(props[:, :3], tris)
+        try:
+            made = bevel.bars(points, welded, _part_of_tri(mesh, owner, len(tris)), spec, parts)
+        except ExprError as exc:
+            raise CsgError(f"line {spec.get('line', '?')}: {exc}") from None
+        cut, fill = [], []
+        for k, (bar_points, bar_tris, part, convex) in enumerate(made):
+            original = _m3.Manifold.reserve_ids(1)
+            owner[original] = part
+            if columns == 3:
+                data = bar_points
+            else:                                   # UVs: along the edge, and round the section
+                m = len(bar_points) // 2
+                step = np.linalg.norm(np.diff(bar_points[:m], axis=0), axis=1)
+                across = np.concatenate([[0.0], np.cumsum(step)])
+                length = float(np.linalg.norm(bar_points[m] - bar_points[0]))
+                uv = np.stack([np.repeat([0.0, length], m), np.tile(across, 2)], axis=1)
+                data = np.hstack([bar_points, uv, bar_points])
+            face = BEVEL_FACE + (number * 4096 + k) * 256 + np.arange(len(bar_tris)) // 2
+            solid = _m3.Manifold(_m3.Mesh(vert_properties=np.ascontiguousarray(data, np.float32),
+                                          tri_verts=np.ascontiguousarray(bar_tris, np.uint32),
+                                          face_id=face.astype(np.uint32),
+                                          run_original_id=np.asarray([original], np.uint32),
+                                          run_index=np.asarray([0, 3 * len(bar_tris)], np.uint32)))
+            (cut if convex else fill).append(solid)
+        # Inside corners are filled first, so the bars that cut the outside corners also trim
+        # the ends of the fillings where the two kinds of edge meet.
+        if fill:
+            result = result + _m3.Manifold.batch_boolean(fill, _m3.OpType.Add)
+        if cut:
+            result = result - _m3.Manifold.batch_boolean(cut, _m3.OpType.Add)
+    return result
+
+
+def combine(parts, finish=None):
     """Union the adding parts in order, then apply each subtract / intersect in order (the
-    same order every build of the language uses). Returns a Result; raises CsgError naming a part."""
+    same order every build of the language uses), then the `finish` bevels. A part's own
+    bevels are applied to it first. Returns a Result; raises CsgError naming a part."""
     if _m3 is None:
         raise CsgError("booleans need the manifold3d package (pip install manifold3d)")
     t0 = time.perf_counter()
@@ -102,6 +158,7 @@ def combine(parts):
         part = parts[i]
         piece, original = _manifold(part)
         owner[original] = i
+        piece = _bevelled(piece, owner, part.bevels, parts, 3)
         if result is None:
             result = piece
             continue
@@ -116,13 +173,11 @@ def combine(parts):
                 notes.append(("warn", f"part '{part.name}' cuts nothing: it removes no material"))
         else:
             result = result ^ piece
+    result = _bevelled(result, owner, finish, parts, 3)
     mesh = result.to_mesh()
     verts = np.asarray(mesh.vert_properties, np.float32)[:, :3]
     tris = np.asarray(mesh.tri_verts, np.int64).reshape(-1, 3)
-    part_of_tri = np.full(len(tris), -1, np.int64)
-    runs, starts = list(mesh.run_original_id), list(mesh.run_index)
-    for k, original in enumerate(runs):
-        part_of_tri[int(starts[k]) // 3:int(starts[k + 1]) // 3] = owner.get(int(original), -1)
+    part_of_tri = _part_of_tri(mesh, owner, len(tris))
     face_of_tri = np.asarray(mesh.face_id, np.int64)
     a, b, c = (verts[tris[:, k]].astype(np.float64) for k in range(3))
     area = float(0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1).sum())
@@ -174,7 +229,7 @@ def textured(part):
             np.asarray(merge_from, np.uint32), np.asarray(merge_to, np.uint32))
 
 
-def combine_textured(parts, before=False):
+def combine_textured(parts, before=False, finish=None):
     """`combine`, keeping UVs: (points (n, 3), uvs (n, 2), tris (m, 3), part_of_tri (m,)). The
     surface is the one `combine` makes; vertices are repeated where the UVs differ. With
     `before`, a fifth array: where each point was before its part's displacements."""
@@ -201,6 +256,7 @@ def combine_textured(parts, before=False):
             raise CsgError(f"part '{part.name}' isn't a closed solid, so it can't be cut or added "
                            f"({getattr(status, 'name', status)})")
         owner[original] = i
+        piece = _bevelled(piece, owner, part.bevels, parts, 8)
         if result is None:
             result = piece
         elif part.mode == "add":
@@ -209,13 +265,11 @@ def combine_textured(parts, before=False):
             result = result - piece
         else:
             result = result ^ piece
+    result = _bevelled(result, owner, finish, parts, 8)
     mesh = result.to_mesh()
     props = np.asarray(mesh.vert_properties, np.float32)
     tris = np.asarray(mesh.tri_verts, np.int64).reshape(-1, 3)
-    part_of_tri = np.full(len(tris), -1, np.int64)
-    runs, starts = list(mesh.run_original_id), list(mesh.run_index)
-    for k, original in enumerate(runs):
-        part_of_tri[int(starts[k]) // 3:int(starts[k + 1]) // 3] = owner.get(int(original), -1)
+    part_of_tri = _part_of_tri(mesh, owner, len(tris))
     out = (props[:, :3].astype(np.float64), props[:, 3:5].astype(np.float64), tris, part_of_tri)
     return out + (props[:, 5:8].astype(np.float64),) if before else out
 

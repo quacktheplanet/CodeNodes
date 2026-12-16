@@ -1659,7 +1659,9 @@ function repeatHeader(rest, line) {
 // what a profile or path command is known by in the plan: its line, or its line and repeat rounds
 const opKey = (line, rounds) => (rounds.length ? `${line}@${rounds.join(".")}` : line);
 const lineOf = (key) => String(key).split("@")[0];
-const SOLID_WORDS = ["revolve", "extrude", "sweep", "loft", "surface", "displace", "relax", "drape", "translate", "rotate", "scale", "array", "smooth", "bevel", "at", "mirror"];
+const SOLID_WORDS = ["revolve", "extrude", "sweep", "loft", "surface", "displace", "relax", "drape", "translate", "rotate", "scale", "array", "smooth", "bevel", "at", "mirror", "color", "roughness", "metal"];
+// how a part looks; these change no geometry, so this build only checks them and moves on
+const LOOK_WORDS = ["color", "roughness", "metal"];
 const DETAIL_PRESETS = { draft: 0.003, normal: 0.001, fine: 0.0003 };
 const CLASSIC = { segments: 48, arc: 12, curve: 24, path: 32 };
 const DRAFT = { segments: 8, arc: 2, curve: 8, path: 8, round: 2, spline: 8, around: 8, along: 4 };
@@ -1999,6 +2001,13 @@ function buildPart(name, ops, scope, res = null, others = new Map()) {
     if (word === "path") { path = buildPath(rest, scope, res); continue; }
     const profile = profiles.length ? profiles[profiles.length - 1] : null;
     const [pos, named] = splitArgs(rest, KEYWORDS[word] || []);
+    if (LOOK_WORDS.includes(word)) {
+      if (pos.length !== (word === "color" ? 3 : 1) || pos.some((t) => !String(t).trim())) {
+        fail(line, word === "color" ? "color takes red, green and blue from 0 to 1: `color 0.8, 0.3, 0.1`"
+          : `${word} takes one number from 0 to 1: \`${word} 0.4\``);
+      }
+      continue;
+    }
     wrapLine(line, () => {
       if (word === "revolve") {
         if (!profile) fail(line, "revolve needs a profile above it");

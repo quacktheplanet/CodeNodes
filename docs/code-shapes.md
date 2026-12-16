@@ -23,7 +23,7 @@ suits lamps, bottles, columns, brackets, housings and anything turned or extrude
 
 - **The language, word by word:**
   [shape-language.md](../skills/codenodes/reference/shape-language.md).
-- **Examples:** ten `.shape` files in [`examples/shapes/`](../examples/shapes/).
+- **Examples:** eleven `.shape` files in [`examples/shapes/`](../examples/shapes/).
 
 ## Making a shape
 
@@ -39,9 +39,11 @@ leaves the last good model in place and shows the line that is wrong.
 
 ## What the Blender build adds
 
-- **Bevels.** `bevel` lines (on a part or under `finish`) are built here, and only here: the
-  standalone Code Shapes package skips them for now. A bevel rounds every sharp edge, or only the
-  edges its names pick: a corner named with `as lip`, a part's name, `cut` (the rims a subtract
+- **Bevels by Blender.** `bevel` lines (on a part or under `finish`) are built with Blender's own
+  bevel, which makes a rounded patch where three bevelled edges meet and can pick edges by `cap`
+  and by `as` names. (The standalone Code Shapes package builds bevels too, with booleans, but
+  not those two ways of picking.) A bevel rounds every sharp edge, or only the edges its names
+  pick: a corner named with `as lip`, a part's name, `cut` (the rims a subtract
   left), `join`, `cap`, `vertical`, `horizontal`, `top`, `bottom`, `convex`, `concave`.
 - **Booleans with Blender's exact solver**, and faces a boolean split but left flat are merged
   back into one.
@@ -121,5 +123,7 @@ objects, bevels) and `codenodes/shape_nodes.py` (Shape to Nodes), with their tes
   after a boolean; on tiny ones it could merge real detail.
 - **Big node trees.** Every displace, relax and drape adds a handful of nodes, so large shapes
   convert to large trees.
+- **`color`, `roughness` and `metal` are accepted but not applied.** The add-on builds the same
+  geometry and gives the object no material from them yet.
 - **Two copies of the noise.** Code Shapes and ExpressNode each define the same noise;
   `tests/test_noise_parity.py` holds them equal.

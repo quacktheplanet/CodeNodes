@@ -42,7 +42,8 @@ from .shapes.language import (CLASSIC, KEYWORDS, ShapeError, _build_profile, _gr
 PREFIX = "CS "
 PROFILE_WORDS = {"move", "line", "arc", "curve", "follow", "spline", "repeat", "close", "keep"}
 PART_WORDS = {"profile", "revolve", "extrude", "surface", "translate", "rotate", "scale", "at",
-              "mirror", "array", "smooth", "displace", "relax", "drape"}
+              "mirror", "array", "smooth", "displace", "relax", "drape", "color", "roughness", "metal"}
+LOOK_WORDS = {"color", "roughness", "metal"}     # how a part looks: no geometry, so nothing to build
 FINISH_WORDS = {"smooth", "bevel", "normals"}
 CONSTANTS = {"pi": math.pi, "tau": math.tau, "e": math.e}
 SHARP_ANGLE = 30.0          # degrees: the add-on re-marks sharp edges by this angle after building
@@ -1552,6 +1553,8 @@ def _part(g, ex, pname, ops, scope, res, distance, others=None):
             cloud, n = pn.cloud()
             closed = kp.closed
             kernel_profile = kp
+            continue
+        if word in LOOK_WORDS:
             continue
         positional, named = split_args(rest, KEYWORDS.get(word, ()))
         if word == "revolve":
