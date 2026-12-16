@@ -3,7 +3,8 @@
 Written 13 December 2026, after the overnight run through the roadmap. This page says what is
 built, how to land it, and everything that is still to do or could be better. It sits alongside
 [shape-nodes-gaps.md](shape-nodes-gaps.md), which keeps the detailed list for the Geometry Nodes
-converter. When something here is done, move it to *Built* or delete it.
+converter, and [design.md](design.md), which proposes the foundations to build next (provenance,
+UVs by construction, baking from code, a kernel that stands alone). When something here is done, move it to *Built* or delete it.
 
 ## Built
 
