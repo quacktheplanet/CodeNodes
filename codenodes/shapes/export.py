@@ -3,37 +3,46 @@
     from codeshapes import parse, export
     mesh = export.build(parse(source), {"height": 0.4})
     mesh.verts, mesh.polys, mesh.part_of_poly, mesh.part_names
-    export.write(mesh, "knob.obj")          # or .stl
+    export.write(mesh, "knob.obj")          # or .stl, or .glb
 
 `build` does what the live page does. When a part cuts another (subtract, intersect), every
 part is combined with Manifold into one closed solid. When no part cuts, the parts are kept as
 they are, side by side, so open parts such as a draped sheet survive.
 
 Shapes are written in metres. OBJ files keep metres and faces (quads and n-gons); STL files
-are triangles, in millimetres by default, because that is what slicers expect.
+are triangles, in millimetres by default, because that is what slicers expect. glTF files
+(.glb) are triangles in metres with normals, UVs and a material per part: the format game
+engines, web viewers and most 3D programs read.
 """
 
 from __future__ import annotations
 
+import json
+import math
 import os
 import struct
+import zlib
 
 import numpy as np
 
 from . import csg, solids
-from .expr import ExprError
+from .expr import ExprError, evaluate
 
 
 class Mesh:
     """Vertices, faces, and which part each face came from."""
 
-    def __init__(self, verts, polys, part_of_poly, part_names, combined, notes=()):
+    def __init__(self, verts, polys, part_of_poly, part_names, combined, notes=(), parts=None):
         self.verts = np.asarray(verts, np.float64).reshape(-1, 3)
         self.polys = [tuple(int(i) for i in p) for p in polys]
         self.part_of_poly = [int(w) for w in part_of_poly]
         self.part_names = list(part_names)
         self.combined = combined            # True when Manifold made one solid of the parts
         self.notes = list(notes)            # [(severity, message)] from the booleans
+        self._parts = parts                 # what it was built from, for `textured()`
+        self._textured = None
+        self._before = None                 # where each textured() point was before displacing
+        self._atlas = None
 
     def triangles(self):
         """(m, 3) vertex indices: every face triangulated."""
@@ -42,19 +51,53 @@ class Mesh:
             tris.extend(solids.triangulate(self.verts, list(poly)))
         return np.asarray(tris, np.int64).reshape(-1, 3)
 
+    def textured(self):
+        """The same surface as triangles with a UV on every vertex: (points (n, 3), uvs (n, 2),
+        tris (m, 3), part_of_tri (m,)). A point is repeated where its UVs differ (a seam, or an
+        edge between two surfaces). UVs go through booleans: a cut face carries the cutter's."""
+        if self._textured is None:
+            if self._parts is None:
+                raise ExprError("this mesh wasn't made by export.build, so its UVs aren't known")
+            if self.combined:
+                *self._textured, self._before = csg.combine_textured(self._parts, before=True)
+                self._textured = tuple(self._textured)
+            else:
+                points, uvs, tris, owner, before, start = [], [], [], [], [], 0
+                for k, part in enumerate(self._parts):
+                    props, t, _from, _to = csg.textured(part)
+                    points.append(props[:, :3]); uvs.append(props[:, 3:5]); before.append(props[:, 5:8])
+                    tris.append(t.astype(np.int64) + start); owner += [k] * len(t)
+                    start += len(props)
+                self._textured = (np.vstack(points).astype(np.float64), np.vstack(uvs).astype(np.float64),
+                                  np.vstack(tris), np.asarray(owner, np.int64))
+                self._before = np.vstack(before).astype(np.float64)
+        return self._textured
+
+    def atlas(self, margin=0.01):
+        """`textured()` with one UV layout for the whole shape: see `atlas`. Returns
+        (points, uvs, tris, part_of_tri, info)."""
+        key = float(margin)
+        if self._atlas is None or self._atlas[0] != key:
+            self._atlas = (key, atlas(*self.textured(), margin=margin))
+        return self._atlas[1]
+
     def __repr__(self):
         return f"Mesh({len(self.verts)} verts, {len(self.polys)} faces, {len(self.part_names)} parts)"
 
 
-def build(shape, values=None):
+def build(shape, values=None, displace="geometry", refine=0):
     """The shape at these slider values, as one Mesh. Raises ExprError (CsgError for a boolean
-    that can't be done) worded for whoever wrote the shape."""
-    parts = [p for p in shape.build_parts(values) if not p.solid.empty]
+    that can't be done) worded for whoever wrote the shape.
+
+    displace="map" builds a light version for `bake_normal_map`: every `displace` still moves
+    the vertices, so the outline is right, but its `refine` is cut down to `refine` (none by
+    default). The normal map then carries what the faces are too coarse to show."""
+    parts = [p for p in shape.build_parts(values, displace=displace, refine=refine) if not p.solid.empty]
     names = [p.name for p in parts]
     if any(p.mode != "add" for p in parts):
         result = csg.combine(parts)
         polys, owners = csg.polygons(result)
-        return Mesh(result.verts, polys, owners, names, True, result.notes)
+        return Mesh(result.verts, polys, owners, names, True, result.notes, parts)
     verts, polys, owners, start = [], [], [], 0
     for k, part in enumerate(parts):
         v = np.asarray(part.solid.verts, np.float64)
@@ -63,7 +106,7 @@ def build(shape, values=None):
             polys.append([start + int(i) for i in poly])
             owners.append(k)
         start += len(v)
-    return Mesh(np.vstack(verts) if verts else np.zeros((0, 3)), polys, owners, names, False)
+    return Mesh(np.vstack(verts) if verts else np.zeros((0, 3)), polys, owners, names, False, (), parts)
 
 
 def obj_text(mesh, y_up=True):
@@ -93,9 +136,406 @@ def stl_bytes(mesh, scale=1000.0):
     return b"Code Shapes".ljust(80, b" ") + struct.pack("<I", len(tris)) + record.tobytes()
 
 
-def write(mesh, path, scale=None):
-    """Write the mesh to `path`; the ending picks the format (.obj or .stl). `scale` multiplies
-    every coordinate: 1 for OBJ and 1000 for STL unless given. Returns the unit written."""
+SMOOTH_ANGLE = 30.0        # glTF normals: faces meeting at less than this shade as one surface
+DEFAULT_COLOR = (0.72, 0.7, 0.66)
+
+
+def smooth_normals(points, tris, angle=SMOOTH_ANGLE):
+    """A normal for every triangle corner, (m, 3, 3). Around each point, a corner's normal is
+    the area-weighted average of the faces there that turn less than `angle` degrees from its
+    own, so curved surfaces shade smooth and real edges stay crisp. Points that coincide count
+    as one, so a UV seam doesn't show."""
+    p = points[tris]
+    face = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])               # length = twice the area
+    length = np.linalg.norm(face, axis=1, keepdims=True)
+    unit = np.divide(face, length, out=np.zeros_like(face), where=length > 0)
+    _same, where = np.unique(np.round(points, 7), axis=0, return_inverse=True)
+    place = where.reshape(-1)[tris]                                      # (m, 3) welded point ids
+    around = {}                                                          # point -> its corners
+    for t in range(len(tris)):
+        for c in range(3):
+            around.setdefault(int(place[t, c]), []).append((t, c))
+    limit = math.cos(math.radians(angle))
+    out = np.zeros((len(tris), 3, 3))
+    for corners in around.values():
+        f = np.fromiter((t for t, _c in corners), np.int64, len(corners))
+        near = unit[f] @ unit[f].T >= limit                             # which faces count for which
+        summed = near.astype(np.float64) @ face[f]
+        norm = np.linalg.norm(summed, axis=1, keepdims=True)
+        summed = np.divide(summed, norm, out=unit[f].copy(), where=norm > 0)
+        for row, (t, c) in enumerate(corners):
+            out[t, c] = summed[row]
+    return out
+
+
+# ---- one UV layout for the whole shape ---------------------------------------------------
+# Every command gives its surfaces UVs of their own (around and along a revolve, across a
+# cap), each filling the 0 to 1 square. To paint or bake one texture for a whole shape, the
+# surfaces must share the square without overlapping, at one scale. The code already says what
+# the surfaces are, so nothing is unwrapped: each connected piece of UVs is a chart, each chart
+# is stretched to its real proportions, and the charts are packed side by side.
+
+def _charts(tris, owner):
+    """Which chart each triangle is in: triangles of one part joined across shared edges. A
+    vertex is a point with one UV, so a seam or a hard edge between two surfaces has no shared
+    edge and ends a chart. (Sharing one vertex is not enough: a cap and a wall can agree on a
+    corner's UV by chance.)"""
+    parent = list(range(len(tris)))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    seen = {}
+    for k, (t, who) in enumerate(zip(tris, owner)):
+        for i in range(3):
+            a, b = int(t[i]), int(t[(i + 1) % 3])
+            edge = (int(who), min(a, b), max(a, b))
+            if edge in seen:
+                parent[find(k)] = find(seen[edge])
+            else:
+                seen[edge] = k
+    roots = [find(k) for k in range(len(tris))]
+    names = {r: k for k, r in enumerate(dict.fromkeys(roots))}
+    return np.asarray([names[r] for r in roots], np.int64)
+
+
+def _true_scale(points, uvs, tris):
+    """(su, sv): how far one unit of u and of v really goes on this chart, as the best fit of
+    its triangle edges' lengths (length^2 = (su du)^2 + (sv dv)^2). None if the UVs are flat."""
+    a, b = tris[:, [0, 1, 2]].reshape(-1), tris[:, [1, 2, 0]].reshape(-1)
+    d = (uvs[b] - uvs[a]) ** 2
+    length = ((points[b] - points[a]) ** 2).sum(axis=1)
+    if float(d.sum()) < 1e-18:
+        return None
+    fit, *_ = np.linalg.lstsq(d, length, rcond=None)
+    if not np.isfinite(fit).all() or fit.min() <= 0:               # one direction unused: share the other's
+        both = float(length.sum() / d.sum())
+        fit = np.where(fit > 0, fit, both)
+    return math.sqrt(float(fit[0])), math.sqrt(float(fit[1]))
+
+
+def _flat(points):
+    """UVs for a chart that has none: its points laid flat on its own best plane, in metres."""
+    centred = points - points.mean(axis=0)
+    _u, _s, axes = np.linalg.svd(centred, full_matrices=False)
+    return centred @ axes[:2].T
+
+
+def _pack(sizes, margin):
+    """Lay boxes (w, h) out in rows inside a square: ([(x, y)], side). Tallest first, trying a
+    few row widths and keeping the smallest square."""
+    order = sorted(range(len(sizes)), key=lambda k: -sizes[k][1])
+    area = sum((w + margin) * (h + margin) for w, h in sizes)
+    widest = max(w for w, _h in sizes) + margin
+    best = None
+    for grow in (1.0, 1.05, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0, 2.5, 3.0):
+        row_width = max(widest, math.sqrt(area) * grow)
+        x = y = row = 0.0
+        spots = [None] * len(sizes)
+        for k in order:
+            w, h = sizes[k][0] + margin, sizes[k][1] + margin
+            if x > 0 and x + w > row_width + 1e-12:
+                x, y, row = 0.0, y + row, 0.0
+            spots[k] = (x + margin / 2, y + margin / 2)
+            x, row = x + w, max(row, h)
+        side = max(row_width, y + row)
+        if best is None or side < best[1]:
+            best = (spots, side)
+    return best
+
+
+def atlas(points, uvs, tris, owner, margin=0.01):
+    """One UV layout for the whole shape: (points, uvs, tris, owner, info). Each chart (a
+    connected piece of a part's UVs) is scaled to its real proportions, all at the same size,
+    and the charts are packed into the 0 to 1 square without overlapping, `margin` (a share of
+    the square) apart. Vertices are repeated where two charts met at one.
+
+    info: charts, texels_per_metre (how many square widths one metre covers), from (which of
+    the vertices given each new vertex is), fill (the share of the square in use) and stretch (how far edge lengths in UV are from the real ones, as
+    a root-mean-square share: 0 is none)."""
+    chart = _charts(tris, owner)
+    count = int(chart.max()) + 1 if len(chart) else 0
+    if not count:
+        return points, uvs, tris, owner, {"charts": 0, "texels_per_metre": 0.0, "fill": 0.0, "stretch": 0.0,
+                                           "from": np.arange(len(points))}
+    pieces = []                                   # (its triangles, their points, local triangles, flat UVs)
+    error = weight = 0.0
+    for c in range(count):
+        mine = np.nonzero(chart == c)[0]
+        used, local = np.unique(tris[mine], return_inverse=True)
+        local = local.reshape(-1, 3)
+        p, uv = points[used], uvs[used]
+        scale = _true_scale(p, uv, local)
+        flat = uv * scale if scale else _flat(p)
+        a, b = local[:, [0, 1, 2]].reshape(-1), local[:, [1, 2, 0]].reshape(-1)
+        real = np.linalg.norm(p[b] - p[a], axis=1)
+        drawn = np.linalg.norm(flat[b] - flat[a], axis=1)
+        error += float(((drawn - real) ** 2).sum())
+        weight += float((real ** 2).sum())
+        if np.ptp(flat[:, 1]) > np.ptp(flat[:, 0]):             # lay every chart on its side
+            flat = flat[:, ::-1]
+        pieces.append((mine, used, local, flat - flat.min(axis=0)))
+    span = math.sqrt(sum(float(np.prod(f.max(axis=0))) for _m, _p, _l, f in pieces)) or 1.0
+    cut = []                                      # a strip longer than the square is cut into lengths
+    for mine, came, local, flat in pieces:
+        lengths = int(math.ceil(float(flat[:, 0].max()) / span - 1e-9))
+        if lengths <= 1:
+            cut.append((mine, came, local, flat))
+            continue
+        middle = flat[local][:, :, 0].mean(axis=1)
+        which = np.minimum((middle / (float(flat[:, 0].max()) / lengths)).astype(int), lengths - 1)
+        for k in range(lengths):
+            rows = np.nonzero(which == k)[0]
+            if not len(rows):
+                continue
+            used, again = np.unique(local[rows], return_inverse=True)
+            cut.append((mine[rows], came[used], again.reshape(-1, 3), flat[used] - flat[used].min(axis=0)))
+    boxes = [(float(f[:, 0].max()), float(f[:, 1].max())) for _m, _p, _l, f in cut]
+    spots, side = _pack(boxes, margin * span)
+    source, new_uvs, new_tris, start = [], [], np.zeros_like(tris), 0
+    for (mine, came, local, flat), (x, y) in zip(cut, spots):
+        new_tris[mine] = local + start
+        source.append(came)
+        new_uvs.append((flat + (x, y)) / side)
+        start += len(came)
+    source = np.concatenate(source)
+    info = {"charts": len(cut), "texels_per_metre": 1.0 / side, "from": source,
+            "fill": sum(w * h for w, h in boxes) / (side * side),
+            "stretch": math.sqrt(error / weight) if weight else 0.0}
+    return points[source], np.vstack(new_uvs), new_tris, owner, info
+
+
+# ---- a normal map from the code ----------------------------------------------------------
+# A baker normally shoots rays from a low-poly mesh to find a high-poly one, and a cage steers
+# the rays. Here both come from the same code: the surface is the mesh, and the detail is the
+# `displace` maths, a height at every point in space. So for each texel: where is it on the
+# surface, how fast does the height change there along the texture's two directions, and that
+# slope is the normal. No second mesh, no rays, no cage.
+
+def tangents(points, uvs, tris, normals):
+    """A tangent for every triangle corner, (m, 3, 4): xyz points the way u grows, at right
+    angles to the corner's normal, and w is +1 or -1 so that cross(normal, tangent) * w points
+    the way v grows (up the image). This is glTF's TANGENT, and the frame a viewer works out
+    for itself when a file has none (MikkTSpace), so a baked map reads the same either way."""
+    p, uv = points[tris], uvs[tris]
+    e1, e2 = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
+    d1, d2 = uv[:, 1] - uv[:, 0], uv[:, 2] - uv[:, 0]
+    det = d1[:, 0] * d2[:, 1] - d2[:, 0] * d1[:, 1]
+    inv = 1.0 / np.where(np.abs(det) > 1e-30, det, 1.0)
+    along_u = (e1 * d2[:, 1:2] - e2 * d1[:, 1:2]) * inv[:, None]
+    along_v = (e2 * d1[:, 0:1] - e1 * d2[:, 0:1]) * inv[:, None]
+    sum_u, sum_v = np.zeros_like(points), np.zeros_like(points)
+    for corner in range(3):                                   # shared by the triangles round a vertex
+        np.add.at(sum_u, tris[:, corner], along_u)
+        np.add.at(sum_v, tris[:, corner], along_v)
+    t = sum_u[tris]
+    t = t - normals * (normals * t).sum(axis=-1, keepdims=True)
+    length = np.linalg.norm(t, axis=-1, keepdims=True)
+    spare = np.cross(normals, np.where(np.abs(normals[..., :1]) < 0.9, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))
+    t = np.where(length > 1e-20, t / np.where(length > 1e-20, length, 1.0), spare)
+    hand = np.sign((np.cross(normals, t) * sum_v[tris]).sum(axis=-1, keepdims=True))
+    return np.concatenate([t, np.where(hand == 0, 1.0, hand)], axis=-1)
+
+
+def _height(mesh, who, points):
+    """The displacement the code asks for at these points of part `who`, in metres."""
+    part = mesh._parts[who]
+    total = np.zeros(len(points))
+    for text, needed, scope in part.detail:
+        names = dict(scope)
+        names["x"], names["y"], names["z"] = points[:, 0], points[:, 1], points[:, 2]
+        for other in needed:
+            target = next(p.solid for p in mesh._parts if p.name == other)
+            names[f"_distance_{other}"] = solids.distance_to(points, target)
+        total = total + np.broadcast_to(np.asarray(evaluate(text, names), float), (len(points),))
+    return total
+
+
+def bake_normal_map(mesh, size=1024, spread=4):
+    """A tangent-space normal map, (size, size, 3) uint8, of what a light mesh (built with
+    displace="map") is too coarse to show of its `displace` commands. The mesh's vertices are
+    already displaced, so the outline is right; the map makes up the difference between the
+    mesh's own shading and the surface the code means. It is drawn in the mesh's `atlas()`
+    layout, for the tangents `tangents()` gives, which is what `gltf_bytes` writes.
+    `spread` texels of each chart's edge colour are painted past the edge, so filtering
+    doesn't pull in the background."""
+    if mesh._parts is None or not any(p.detail for p in mesh._parts):
+        raise ExprError("nothing to bake: build the mesh with displace=\"map\" from a shape that has a `displace`")
+    size = int(size)
+    if not 16 <= size <= 8192:
+        raise ExprError("a normal map is between 16 and 8192 texels across")
+    points, uvs, tris, owner, info = mesh.atlas()
+    normals = smooth_normals(points, tris)
+    tangent = tangents(points, uvs, tris, normals)
+    rows, cols, which, weights = [], [], [], []
+    px = np.stack([uvs[:, 0] * size, (1.0 - uvs[:, 1]) * size], axis=1)
+    for k, t in enumerate(tris):
+        a, b, c = px[t]
+        area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        if abs(area) < 1e-12:
+            continue
+        lo = np.floor(np.minimum(np.minimum(a, b), c) - 0.5).astype(int).clip(0, size - 1)
+        hi = np.ceil(np.maximum(np.maximum(a, b), c) + 0.5).astype(int).clip(0, size)
+        ys, xs = np.mgrid[lo[1]:hi[1], lo[0]:hi[0]]
+        qx, qy = xs + 0.5, ys + 0.5
+        w0 = ((b[0] - qx) * (c[1] - qy) - (b[1] - qy) * (c[0] - qx)) / area
+        w1 = ((c[0] - qx) * (a[1] - qy) - (c[1] - qy) * (a[0] - qx)) / area
+        w2 = 1.0 - w0 - w1
+        inside = (w0 >= -1e-9) & (w1 >= -1e-9) & (w2 >= -1e-9)
+        if inside.any():
+            rows.append(ys[inside]); cols.append(xs[inside])
+            which.append(np.full(int(inside.sum()), k))
+            weights.append(np.stack([w0[inside], w1[inside], w2[inside]], axis=1))
+    image = np.zeros((size, size, 3), np.uint8)
+    image[:] = (128, 128, 255)
+    done = np.zeros((size, size), bool)
+    if rows:
+        rows, cols, which = np.concatenate(rows), np.concatenate(cols), np.concatenate(which)
+        weights = np.concatenate(weights)[:, :, None]
+        unit = lambda v: v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-30)
+        n = unit((normals[which] * weights).sum(axis=1))
+        t = (tangent[which][:, :, :3] * weights).sum(axis=1)
+        t = unit(t - n * (n * t).sum(axis=1, keepdims=True))
+        b = np.cross(n, t) * tangent[which][:, 0, 3:4]
+        # The surface the code means: each point of the mesh before displacing, moved along the
+        # normal there by the height at that point. Its normal leans against the height's slope.
+        before = mesh._before[info["from"]]
+        before_normals = smooth_normals(before, tris)
+        q = (before[tris[which]] * weights).sum(axis=1)
+        n0 = unit((before_normals[which] * weights).sum(axis=1))
+        side_a = unit(np.cross(n0, np.where(np.abs(n0[:, :1]) < 0.9, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])))
+        side_b = np.cross(n0, side_a)
+        step = 0.5 / (info["texels_per_metre"] * size)                 # half a texel, in metres
+        meant = n0.copy()
+        for who in sorted(set(owner[which].tolist())):
+            if not mesh._parts[who].detail:
+                continue
+            m = owner[which] == who
+            da = (_height(mesh, who, q[m] + step * side_a[m]) - _height(mesh, who, q[m] - step * side_a[m])) / (2 * step)
+            db = (_height(mesh, who, q[m] + step * side_b[m]) - _height(mesh, who, q[m] - step * side_b[m])) / (2 * step)
+            meant[m] = unit(n0[m] - da[:, None] * side_a[m] - db[:, None] * side_b[m])
+        # ...written down as seen from the mesh that is there: its own normal, and the texture's
+        # two directions. Where the mesh already leans the right way, the map has little to add.
+        bent = np.stack([(meant * t).sum(axis=1), (meant * b).sum(axis=1), (meant * n).sum(axis=1)], axis=1)
+        bent[:, 2] = np.maximum(bent[:, 2], 0.05)
+        bent = unit(bent)
+        image[rows, cols] = np.clip(np.round((bent * 0.5 + 0.5) * 255), 0, 255).astype(np.uint8)
+        done[rows, cols] = True
+    for _ in range(int(spread)):                                        # grow each chart by a texel
+        grown, painted = image.copy(), done.copy()
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+            src = np.roll(done, (dy, dx), axis=(0, 1))
+            if dy == 1: src[0, :] = False
+            if dy == -1: src[-1, :] = False
+            if dx == 1: src[:, 0] = False
+            if dx == -1: src[:, -1] = False
+            take = src & ~painted
+            grown[take] = np.roll(image, (dy, dx), axis=(0, 1))[take]
+            painted |= take
+        image, done = grown, painted
+    return image
+
+
+def png_bytes(image):
+    """An (h, w, 3) uint8 picture as a PNG file."""
+    image = np.ascontiguousarray(image, np.uint8)
+    h, w = image.shape[:2]
+    raw = np.concatenate([np.zeros((h, 1), np.uint8), image.reshape(h, w * 3)], axis=1).tobytes()
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness=0.0, uv="atlas",
+               normal_map=None):
+    """Binary glTF 2.0 (.glb): one mesh, a primitive and a material per part, with positions,
+    normals and UVs. Metres, Y up (glTF's convention; shapes are written Z up). `colors` is
+    {part name: (r, g, b)}, linear 0-1; other parts get `color`. `uv` is "atlas" (one layout for
+    the whole shape: nothing overlaps, everything at one scale; see `atlas`) or "surface" (each
+    surface fills the 0 to 1 square, as the commands made them). `normal_map` is a picture from
+    `bake_normal_map`; it is stored in the file and used by every material."""
+    if uv not in ("atlas", "surface"):
+        raise ExprError(f"uv is 'atlas' or 'surface', not {uv!r}")
+    if normal_map is not None and uv != "atlas":
+        raise ExprError("a normal map is drawn in the atlas layout: leave uv as 'atlas'")
+    points, uvs, tris, owner = mesh.atlas()[:4] if uv == "atlas" else mesh.textured()
+    normals = smooth_normals(points, tris)
+    tangent = tangents(points, uvs, tris, normals) if normal_map is not None else None
+    y_up = lambda a: np.stack([a[..., 0], a[..., 2], -a[..., 1]], axis=-1)
+    chunks, views, accessors, primitives, materials = [], [], [], [], []
+    offset = 0
+
+    def add(array, kind, target, bounds=False):
+        nonlocal offset
+        data = np.ascontiguousarray(array).tobytes()
+        pad = (-len(data)) % 4
+        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(data), "target": target})
+        entry = {"bufferView": len(views) - 1, "componentType": 5126 if array.dtype == np.float32 else 5125,
+                 "count": len(array), "type": kind}
+        if bounds:
+            entry["min"], entry["max"] = array.min(axis=0).tolist(), array.max(axis=0).tolist()
+        accessors.append(entry)
+        chunks.append(data + b"\0" * pad)
+        offset += len(data) + pad
+        return len(accessors) - 1
+
+    for who in sorted(set(owner.tolist())):
+        mine = tris[owner == who]
+        n = normals[owner == who]
+        # a glTF vertex is a point, a UV and a normal: split where the normal differs
+        keys = np.concatenate([mine.reshape(-1, 1).astype(np.float64), np.round(n.reshape(-1, 3), 5)], axis=1)
+        _unique, first, index = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+        source = mine.reshape(-1)[first]
+        name = mesh.part_names[who] if 0 <= who < len(mesh.part_names) else "shape"
+        rgb = (colors or {}).get(name, color)
+        materials.append({"name": name, "doubleSided": not mesh.combined,
+                          "pbrMetallicRoughness": {"baseColorFactor": [float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0],
+                                                   "roughnessFactor": float(roughness), "metallicFactor": float(metalness)}})
+        if normal_map is not None:
+            materials[-1]["normalTexture"] = {"index": 0}
+        texcoord = uvs[source].copy()
+        texcoord[:, 1] = 1.0 - texcoord[:, 1]                           # glTF's V runs down the image
+        primitives.append({"attributes": {
+            "POSITION": add(y_up(points[source]).astype(np.float32), "VEC3", 34962, bounds=True),
+            "NORMAL": add(y_up(n.reshape(-1, 3)[first]).astype(np.float32), "VEC3", 34962),
+            "TEXCOORD_0": add(texcoord.astype(np.float32), "VEC2", 34962)},
+            "indices": add(index.reshape(-1).astype(np.uint32), "SCALAR", 34963),
+            "material": len(materials) - 1})
+        if tangent is not None:
+            mine_t = tangent[owner == who].reshape(-1, 4)[first]
+            turned = np.concatenate([y_up(mine_t[:, :3]), mine_t[:, 3:]], axis=1)
+            primitives[-1]["attributes"]["TANGENT"] = add(turned.astype(np.float32), "VEC4", 34962)
+    document = {"asset": {"version": "2.0", "generator": "Code Shapes"}, "scene": 0, "scenes": [{"nodes": [0]}],
+                "nodes": [{"mesh": 0, "name": "shape"}], "meshes": [{"name": "shape", "primitives": primitives}],
+                "materials": materials, "accessors": accessors, "bufferViews": views,
+                "buffers": [{"byteLength": offset}]}
+    if normal_map is not None:
+        picture = png_bytes(normal_map)
+        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(picture)})
+        chunks.append(picture + b"\0" * ((-len(picture)) % 4))
+        offset += len(chunks[-1])
+        document["buffers"][0]["byteLength"] = offset
+        document["images"] = [{"bufferView": len(views) - 1, "mimeType": "image/png", "name": "normal"}]
+        document["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}]
+        document["textures"] = [{"source": 0, "sampler": 0}]
+    text = json.dumps(document, separators=(",", ":")).encode("utf-8")
+    text += b" " * ((-len(text)) % 4)
+    binary = b"".join(chunks)
+    return (struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(text) + 8 + len(binary))
+            + struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
+
+
+def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None):
+    """Write the mesh to `path`; the ending picks the format (.obj, .stl or .glb). `scale`
+    multiplies every coordinate: 1 for OBJ and 1000 for STL unless given (glTF is always
+    metres). `colors` is {part name: (r, g, b)} and `uv` is "atlas" or "surface", both for glTF.
+    Returns the unit written."""
     ending = os.path.splitext(str(path))[1].lower()
     if ending == ".obj":
         if scale not in (None, 1, 1.0):
@@ -107,4 +547,10 @@ def write(mesh, path, scale=None):
         with open(path, "wb") as fh:
             fh.write(stl_bytes(mesh, 1000.0 if scale is None else scale))
         return "millimetres" if scale in (None, 1000, 1000.0) else f"metres × {scale:g}"
-    raise ExprError(f"don't know how to write '{ending or path}': use .obj or .stl")
+    if ending == ".glb":
+        if scale not in (None, 1, 1.0):
+            raise ExprError("glTF is always in metres: leave --scale out")
+        with open(path, "wb") as fh:
+            fh.write(gltf_bytes(mesh, colors, uv=uv, normal_map=normal_map))
+        return "metres"
+    raise ExprError(f"don't know how to write '{ending or path}': use .obj, .stl or .glb")

@@ -7,7 +7,7 @@ relax, drape). Sliders are part of the text, so one file is a whole family of mo
     from codeshapes import parse, export
     shape = parse(open("knob.shape").read())
     mesh = export.build(shape, {"height": 0.03})      # booleans included
-    export.write(mesh, "knob.stl")
+    export.write(mesh, "knob.stl")                    # or .obj, or .glb with UVs
 
     from codeshapes import page
     page.shape_page("knob.html", source)              # a live page with sliders
@@ -24,7 +24,7 @@ from .language import KEYWORDS, SELECTORS, TEMPLATE, Part, Shape, ShapeError, pa
 from .solids import (MAX_FACES, Path, Profile, Solid, array, extrude, join, loft, mirror, place,
                      revolve, shell, sweep, transform)
 
-__version__ = "0.1.0"
+__version__ = "0.4.0"
 
 __all__ = ["parse", "Shape", "Part", "ShapeError", "ExprError", "evaluate", "TEMPLATE",
            "KEYWORDS", "SELECTORS", "split_args", "Profile", "Path", "Solid", "revolve", "extrude",

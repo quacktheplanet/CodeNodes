@@ -1,6 +1,7 @@
 """The command line.
 
-    codeshapes build knob.shape -o knob.stl --set dia=0.04
+    codeshapes build knob.shape -o knob.stl --set dia=0.04      (.stl, .obj or .glb)
+    codeshapes build stone.shape -o stone.glb --bake 2048       (displace as a normal map)
     codeshapes page  knob.shape gear.shape -o models.html
     codeshapes check knob.shape
 
@@ -56,10 +57,27 @@ def _mesh_line(mesh):
 def cmd_build(args):
     _title, _sub, source = read(args.file)
     shape = parse(source)
-    mesh = export.build(shape, slider_values(shape, args.set))
     out = args.output or os.path.splitext(args.file)[0] + ".obj"
-    unit = export.write(mesh, out, args.scale)
+    picture = None
+    if args.bake:
+        if not out.lower().endswith(".glb") or args.uv != "atlas":
+            raise ExprError("--bake draws a normal map into a .glb file's own UV layout: "
+                            "write to a .glb and leave --uv out")
+        mesh = export.build(shape, slider_values(shape, args.set), displace="map", refine=args.refine)
+        picture = export.bake_normal_map(mesh, args.bake)
+    else:
+        mesh = export.build(shape, slider_values(shape, args.set))
+    unit = export.write(mesh, out, args.scale, uv=args.uv, normal_map=picture)
     print(_mesh_line(mesh))
+    if picture is not None:
+        print(f"normal map: {args.bake} x {args.bake}, carrying what the lighter mesh can't show of each `displace`")
+    if out.lower().endswith(".glb") and args.uv == "atlas":
+        info = mesh.atlas()[4]
+        print(f"UVs: {info['charts']} charts in one layout, {info['fill'] * 100:.0f}% of the square used, "
+              f"{info['stretch'] * 100:.1f}% stretch")
+        if info["stretch"] > 0.1:
+            print("note: some surfaces are stretched in the UV layout (round or strongly tapered ones are); "
+                  "a texture will look uneven there")
     for severity, message in mesh.notes:
         print(f"{severity}: {message}")
     if shape.finish_options().get("bevel") or any(p.bevels for p in shape.build_parts()):
@@ -102,11 +120,21 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="codeshapes", description="Build 3D models from Code Shapes text.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    b = sub.add_parser("build", help="build a shape and write it as .obj or .stl")
+    b = sub.add_parser("build", help="build a shape and write it as .obj, .stl or .glb")
     b.add_argument("file", help="a .shape file")
-    b.add_argument("-o", "--output", help="where to write (.obj or .stl); default: next to the file, as .obj")
+    b.add_argument("-o", "--output", help="where to write (.obj, .stl or .glb); default: next to the file, as .obj")
     b.add_argument("--set", action="append", metavar="NAME=VALUE", help="a slider value; repeat for more")
-    b.add_argument("--scale", type=float, help="multiply every coordinate (default: 1 for .obj, 1000 for .stl)")
+    b.add_argument("--scale", type=float, help="multiply every coordinate (default: 1 for .obj, 1000 for .stl; not for .glb)")
+    b.add_argument("--uv", choices=("atlas", "surface"), default="atlas",
+                   help="for .glb: one UV layout for the whole shape (atlas, the default), or every "
+                        "surface filling the whole UV square (surface)")
+    b.add_argument("--bake", type=int, nargs="?", const=1024, default=0, metavar="SIZE",
+                   help="for .glb: build a lighter mesh (each `displace` without its `refine`) and bake "
+                        "the detail it can't show into a normal map SIZE texels across (1024 if no "
+                        "size is given)")
+    b.add_argument("--refine", type=int, default=0, metavar="K",
+                   help="with --bake: keep up to K levels of a displace's `refine` in the mesh, for a "
+                        "closer outline at the cost of more faces (default 0)")
     b.set_defaults(run=cmd_build)
 
     p = sub.add_parser("page", help="write a live web page with sliders and an editor")
