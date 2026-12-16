@@ -79,7 +79,7 @@ def simulate_object(obj):
         state = cached.read(limit, values, attrs, (scene.frame_current - scene.frame_start) / fps,
                             scene.frame_current)
         st = {"count": len(state["position"]), "steps": 0, "sim_s": time.perf_counter() - t0,
-              "frame": scene.frame_current}
+              "frame": scene.frame_current, "cached": True}
     else:
         state, st = particles.simulate(obj.name, comp.source, s.count, scene.frame_current, scene.frame_start,
                                        fps, values, s.substeps, s.stagger, s.prewarm, emitter, limit, attrs)
@@ -247,7 +247,8 @@ def rebuild(obj):
             state, st = simulate_object(obj)
             s.last_error = ""
             s.stats = (f"{st['count']:,} particles · frame {st['frame']} · "
-                       f"{st['steps']} step{'s' if st['steps'] != 1 else ''} · "
+                       + ("from the cache · " if st.get("cached") else
+                          f"{st['steps']} step{'s' if st['steps'] != 1 else ''} simulated · ") +
                        f"made real in {(time.perf_counter() - t_make) * 1000:.0f} ms")
             return ""
         result, st = compute_object(obj)

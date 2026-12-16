@@ -129,6 +129,9 @@ def main():
     if not hasattr(__import__("gpu"), "init"):
         print(f"SKIP: Blender {bpy.app.version_string} has no GPU in background mode (needs 5.2)", flush=True)
         return
+    if not bpy.app.binary_path:
+        print("SKIPPED: this checks Blender's command line, and the bpy module has no Blender executable", flush=True)
+        return
     codenodes.register()
     check(gpu_guard.available(), f"background Blender has the GPU ({gpu_guard._init['error'] or 'gpu.init()'})")
     build_scene()

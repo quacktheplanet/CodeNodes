@@ -70,16 +70,30 @@ def help(kind=None):
         "volume": ("Define `float density(vec3 p)` — 0 empty, ~1 thick. Fall to 0 before the edge "
                    "of the bounds or you get a visible box. Emission must be driven by the density "
                    "attribute, or the whole box glows."),
+        "deform": ("A code node only (code_node(\"deform\", ...)): define `void deform(inout Vertex v)`, run on "
+                   "every vertex of the mesh wired into the node's Mesh input. Vertex has position, normal, "
+                   "color (vec4), value and index. To Geometry keeps the mesh's faces with the new positions "
+                   "and `color` / `value` attributes. Nodes to Code exports it live."),
+        "stage": ("A step added to a chain of code nodes with code_stage(object, template=...): "
+                  "`void behave(inout Particle p, float dt)`, `void born(inout Particle p)` or `vec4 look(Particle p)` "
+                  "for particles, `vec3 warp(vec3 q)` for particles or meshes, `void deform(inout Vertex v)` "
+                  "for meshes, or only functions for other nodes (`// @out func`). Its code declares its own "
+                  "sockets (`// @in float|int|color|func ...`, `// @out func|attr ...`)."),
     }
     helpers = [line.split("{")[0].strip() for line in sdf_code.PRELUDE.splitlines()
                if line.startswith(("float ", "vec3 "))]
     helpers += [line.split("{")[0].strip() for line in particles.PARTICLE_PRELUDE.splitlines()
                 if line.startswith(("float ", "vec3 "))]
+    from . import gn_link
     templates = {"mesh": sdf_code.TEMPLATE, "particles": particles.TEMPLATE,
-                 "volume": volume.TEMPLATE, "shape": shapes.TEMPLATE}
+                 "volume": volume.TEMPLATE, "shape": shapes.TEMPLATE,
+                 "deform": gn_link.template('DEFORM'), "stage": gn_link.template('STAGE')}
+    names = {k.lower(): sorted(v) for k, v in gn_link.TEMPLATES.items() if v}
     return {
         "kinds": list(KINDS),
+        "code_node_kinds": ["mesh", "shape", "particles", "deform", "stage"],
         "how": guides if kind is None else {kind: guides.get(kind, "unknown kind")},
+        "template_names": names,
         "helpers": helpers,
         "shape_language": {
             "statements": ["param", "let", "detail", "part", "profile", "path", "finish"],
@@ -143,7 +157,20 @@ def _code_object(name, kind=None):
 
 
 def set_params(name, **values):
+    """Change an object's code sliders by name. For particles, point_size sets how big each point
+    renders (metres; the made-real points' radius)."""
     src = _code_object(name)
+    size = values.pop("point_size", values.pop("point_radius", None))
+    if size is not None:
+        target = src or bpy.data.objects.get(name)
+        if target is None or getattr(target, "codenodes", None) is None or target.codenodes.kind != 'PARTICLES':
+            return {"ok": False, "error": f"point_size is for particles, and '{name}' isn't a particles object"}
+        target.codenodes.point_radius = max(0.0, float(size))
+        if not values:
+            from . import live
+            err = live.rebuild(target)
+            return {"ok": not err, "error": err or None, "point_size": target.codenodes.point_radius,
+                    "stats": target.codenodes.stats}
     return api.set_params(src.name if src is not None else name, **values)
 
 
@@ -231,7 +258,8 @@ def look_at(target, distance=None, azimuth=35.0, elevation=22.0, lens=50.0):
 
 
 def light(style="studio", strength=1.0):
-    """A lighting setup that photographs well. Renders come out black without one."""
+    """A lighting setup that photographs well. Renders come out black without one. Replaces
+    the lights it made before; lights of the scene's own stay, and the answer names them."""
     s = bpy.context.scene
     for obj in [o for o in s.objects if o.type == 'LIGHT' and o.name.startswith("CN ")]:
         bpy.data.objects.remove(obj, do_unlink=True)
@@ -260,9 +288,10 @@ def light(style="studio", strength=1.0):
         add("Fill", 'AREA', (-5, -3, 1.5), 250, size=6, colour=(0.8, 0.86, 1.0))
         add("Rim", 'AREA', (0, 5, 3.5), 500, colour=(1.0, 0.92, 0.85))
     elif style == "dark":
-        bg.inputs[0].default_value = (0.006, 0.006, 0.02, 1)
+        # night: a near-black sky and one small cool key, so shapes read and the rest falls away
+        bg.inputs[0].default_value = (0.004, 0.004, 0.012, 1)
         bg.inputs[1].default_value = 1.0
-        add("Key", 'AREA', (4, -4, 3), 700, colour=(0.85, 0.9, 1.0))
+        add("Key", 'AREA', (4, -4, 3), 300, size=1.5, colour=(0.8, 0.88, 1.0))
     elif style == "flat":
         bg.inputs[0].default_value = (0.5, 0.5, 0.52, 1)
         bg.inputs[1].default_value = 1.0
@@ -279,7 +308,13 @@ def light(style="studio", strength=1.0):
         obj.rotation_euler = (math.radians(52), 0.0, math.radians(-38))
     else:
         return {"ok": False, "error": "style must be 'studio', 'dark', 'flat' or 'outdoor'"}
-    return {"ok": True, "style": style}
+    out = {"ok": True, "style": style}
+    others = [o.name for o in s.objects if o.type == 'LIGHT' and not o.name.startswith("CN ")]
+    if others:
+        out["other_lights"] = others
+        out["note"] = (f"the scene has other lights too ({', '.join(others)}), which still shine: "
+                       "remove them for this style alone")
+    return out
 
 
 def collect(name, objects, parent=None, keep_in_scene=False):
@@ -855,7 +890,7 @@ def code_node(kind="mesh", code=None, template=None, name=None, object=None, val
         real = next((n for n in tree.nodes if n.type == 'GROUP' and n.node_tree is not None
                      and gn_link.is_make_real(n.node_tree)), None)
     stages = [n for t, n in gn_link.host_code_nodes(obj) if t == tree and n != node]
-    problems = []
+    problems, notes = [], []
     for key, value in (values or {}).items():
         sock = node.inputs.get(key)
         if sock is None and real is not None:
@@ -878,25 +913,56 @@ def code_node(kind="mesh", code=None, template=None, name=None, object=None, val
                          and not s.name.startswith("✎")]
             problems.append(f"no input '{key}' (it has: {', '.join(have)})")
             continue
+        if sock.type == 'GEOMETRY':
+            # geometry comes in through a wire: an object's name wires that object in
+            feed = bpy.data.objects.get(value) if isinstance(value, str) else None
+            if feed is None:
+                problems.append(f"'{key}' takes geometry, wired in: give the name of an object to use as it")
+                continue
+            if feed == obj:
+                problems.append(f"'{key}' can't take '{value}': that is the object the node is on")
+                continue
+            info = tree.nodes.new("GeometryNodeObjectInfo")
+            info.transform_space = 'RELATIVE'
+            info.inputs["Object"].default_value = feed
+            info.location = (sock.node.location.x - 220, sock.node.location.y - 160)
+            for link in [l for l in tree.links if l.to_socket == sock]:
+                tree.links.remove(link)
+            tree.links.new(info.outputs["Geometry"], sock)
+            wired = f"'{value}' is wired into '{key}' (Object Info, as it sits in the scene)"
+            if not feed.hide_render or not feed.hide_get():
+                wired += f"; '{value}' itself still shows too: hide it if only the result should"
+            notes.append(wired)
+            continue
         try:
             if sock.bl_idname == "NodeSocketObject" and isinstance(value, str):
                 value = bpy.data.objects.get(value)
             sock.default_value = value
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, AttributeError) as exc:
             problems.append(f"{key}: {exc}")
     if values:
         gn_link.sync()
         err = live.rebuild(src) or err
     s = src.codenodes
+    from . import gn_sockets
+    try:                                         # the header says what the code did just now, not last time
+        gn_sockets.update_status(node.node_tree, src, [node])
+    except Exception:
+        pass
     result = {"ok": not err and not problems, "object": obj.name, "tree": tree.name,
               "node": node.node_tree.name, "source": src.name, "kind": s.kind.lower(),
               "inputs": {sock.name: _plain(getattr(sock, "default_value", None)) for sock in node.inputs},
               "status": node.label, "stats": s.stats}
     if real is not None:
         result["make_real"] = {sock.name: _plain(getattr(sock, "default_value", None)) for sock in real.inputs}
-    elif s.kind in gn_link.GPU_KINDS:
+    elif s.kind in gn_link.GPU_KINDS and not any(n.type == 'GROUP' and n.node_tree is not None
+                                                 and gn_link.is_make_real(n.node_tree) for n in tree.nodes):
         result["note"] = ("drawn live on the GPU only; call again with make_real on a new object, or add a To "
                           "Geometry node after it, to get real geometry")
+    if "⚠" in (s.stats or ""):                 # a shape's checks: a part that floats free, a cut that cuts nothing
+        result["warning"] = s.stats.split("⚠", 1)[1].strip()
+    if notes:
+        result["note"] = "; ".join(notes + ([result["note"]] if result.get("note") else []))
     if err or problems:
         result["error"] = "; ".join([e for e in (err,) if e] + problems)
     return result
@@ -1202,6 +1268,87 @@ def nodes_to_code(path, object=None, group=None, modifier=None, gpu=True, page=T
         report["serve"] = "serve the folder (python -m http.server) and open the page"
     import json
     return json.loads(json.dumps(report, default=str))
+
+
+def _surface(name):
+    """((BVH tree in world space, a height above it), error) for what an object draws: its evaluated
+    mesh, nodes included."""
+    from mathutils.bvhtree import BVHTree
+    obj = bpy.data.objects.get(name or "")
+    if obj is None:
+        return None, f"there is no object called '{name}'"
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    evaluated = obj.evaluated_get(depsgraph)
+    try:
+        mesh = evaluated.to_mesh()
+    except RuntimeError:
+        mesh = None
+    if mesh is None or not len(mesh.polygons):
+        if mesh is not None:
+            evaluated.to_mesh_clear()
+        return None, f"'{name}' has no surface to stand on (no faces)"
+    world = obj.matrix_world
+    verts = [world @ v.co for v in mesh.vertices]
+    polys = [list(p.vertices) for p in mesh.polygons]
+    evaluated.to_mesh_clear()
+    # (tree, height just above it): a ray from far away loses precision (single floats)
+    return (BVHTree.FromPolygons(verts, polys), max(v.z for v in verts) + 1.0), None
+
+
+def ground(object, x, y):
+    """The height of an object's surface (a terrain, a floor) at world x, y, looking straight
+    down from above it: {"z", "normal"}, or hit False when nothing is below that point."""
+    from mathutils import Vector
+    found, err = _surface(object)
+    if found is None:
+        return {"ok": False, "error": err}
+    tree, top = found
+    hit = tree.ray_cast(Vector((float(x), float(y), top)), Vector((0.0, 0.0, -1.0)))
+    if hit[0] is None:
+        return {"ok": True, "hit": False, "x": x, "y": y,
+                "note": f"nothing of '{object}' is below ({x}, {y}); measure() gives its size and centre"}
+    return {"ok": True, "hit": True, "x": x, "y": y, "z": round(hit[0].z, 5),
+            "normal": [round(c, 4) for c in hit[1].normalized()]}
+
+
+def place(object, location=None, rotation=None, scale=None, on=None):
+    """Move, turn or scale an object (the whole object, with everything its nodes make).
+
+    location [x, y, z] in metres; rotation [x, y, z] in degrees; scale a number or [x, y, z].
+    on: another object (a terrain) to stand it on: its x and y stay (or come from location) and
+    its z becomes that surface's height there, so the object's origin sits on the ground. An
+    object built from z = 0 up (a code shape, a tree) then stands on it.
+    """
+    obj = bpy.data.objects.get(object or "")
+    if obj is None:
+        return {"ok": False, "error": f"there is no object called '{object}'"}
+    if location is not None:
+        loc = list(location)
+        if len(loc) == 2:
+            loc.append(obj.location.z)
+        obj.location = [float(v) for v in loc[:3]]
+    if rotation is not None:
+        obj.rotation_mode = 'XYZ'
+        obj.rotation_euler = [math.radians(float(v)) for v in list(rotation)[:3]]
+    if scale is not None:
+        obj.scale = [float(scale)] * 3 if isinstance(scale, (int, float)) else [float(v) for v in list(scale)[:3]]
+    out = {"ok": True, "object": obj.name}
+    if on:
+        if on == obj.name:
+            return {"ok": False, "error": "an object can't stand on itself"}
+        below = ground(on, obj.location.x, obj.location.y)
+        if not below.get("ok"):
+            return below
+        if not below.get("hit"):
+            return {"ok": False, "error": f"'{on}' isn't below ({obj.location.x:.3g}, {obj.location.y:.3g}): "
+                                          "give a location over it"}
+        obj.location.z = below["z"]
+        out["ground"] = below["z"]
+    bpy.context.view_layer.update()
+    out.update(location=[round(v, 4) for v in obj.location],
+               rotation=[round(math.degrees(v), 3) for v in obj.rotation_euler],
+               scale=[round(v, 4) for v in obj.scale])
+    return out
 
 
 def measure(obj):

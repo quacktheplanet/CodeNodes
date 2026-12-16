@@ -124,6 +124,11 @@ def run():
 
 def main():
     codenodes.register()
+    import importlib.util
+    if importlib.util.find_spec("openvdb") is None:     # the pip bpy module ships without it
+        print("SKIPPED: this Blender has no OpenVDB module, so volumes can't be written here", flush=True)
+        bpy.app.timers.register(lambda: bpy.ops.wm.quit_blender() and None, first_interval=0.1)
+        return
 
     def tick():
         try:

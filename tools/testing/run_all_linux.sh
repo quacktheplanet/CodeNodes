@@ -33,7 +33,7 @@ GPU_BACKGROUND="test_cli_render test_uses test_groups test_webgl"      # plain -
 WINDOW_ONLY="test_gpu_nodes test_modular test_graph_chains test_live_preview test_render_f12 test_explode_ui"
 
 want() { [ ${#ONLY[@]} -eq 0 ] && return 0; for o in "${ONLY[@]}"; do [ "$o" = "$1" ] && return 0; done; return 1; }
-result() { grep -aiE "ALL [0-9]+ CHECKS|^FAIL|checks passed" "$1" | head -2 | tr '\n' ' '; }
+result() { grep -aiE "ALL [0-9]+ CHECKS|^FAIL|checks passed|^SKIPPED" "$1" | head -2 | tr '\n' ' '; }
 
 for s in $PLAIN; do
     want "$s" && [ -f "$T/$s.py" ] || continue

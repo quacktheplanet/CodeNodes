@@ -19,6 +19,7 @@ import numpy as np
 
 from .shapes import ShapeError, parse, solids
 from .shapes import report as shape_report
+from . import shape_contact
 
 TAG_PREFIX = "cn_tag_"
 PART_ATTR = "cn_part"
@@ -570,7 +571,7 @@ def build_into(me, source, values=None, smooth=True, report=None):
     t_kernel = time.perf_counter() - t0
     if options.get("smooth"):
         smooth = True
-    notes = list(shape_report.lint_parts(parts))
+    notes = shape_contact.refine(parts, list(shape_report.lint_parts(parts)))
     notes += [("info", f"line {ln}: {msg}") for ln, msg in shape.info.get("notes", [])]
     part_modes = {i: p.mode for i, p in enumerate(parts)}
     part_names = {}

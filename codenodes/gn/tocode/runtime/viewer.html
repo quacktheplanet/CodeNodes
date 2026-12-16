@@ -105,7 +105,9 @@ for (const input of asset.inputs) {
     const d = Number(input.default) || 0, wide = (v) => v === undefined || Math.abs(v) > 1e6;
     control.type = "range";
     control.min = wide(input.min) ? Math.min(0, d * 4) : input.min;
-    control.max = wide(input.max) ? Math.max(1, d * 4) : Math.min(input.max, Math.max(d * 4, 1, wide(input.min) ? 1 : input.min + 1));
+    // a whole number with no real limit (a seed, a count) gets room to roam: at least 0 to 100
+    const roomy = input.type === "INT" ? Math.max(100, d * 4) : Math.max(1, d * 4);
+    control.max = wide(input.max) ? roomy : Math.min(input.max, Math.max(roomy, wide(input.min) ? 1 : input.min + 1));
     control.step = input.type === "INT" ? 1 : (control.max - control.min) / 400;
     control.value = d;
   }

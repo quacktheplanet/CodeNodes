@@ -60,6 +60,7 @@ The skill's [sandbox reference](../skills/codenodes/reference/sandbox.md) has th
 | `make` | build a `mesh`, `shape`, `particles` or `volume` from code |
 | `set_params`, `get_code`, `scene` | adjust sliders, read back the code, see what exists |
 | `look_at`, `light`, `set_frame` | aim the camera, light the scene, move the timeline |
+| `place`, `ground` | move, turn or scale an object, or stand it on a terrain; the height of a surface under a point |
 | `render`, `viewport` | **a picture back**, so the assistant can judge its own work |
 | `bake` | write the animation to disk so it renders anywhere |
 | `material`, `collect`, `curve` | materials by name, collections, curves to build along |

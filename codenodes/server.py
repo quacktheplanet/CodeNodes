@@ -116,7 +116,7 @@ def dispatch_table():
     """Exactly what a client may call. Nothing here can run arbitrary code."""
     table = {name: getattr(agent, name) for name in
              ("help", "make", "set_params", "bake", "bake_to_nodes", "shape_to_nodes", "scene", "frame", "look_at", "light",
-              "render", "viewport", "code", "remove",
+              "render", "viewport", "code", "remove", "place", "ground",
               "nodes_help", "nodes_find", "nodes_describe", "nodes_list", "nodes_read",
               "nodes_write", "nodes_apply", "nodes_check", "nodes_explain", "nodes_edit",
               "nodes_library", "nodes_use", "nodes_set_inputs", "curve", "material",

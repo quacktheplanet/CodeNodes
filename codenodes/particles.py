@@ -462,6 +462,7 @@ def advance(name, source, count, frame, frame_start, fps, values=None, substeps=
     if frame <= start or sim.frame is None or frame < sim.frame or frame - sim.frame > MAX_CATCHUP_STEPS:
         warm = int(round(max(0.0, prewarm) * fps))
         sim.reset(seconds(start) - warm / fps, start, values, stagger)
+        sim.total_steps = 0
         for k in range(warm):                     # "opens in shape": run the warm-up before frame 1
             t = seconds(start) - (warm - k - 1) / fps
             for _ in range(substeps):
@@ -474,6 +475,7 @@ def advance(name, source, count, frame, frame_start, fps, values=None, substeps=
             sim.step(dt, seconds(nxt), nxt, values)
             steps += 1
         sim.frame = nxt
+    sim.total_steps = getattr(sim, "total_steps", 0) + steps     # since the start frame, warm-up included
     return sim, steps
 
 
@@ -485,7 +487,7 @@ def simulate(name, source, count, frame, frame_start, fps, values=None, substeps
     sim, steps = advance(name, source, count, frame, frame_start, fps, values, substeps, stagger,
                          prewarm, emitter)
     state = sim.read(limit, values, attrs, (frame - frame_start) / fps, frame)
-    return state, {"count": len(state["position"]), "steps": steps, "sim_s": time.perf_counter() - t0,
+    return state, {"count": len(state["position"]), "steps": getattr(sim, "total_steps", steps), "new_steps": steps, "sim_s": time.perf_counter() - t0,
                    "frame": sim.frame}
 
 

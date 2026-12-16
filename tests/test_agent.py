@@ -4,6 +4,7 @@
 """
 import os
 import shutil
+import math
 import sys
 import tempfile
 import traceback
@@ -15,6 +16,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import codenodes  # noqa: E402
 from codenodes import agent, particles, volume  # noqa: E402
+
+import importlib.util  # noqa: E402
+HAS_VDB = importlib.util.find_spec("openvdb") is not None
 
 _checks = 0
 WORK = os.path.join(tempfile.gettempdir(), "codenodes_agent_test")
@@ -64,7 +68,12 @@ def run():
     p = agent.make("particles", particles.TEMPLATE, name="Dust", count=5000)
     check(p["ok"] and p["points"] == 5000, f"make('particles') builds ({p.get('error')})")
     v = agent.make("volume", volume.TEMPLATE, name="Cloud", resolution=48)
-    check(v["ok"], f"make('volume') builds ({v.get('error')})")
+    if HAS_VDB:
+        check(v["ok"], f"make('volume') builds ({v.get('error')})")
+    else:                                  # the pip bpy module has no OpenVDB: volumes say so
+        check(not v["ok"] and "openvdb" in v.get("error", ""), f"without OpenVDB, make('volume') says why ({v.get('error')})")
+        print("  note: this Blender has no OpenVDB, so the volume checks are skipped", flush=True)
+        agent.make("mesh", "float sdf(vec3 p){ return sdSphere(p, 0.4); }", name="Cloud", resolution=32)
     bad = agent.make("sculpture", "x")
     check(not bad["ok"] and "kind must be" in bad["error"], "an unknown kind is explained")
     broken = agent.make("mesh", "float sdf(vec3 p){ return lenght(p); }", name="Broken")
@@ -123,6 +132,22 @@ def run():
     check(baked["ok"] and baked["baked"], f"bake through the agent surface ({baked.get('error')})")
     check(ring_info()["baked"], "scene reports that it is baked")
 
+    # --- placing things ---------------------------------------------------------------------
+    bpy.ops.mesh.primitive_plane_add(size=10, location=(0, 0, 0.5), rotation=(0.1, 0, 0))
+    bpy.context.object.name = "Floor"
+    below = agent.ground("Floor", 1.0, 2.0)
+    want = 0.5 + 2.0 * math.tan(0.1)
+    check(below["ok"] and below["hit"] and abs(below["z"] - want) < 1e-3,
+          f"ground() finds the surface's height under a point ({below.get('z')} vs {want:.4f})")
+    check(not agent.ground("Floor", 50, 50)["hit"], "ground() says when nothing is below")
+    put = agent.place("Ring", location=[1.0, 2.0], rotation=[0, 0, 45], on="Floor")
+    ring = bpy.data.objects["Ring"]
+    check(put["ok"] and abs(ring.location.z - want) < 1e-3 and abs(ring.location.x - 1.0) < 1e-6
+          and abs(math.degrees(ring.rotation_euler.z) - 45) < 1e-3,
+          f"place() moves and turns an object and stands it on another ({put.get('location')})")
+    check(not agent.place("Nope", location=[0, 0, 0])["ok"], "place() explains a missing object")
+    bpy.data.objects.remove(bpy.data.objects["Floor"], do_unlink=True)
+
     # --- cleaning up ------------------------------------------------------------------------
     gone = agent.remove("Cloud")
     check(gone["ok"] and "Cloud" not in bpy.data.objects, "remove deletes an object")
@@ -145,6 +170,20 @@ def main():
         bpy.ops.wm.quit_blender()
         return None
 
+    headless = type(bpy.ops.wm).__name__ == "_Wm"          # tests/headless.py runs the timers itself
+    if not bpy.app.binary_path and not headless:          # the bpy module on its own: no timers ever run
+        import gpu
+        if getattr(gpu, "init", None) is not None:
+            try:
+                gpu.init()
+            except Exception:                  # already started (tests/headless.py)
+                pass
+        try:
+            run()
+        except Fail as exc:
+            print(f"FAIL: {exc}", flush=True)
+            sys.exit(1)
+        return
     bpy.app.timers.register(tick, first_interval=0.6)
 
 

@@ -69,7 +69,8 @@ def make(kind: str, code: str, name: str = "", options: dict | None = None) -> d
 
 @mcp.tool()
 def set_params(name: str, values: dict) -> dict:
-    """Change an object's sliders (its `// @param` values) and rebuild it."""
+    """Change an object's sliders (its `// @param` values) and rebuild it. For particles,
+    {"point_size": metres} sets how big each point renders."""
     return _call("set_params", name=name, **values)
 
 
@@ -102,7 +103,8 @@ def look_at(target: str = "", azimuth: float = 35.0, elevation: float = 22.0,
 @mcp.tool()
 def light(style: str = "studio", strength: float = 1.0) -> dict:
     """Set up lighting: "studio" (objects), "outdoor" (sun and sky, for landscapes and
-    levels), "dark" or "flat". Without it a render comes out black."""
+    levels), "dark" (night: one small key light) or "flat". Without it a render comes out
+    black. Lights the scene had already stay on; the answer lists them as other_lights."""
     return _call("light", style=style, strength=strength)
 
 
@@ -157,6 +159,26 @@ def web_shape(path: str, object: str = "", source: str = "", title: str = "", su
         if value:
             args[key] = value
     return _call("web_shape", **args)
+
+
+@mcp.tool()
+def place(object: str, location: list = None, rotation: list = None, scale: float = None,
+          on: str = "") -> dict:
+    """Move, turn or scale an object: location [x, y, z] in metres, rotation [x, y, z] in
+    degrees, scale a number. on="Terrain" stands it on that object's surface: its z becomes
+    the ground's height under it (give location [x, y] to say where)."""
+    args = {"object": object}
+    for key, value in (("location", location), ("rotation", rotation), ("scale", scale), ("on", on)):
+        if value not in (None, ""):
+            args[key] = value
+    return _call("place", **args)
+
+
+@mcp.tool()
+def ground(object: str, x: float, y: float) -> dict:
+    """The height (z) and normal of an object's surface at world x, y, looking straight down:
+    where a terrain or floor is under a point, nodes included."""
+    return _call("ground", object=object, x=x, y=y)
 
 
 @mcp.tool()

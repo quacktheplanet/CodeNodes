@@ -62,7 +62,7 @@ blender --factory-startup --python tests/test_bake.py             # baking, and 
 blender --factory-startup --python tests/test_bake_nodes.py       # Bake to Nodes against the GPU mesh (11)
 blender --factory-startup --python tests/test_volume.py           # density code to an OpenVDB volume (16)
 blender --factory-startup --python tests/test_particles.py        # the particle solver, with baking (22)
-blender --factory-startup --python tests/test_agent.py            # the assistant functions (31)
+blender --factory-startup --python tests/test_agent.py            # the assistant functions (35; also runs with the bpy module)
 blender --factory-startup --python tests/test_server.py           # a real socket client against Blender (26)
 blender --factory-startup --python tests/test_live_preview.py     # switching templates, safe errors, the paused preview (11)
 blender --factory-startup --python tests/test_shape_blender.py    # Code Shapes as Blender objects (46)

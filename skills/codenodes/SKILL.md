@@ -14,10 +14,10 @@ start: when Blender is open with the add-on enabled, the tools find it by themse
 1. Call `status`. If `connected` is false, ask the user to open Blender with the CodeNodes
    add-on enabled (installing it is in the README). Several open Blenders are listed with
    their ports; `use_blender(port)` switches between them.
-2. Call `guide` once before writing code: it has the helper functions, and the rules and a
-   template for `mesh`, `shape`, `particles` and `volume`. For `deform` and stages, start from a
-   template by name (`code_node(kind, template=...)`, `code_stage(object, template=...)`); their
-   code is in docs/NODE_REFERENCE.md.
+2. Call `guide` once before writing code: it has the helper functions, the rules and a
+   template for every kind (`mesh`, `shape`, `particles`, `volume`, `deform`, `stage`), and the
+   names of the ready-made templates (`code_node(kind, template=...)`,
+   `code_stage(object, template=...)`).
 
 **Working in a sandbox or terminal, with nobody's Blender open?** You can start one yourself,
 with no window, and use every tool. If the `codenodes` tools aren't connected
@@ -48,9 +48,10 @@ with every name there is.
 The result also names `source`: the hidden object that holds the code (`CN · Lamp` behind
 `Lamp`). Tools that take an object take either name.
 
-To move or turn what a code node makes, insert a Transform after it with `nodes_edit`. There is
-no tool that asks the height of the ground at a point: read it from `nodes_check`'s sizes, or
-export the terrain with `nodes_to_code` and sample `build()`.
+`place(object, location=[x, y, z], rotation=[x, y, z], scale=s)` moves, turns (degrees) or scales
+a whole object; `place(object, location=[x, y], on="Terrain")` stands it on another object's
+surface. `ground("Terrain", x, y)` gives the height and normal under a point. To move one piece
+inside a node tree instead, insert a Transform after it with `nodes_edit`.
 
 ## The kinds of code
 
@@ -114,9 +115,15 @@ take it by name (`"Material": "Bark"` on a Set Material node, or a material inpu
 `nodes_set_inputs`). The `color`, `roughness` and `metal` lines of the shape language are for
 exported pages and files: in Blender a shape is white until it has a material.
 
-Particles made real are plain points in a render. Give the particle object a material with
-`emission` to make them glow. A stage's `look()` shows in the live viewport and on `web_live`
-pages, not in Cycles.
+A shape's checks come back as `warning` in `code_node`'s answer: a part that floats free (touches
+no other part; gaps under about 1% of the shape count as touching), a cut that cuts nothing.
+The readout's **pieces** counts separate meshes, not bodies: added parts are joined without a
+boolean, so each stays its own piece even where it touches another.
+
+Particles made real are plain points in a render: matte white balls 2 cm across. Give the
+particle object a material with `emission` to make them glow, and set their size with
+`set_params(object, {"point_size": 0.005})` (metres). A stage's `look()` shows in the live
+viewport and on `web_live` pages, not in Cycles.
 
 ## Look at what you made
 

@@ -47,12 +47,12 @@ foreach ($v in $versions) {
         $log = "$env:TEMP\codenodes-tests\all_$($v[0])_$s.log"
         $code = [HiddenRun]::Run("`"$($v[1])`" --factory-startup --enable-event-simulate --python `"$T\$s`"", $Repo, $log, 900000)
         if ($code -eq 9999) { $res = "TIMEOUT" }
-        else { $res = ((Get-Content $log | Select-String 'ALL \d+ CHECKS|FAIL') | ForEach-Object { $_.Line }) -join ' | ' }
+        else { $res = ((Get-Content $log | Select-String 'ALL \d+ CHECKS|FAIL|^SKIPPED') | ForEach-Object { $_.Line }) -join ' | ' }
         "{0} {1,-22} {2}" -f $v[0], $s, $res
     }
     foreach ($s in $background) {
         if (-not (Want $s) -or -not (Test-Path "$T\$s")) { continue }
-        $res = & $v[1] -b --factory-startup --python "$T\$s" 2>&1 | Select-String 'ALL \d+ CHECKS|^FAIL' | ForEach-Object { $_.Line }
+        $res = & $v[1] -b --factory-startup --python "$T\$s" 2>&1 | Select-String 'ALL \d+ CHECKS|^FAIL|^SKIPPED' | ForEach-Object { $_.Line }
         "{0} {1,-22} {2}" -f $v[0], $s, ($res -join ' | ')
     }
 }

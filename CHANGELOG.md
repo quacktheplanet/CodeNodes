@@ -39,6 +39,20 @@
   doesn't exist, and a failed apply is no longer reported as ok; a material, object or collection
   can be given by name in a node's values; `look_at` no longer frames a large object beyond the
   camera's reach; `code_node` sets a stage's sliders (`"Wander.strength"`).
+- **Found by the second round of fixes:** `code_node`'s `status` is the node's state after the
+  call, not before it, and the "drawn live on the GPU only" note no longer appears on a node that
+  has its To Geometry; a geometry input such as `Mesh` takes an object's name and wires that
+  object in; a Code Shape's part that floats free is found from the parts themselves, not their
+  bounding boxes (a block in the hole of a ring used to pass), and comes back as `warning`;
+  particle stats count every step since the start frame (they said "0 steps" when nothing new
+  was simulated); `set_params(..., point_size=)` sets how big particles render; `light("dark")`
+  is darker and every `light` names the scene's other lights, which still shine; `guide` covers
+  `deform` and `stage` and lists the template names; integer sliders on Nodes to Code pages reach
+  at least 100; `.mcp.json` starts the server when the repository is opened as a project, not
+  only as a plugin; `tests/test_agent.py` runs with the `bpy` module and skips volumes when
+  Blender has no OpenVDB.
+- **New tools `place` and `ground`:** move, turn or scale an object, or stand it on a terrain;
+  and the height and normal of a surface under a point.
 - **New tool `save`:** a copy of the scene as a .blend.
 - **New tool `web_live`:** an object's GPU code nodes as a live WebGL2 page, which was a sidebar
   button only. With it an assistant can reach every export.
@@ -49,8 +63,9 @@
 - **Fixed with Mesa's OpenGL:** a mistake in GLSL code was reported as being in CodeNodes' own
   code, at the column number instead of the line. It now names the line you wrote, as on other
   drivers.
-- New example `examples/nodes_to_code_demo.py`, and new tests: `tests/test_nodes_to_code.py` (55)
-  and `tests/nodes_to_code_rapier.mjs` (7).
+- New example `examples/nodes_to_code_demo.py`, and new tests: `tests/test_nodes_to_code.py` (66,
+  with code nodes checked in a browser by `tests/nodes_to_code_gpu.cjs`) and
+  `tests/nodes_to_code_rapier.mjs` (7).
 
 ## Unreleased: a bevel fix on Blender 5.0, and test fixes from a run on Windows with a GPU
 
