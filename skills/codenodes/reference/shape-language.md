@@ -234,11 +234,24 @@ dropped (they would only add rings); `profile keep` keeps them.
 > The package cuts a bevel with the boolean engine: a bar is removed along each outside edge,
 > or added along each inside one. Bars that follow one another (round a rim, along an edge a
 > boolean has cut into pieces) are one tool with true mitres at the bends. Where three
-> bevelled edges meet square to each other (a box's corner, a pocket's), a corner piece joins
-> them and the corner comes out as a patch of a ball, or cut flat with one segment. Inside
-> corners are filled first, and the outside edges are then found again, so a rim's bevel goes
-> round a filled corner. Where three bevelled edges meet at other angles, the corner is where
-> the three cuts cross, not the patch Blender makes.
+> bevelled edges meet (a box's corner, a pocket's, the corner of a three-sided block), a
+> corner piece joins them and the corner comes out round, or cut flat with one segment. In a
+> square corner the round is a patch of a ball. In any other, the three edges' rounds have
+> different radii, so no ball fits: the patch is shaped to run on from each of the three and
+> to meet each exactly along its own arc. Inside corners are filled first, and the outside
+> edges are then found again, so a rim's bevel goes round a filled corner.
+>
+> A bevel ends where its edge does. If the edge stops at a face, the bevel stops on that face,
+> whatever its slope. If two different edges of a kind meet (a groove's rim and the rim of the
+> groove's flat end), each bevel stops at the other's face and the corner between them gets
+> only what both would take. If the edge runs out into a corner too narrow for a bevel of full
+> width (the edge between a groove's side and its flat end, where it reaches the rim), the
+> bevel narrows to nothing there instead of cutting into the next face.
+>
+> A corner gets no piece, and the cuts cross there, where more than three bevelled edges
+> meet, where two of the three are closer than 30 degrees (or further apart than 150), where
+> two of them do not lie in one flat face (edges on a curved surface), or where an edge is
+> too short for the pieces at its two ends.
 
 `bevel` under `finish` runs after the parts are combined. With no names it rounds every sharp
 edge, as it always has. Names narrow it down (several names must all match):

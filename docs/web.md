@@ -70,9 +70,10 @@ Two things to know:
 - **Bevels are built by the page, not by Blender.** The page cuts and fills them with the
   boolean engine, as the standalone Code Shapes package does, picking edges by every name the
   language has (`cap` and names given with `as` included). Along an edge the result is the
-  same as Blender's. Square corners come out as a round patch on both, though the two patches
-  are cut into triangles differently. Where three bevelled edges meet at other angles,
-  Blender makes a small patch and the page shows the three cuts crossing.
+  same as Blender's. Corners where three bevelled edges meet come out as a round patch on
+  both, though the two patches are cut into triangles differently, and away from square
+  corners they are not quite the same shape. Where more than three bevelled edges meet,
+  Blender makes a patch and the page shows the cuts crossing.
 
 ## Showcases
 

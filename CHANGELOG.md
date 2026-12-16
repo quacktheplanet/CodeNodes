@@ -21,6 +21,18 @@
 - The install check expected more than 100 faces from a lamp shade that is correctly one ring of
   48, and stopped there. It now runs to the end (35 checks).
 
+## Unreleased: Code Shapes 0.13
+
+- The copy of Code Shapes is updated from 0.12.0 to 0.13.0. On a web page and in the `shapes`
+  package this brings: a round patch at corners that are not square, bevels that end on the
+  face their edge stops at and fade out where there is no room for them (the ends of the
+  knob's flutes), and flat ends on a closed outline revolved part of the way round.
+- **Shape to Nodes: a closed outline turned part of the way round is capped.** A washer's
+  outline with `revolve degrees 270` came out open at both ends, as it did in Code Shapes
+  itself before 0.12.1. The node tree now fills both ends, as it always did for an outline
+  that starts and ends on the axis. Checked against the add-on's mesh at three settings.
+- The add-on's own bevels in Blender are unchanged.
+
 ## Unreleased: Code Shapes 0.12
 
 - The copy of Code Shapes is updated from 0.1.0 to 0.12.0.
