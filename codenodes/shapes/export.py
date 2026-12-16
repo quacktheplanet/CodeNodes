@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import struct
 import zlib
 
@@ -721,6 +722,83 @@ def bake_normal_map(mesh, size=1024, spread=4):
     return _spread(image, done, spread)
 
 
+# ---- how parts look ----------------------------------------------------------------------
+# `color`, `roughness` and `metal` are maths. A plain number is a material setting. Maths that
+# uses x, y or z is different at every point of the surface, so it is drawn into a texture.
+
+_USES_PLACE = re.compile(r"\b[xyz]\b")
+DEFAULT_ROUGHNESS, DEFAULT_METAL = 0.45, 0.0
+
+
+def _look_at(part, word, points):
+    """What `word` (color, roughness or metal) comes to at these points: (n, 3) for color,
+    (n,) otherwise; None if the part doesn't say."""
+    written = part.look.get(word)
+    if written is None:
+        return None
+    names = dict(part.look.get("scope", {}))
+    names["x"], names["y"], names["z"] = points[:, 0], points[:, 1], points[:, 2]
+    one = lambda text: np.clip(np.broadcast_to(np.asarray(evaluate(text, names), float), (len(points),)), 0.0, 1.0)
+    return np.stack([one(t) for t in written], axis=1) if word == "color" else one(written)
+
+
+def look_varies(mesh):
+    """(does any part's color change from place to place, does any roughness or metal)."""
+    parts = mesh._parts or []
+    uses = lambda part, word: any(_USES_PLACE.search(t) for t in np.atleast_1d(part.look.get(word, "")))
+    return (any(uses(p, "color") for p in parts),
+            any(uses(p, "roughness") or uses(p, "metal") for p in parts))
+
+
+def bake_look(mesh, size=1024, color=DEFAULT_COLOR, spread=4):
+    """The textures a shape's `color`, `roughness` and `metal` maths ask for, in the mesh's
+    `atlas()` layout: (base colour, metal and roughness), each (size, size, 3) uint8, or None
+    where no part's maths changes from place to place (plain material settings do the job).
+    The colour picture is sRGB, as glTF wants; the other holds roughness in green and metal in
+    blue. Parts that don't say get `color` and the default roughness and metal."""
+    if mesh._parts is None:
+        raise ExprError("this mesh wasn't made by export.build, so how its parts look isn't known")
+    size = int(size)
+    if not 16 <= size <= 8192:
+        raise ExprError("a texture is between 16 and 8192 texels across")
+    want_color, want_rest = look_varies(mesh)
+    if not (want_color or want_rest):
+        return None, None
+    points, uvs, tris, owner, _info = mesh.atlas()
+    rows, cols, which, weights = _texels(uvs, tris, size)
+    place = (points[tris[which]] * weights).sum(axis=1)
+    tint = np.tile(np.asarray(color, float), (len(place), 1))
+    rough = np.full(len(place), DEFAULT_ROUGHNESS)
+    metal = np.full(len(place), DEFAULT_METAL)
+    for who in sorted(set(owner[which].tolist())):
+        if not 0 <= who < len(mesh._parts):
+            continue
+        m = owner[which] == who
+        for word, target in (("color", tint), ("roughness", rough), ("metal", metal)):
+            got = _look_at(mesh._parts[who], word, place[m])
+            if got is not None:
+                target[m] = got
+    done = np.zeros((size, size), bool)
+    done[rows, cols] = True
+    pictures = []
+    if want_color:
+        encoded = np.where(tint <= 0.0031308, tint * 12.92, 1.055 * np.power(np.maximum(tint, 1e-12), 1 / 2.4) - 0.055)
+        image = np.zeros((size, size, 3), np.uint8)
+        image[:] = np.clip(np.round(np.asarray(color) * 255), 0, 255)
+        image[rows, cols] = np.clip(np.round(encoded * 255), 0, 255).astype(np.uint8)
+        pictures.append(_spread(image, done, spread))
+    else:
+        pictures.append(None)
+    if want_rest:
+        image = np.full((size, size, 3), 255, np.uint8)
+        image[rows, cols, 1] = np.clip(np.round(rough * 255), 0, 255).astype(np.uint8)
+        image[rows, cols, 2] = np.clip(np.round(metal * 255), 0, 255).astype(np.uint8)
+        pictures.append(_spread(image, done, spread))
+    else:
+        pictures.append(None)
+    return tuple(pictures)
+
+
 def png_bytes(image):
     """An (h, w, 3) uint8 picture as a PNG file."""
     image = np.ascontiguousarray(image, np.uint8)
@@ -734,18 +812,25 @@ def png_bytes(image):
             + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 
 
-def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness=0.0, uv="atlas",
-               normal_map=None, occlusion_map=None):
+def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=DEFAULT_ROUGHNESS, metalness=DEFAULT_METAL,
+               uv="atlas", normal_map=None, occlusion_map=None, color_map=None, metal_rough_map=None):
     """Binary glTF 2.0 (.glb): one mesh, a primitive and a material per part, with positions,
     normals and UVs. Metres, Y up (glTF's convention; shapes are written Z up). `colors` is
-    {part name: (r, g, b)}, linear 0-1; other parts get `color`. `uv` is "atlas" (one layout for
+    {part name: (r, g, b)}, linear 0-1; a part not named there takes what the shape's own
+    `color`, `roughness` and `metal` lines say, and failing that `color`, `roughness` and
+    `metalness`. `color_map` and `metal_rough_map` are pictures from `bake_look`, for looks
+    that change from place to place. `uv` is "atlas" (one layout for
     the whole shape: nothing overlaps, everything at one scale; see `atlas`) or "surface" (each
     surface fills the 0 to 1 square, as the commands made them). `normal_map` is a picture from
     `bake_normal_map` and `occlusion_map` one from `bake_occlusion`; they are stored in the
     file and used by every material."""
     if uv not in ("atlas", "surface"):
         raise ExprError(f"uv is 'atlas' or 'surface', not {uv!r}")
-    if (normal_map is not None or occlusion_map is not None) and uv != "atlas":
+    pictures = [(name, image) for name, image in (("color", color_map), ("metal and roughness", metal_rough_map),
+                                                    ("normal", normal_map), ("occlusion", occlusion_map))
+                if image is not None]
+    slot = {name: k for k, (name, _image) in enumerate(pictures)}
+    if pictures and uv != "atlas":
         raise ExprError("baked maps are drawn in the atlas layout: leave uv as 'atlas'")
     points, uvs, tris, owner = mesh.atlas()[:4] if uv == "atlas" else mesh.textured()
     normals = smooth_normals(points, tris)
@@ -776,14 +861,25 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness
         _unique, first, index = np.unique(keys, axis=0, return_index=True, return_inverse=True)
         source = mine.reshape(-1)[first]
         name = mesh.part_names[who] if 0 <= who < len(mesh.part_names) else "shape"
-        rgb = (colors or {}).get(name, color)
-        materials.append({"name": name, "doubleSided": not mesh.combined,
-                          "pbrMetallicRoughness": {"baseColorFactor": [float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0],
-                                                   "roughnessFactor": float(roughness), "metallicFactor": float(metalness)}})
-        if normal_map is not None:
-            materials[-1]["normalTexture"] = {"index": 0}
-        if occlusion_map is not None:
-            materials[-1]["occlusionTexture"] = {"index": 0 if normal_map is None else 1}
+        part = mesh._parts[who] if mesh._parts and 0 <= who < len(mesh._parts) else None
+        said = lambda word: None if part is None else _look_at(part, word, np.zeros((1, 3)))
+        rgb = (colors or {}).get(name)
+        if rgb is None:
+            rgb = said("color")[0] if said("color") is not None else color
+        surface = {"baseColorFactor": [float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0],
+                   "roughnessFactor": float(said("roughness")[0]) if said("roughness") is not None else float(roughness),
+                   "metallicFactor": float(said("metal")[0]) if said("metal") is not None else float(metalness)}
+        if "color" in slot:                         # the picture says it all: don't tint it
+            surface["baseColorFactor"] = [1.0, 1.0, 1.0, 1.0]
+            surface["baseColorTexture"] = {"index": slot["color"]}
+        if "metal and roughness" in slot:
+            surface["roughnessFactor"] = surface["metallicFactor"] = 1.0
+            surface["metallicRoughnessTexture"] = {"index": slot["metal and roughness"]}
+        materials.append({"name": name, "doubleSided": not mesh.combined, "pbrMetallicRoughness": surface})
+        if "normal" in slot:
+            materials[-1]["normalTexture"] = {"index": slot["normal"]}
+        if "occlusion" in slot:
+            materials[-1]["occlusionTexture"] = {"index": slot["occlusion"]}
         texcoord = uvs[source].copy()
         texcoord[:, 1] = 1.0 - texcoord[:, 1]                           # glTF's V runs down the image
         primitives.append({"attributes": {
@@ -800,8 +896,6 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness
                 "nodes": [{"mesh": 0, "name": "shape"}], "meshes": [{"name": "shape", "primitives": primitives}],
                 "materials": materials, "accessors": accessors, "bufferViews": views,
                 "buffers": [{"byteLength": offset}]}
-    pictures = [(name, image) for name, image in (("normal", normal_map), ("occlusion", occlusion_map))
-                if image is not None]
     if pictures:
         document["images"], document["textures"] = [], []
         document["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}]
@@ -820,7 +914,8 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness
             + struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
 
 
-def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None, occlusion_map=None):
+def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None, occlusion_map=None,
+          color_map=None, metal_rough_map=None):
     """Write the mesh to `path`; the ending picks the format (.obj, .stl or .glb). `scale`
     multiplies every coordinate: 1 for OBJ and 1000 for STL unless given (glTF is always
     metres). `colors` is {part name: (r, g, b)} and `uv` is "atlas" or "surface", both for glTF.
@@ -840,6 +935,7 @@ def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None, occl
         if scale not in (None, 1, 1.0):
             raise ExprError("glTF is always in metres: leave --scale out")
         with open(path, "wb") as fh:
-            fh.write(gltf_bytes(mesh, colors, uv=uv, normal_map=normal_map, occlusion_map=occlusion_map))
+            fh.write(gltf_bytes(mesh, colors, uv=uv, normal_map=normal_map, occlusion_map=occlusion_map,
+                                color_map=color_map, metal_rough_map=metal_rough_map))
         return "metres"
     raise ExprError(f"don't know how to write '{ending or path}': use .obj, .stl or .glb")

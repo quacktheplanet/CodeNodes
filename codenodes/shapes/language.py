@@ -138,7 +138,9 @@ def _key(line_no, rounds):
     or its line and the repeat rounds it sits in."""
     return (line_no,) + tuple(rounds) if rounds else line_no
 SOLID_WORDS = ("revolve", "extrude", "sweep", "loft", "surface", "translate", "rotate", "scale",
-               "array", "smooth", "bevel", "at", "mirror", "displace", "relax", "drape")
+               "array", "smooth", "bevel", "at", "mirror", "displace", "relax", "drape",
+               "color", "roughness", "metal")
+LOOK_WORDS = ("color", "roughness", "metal")     # how a part looks; they don't change its shape
 
 # How finely to cut curves when no count is given: the most a facet may stray from the
 # true curve, as a fraction of the whole shape's size. `classic` is the old fixed counts.
@@ -270,10 +272,14 @@ class Part:
     `bevels` is every bevel the part asks for, in order; `bevel` is the first (or None),
     as it was when a part could only have one."""
 
-    __slots__ = ("name", "mode", "solid", "bevels", "detail", "base")
+    __slots__ = ("name", "mode", "solid", "bevels", "detail", "base", "look")
 
-    def __init__(self, name, mode, solid, bevel=None, detail=None, base=None):
+    def __init__(self, name, mode, solid, bevel=None, detail=None, base=None, look=None):
         self.name, self.mode, self.solid = name, mode, solid
+        # How the part looks, as written: {"color": [r, g, b], "roughness": .., "metal": ..},
+        # each a piece of maths that may use x, y and z, with "scope": the values to work it
+        # out with. Empty when the shape doesn't say.
+        self.look = dict(look or {})
         # For baking (build_parts(displace="map")): the displacements to draw into a map,
         # [(maths of x, y, z; the parts its distance() calls measure; the values in scope)],
         # and the solid as it was before them, vertex for vertex the same as `solid`.
@@ -417,7 +423,7 @@ class Shape:
             res = _Resolution("use", tolerance, plan) if tolerance is not None else None
             return _build_all(self.parts, self.values(overrides), res, hold=max(0, int(refine)))
         if not overrides or all(abs(float(overrides.get(k, v)) - v) < 1e-15 for k, v in defaults.items()):
-            return [Part(p.name, p.mode, p.solid.copy(), list(p.bevels)) for p in at_defaults]
+            return [Part(p.name, p.mode, p.solid.copy(), list(p.bevels), look=p.look) for p in at_defaults]
         scope = self.values(overrides)
         res = _Resolution("use", tolerance, plan) if tolerance is not None else None
         return _build_all(self.parts, scope, res)
@@ -958,15 +964,16 @@ def _build_all(parts, scope, res, hold=None):
     With `hold` (how much `refine` to keep), each part is built light, for baking."""
     built, others = [], {}
     for n, m, ops in parts:
+        look = {}
         if hold is None:
-            part = Part(n, m, *_build_part(n, m, ops, scope, res, others))
+            part = Part(n, m, *_build_part(n, m, ops, scope, res, others, look=look), look=look)
         else:
             held = {"refine": hold, "detail": [], "base": None, "moved": False}
-            solid, bevels = _build_part(n, m, ops, scope, res, others, held)
+            solid, bevels = _build_part(n, m, ops, scope, res, others, held, look=look)
             if held["moved"]:                        # can't be followed vertex for vertex: build it whole
                 solid, bevels = _build_part(n, m, ops, scope, res, others)
                 held["detail"], held["base"] = [], None
-            part = Part(n, m, solid, bevels, detail=held["detail"], base=held["base"])
+            part = Part(n, m, solid, bevels, detail=held["detail"], base=held["base"], look=look)
         built.append(part)
         others[n] = part.solid
     return built
@@ -1041,7 +1048,25 @@ def _drape(solid, named, scope, others, line_no):
     return solids.drape(solid, target, rounds, gap, floor)
 
 
-def _build_part(name, mode, ops, scope, res=None, others=None, held=None):
+def _look(word, positional, scope, line_no):
+    """`color r, g, b`, `roughness x` or `metal x`: the maths as written, checked once."""
+    texts = [str(t).strip() for t in positional]
+    if len(texts) != (3 if word == "color" else 1) or not all(texts):
+        _fail(line_no, "color takes red, green and blue from 0 to 1: `color 0.8, 0.3, 0.1`" if word == "color"
+              else f"{word} takes one number from 0 to 1: `{word} 0.4`")
+    names = dict(scope)
+    names["x"] = names["y"] = names["z"] = 0.0
+    for text in texts:
+        try:
+            value = float(np.asarray(evaluate(text, names), float))
+        except ExprError as exc:
+            _fail(line_no, str(exc))
+        if not math.isfinite(value):
+            _fail(line_no, f"{word} came out as {value}: check the maths")
+    return texts if word == "color" else texts[0]
+
+
+def _build_part(name, mode, ops, scope, res=None, others=None, held=None, look=None):
     others = {} if others is None else others
     profiles = []
     path = None
@@ -1074,6 +1099,11 @@ def _build_part(name, mode, ops, scope, res=None, others=None, held=None):
             continue
         profile = profiles[-1] if profiles else None
         positional, named = split_args(rest, KEYWORDS.get(word, ()))
+        if word in LOOK_WORDS:
+            if look is not None:
+                look[word] = _look(word, positional, scope, line_no)
+                look["scope"] = dict(scope)
+            continue
         if held is not None and held["base"] is not None and word not in ("displace", "relax", "smooth", "bevel"):
             held["moved"] = True
         try:

@@ -38,6 +38,7 @@ slider's label.
 | `at (x, y, z), (x, y, z) …` | a copy at each position (bolt holes, feet, vents) |
 | `mirror x` / `mirror x y` | add the mirror image across those axes |
 | `bevel [names…] width [segments n] [angle a]` | round edges: all sharp ones, or only those the names pick |
+| `color r, g, b` / `roughness x` / `metal x` | how the part looks; each number is maths, and may use `x`, `y`, `z` (see below) |
 | `finish` | a last block: `bevel` (as many as you like), `smooth`, `normals weighted\|smooth` |
 
 Functions: `sin cos tan asin acos atan atan2 sqrt abs sign floor ceil round exp log pow min max mod
@@ -150,6 +151,31 @@ part stone
   `x = u, y = v`).
 - With `detail`, counts follow the finished size, so a displace or relax that changes the size
   changes the counts a surface gets; give `around` / `along` to pin them.
+
+## How a part looks: color, roughness, metal
+
+```
+part pot
+  ...
+  color 0.72, 0.36, 0.2          # red, green and blue, each from 0 to 1
+  roughness 0.8                  # 0 is a mirror finish, 1 is chalk
+  metal 0                        # 1 for bare metal, 0 for everything else
+```
+
+- Each number is maths, so a slider can set it.
+- Maths that uses `x`, `y` or `z` is worked out at every point of the surface, so a look can
+  change from place to place: a glaze that runs down by `noise`, rust near the ground, a stripe.
+
+  ```
+  def glaze(x, y, z) = smoothstep(0, 1, (z / height - 0.4) * 6 + 2 * noise(atan2(y, x) * 2.5, z * 30) - 1)
+  color mix(0.55, 0.05, glaze(x, y, z)), mix(0.27, 0.22, glaze(x, y, z)), mix(0.16, 0.32, glaze(x, y, z))
+  roughness mix(0.9, 0.15, glaze(x, y, z))
+  ```
+
+- These lines change no geometry. A glTF export carries them: plain numbers become the part's
+  material, and looks that change from place to place are painted into textures in the shape's
+  own UV layout. OBJ and STL files have no materials, so they ignore them.
+- Colours are linear (not sRGB). A part that doesn't say gets a neutral grey.
 
 ## Rounds and chamfers
 

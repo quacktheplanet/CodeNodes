@@ -73,8 +73,15 @@ def cmd_build(args):
             raise ExprError("--occlusion draws a map into a .glb file's own UV layout: "
                             "write to a .glb and leave --uv out")
         shade = export.bake_occlusion(mesh, args.occlusion)
-    unit = export.write(mesh, out, args.scale, uv=args.uv, normal_map=picture, occlusion_map=shade)
+    tint = wear = None
+    if out.lower().endswith(".glb") and args.uv == "atlas" and any(export.look_varies(mesh)):
+        tint, wear = export.bake_look(mesh, args.paint)
+    unit = export.write(mesh, out, args.scale, uv=args.uv, normal_map=picture, occlusion_map=shade,
+                        color_map=tint, metal_rough_map=wear)
     print(_mesh_line(mesh))
+    if tint is not None or wear is not None:
+        made = " and ".join(name for name, image in (("colour", tint), ("metal and roughness", wear)) if image is not None)
+        print(f"textures: {made}, {args.paint} x {args.paint}, from the shape's own maths")
     if shade is not None:
         print(f"occlusion map: {args.occlusion} x {args.occlusion}")
     if picture is not None:
@@ -141,6 +148,9 @@ def main(argv=None):
     b.add_argument("--occlusion", type=int, nargs="?", const=256, default=0, metavar="SIZE",
                    help="for .glb: bake an ambient occlusion map SIZE texels across (256 if no size is "
                         "given), so corners and the places where parts meet are shaded")
+    b.add_argument("--paint", type=int, default=1024, metavar="SIZE",
+                   help="for .glb: how many texels across to draw a `color`, `roughness` or `metal` "
+                        "that changes from place to place (default 1024)")
     b.add_argument("--refine", type=int, default=0, metavar="K",
                    help="with --bake: keep up to K levels of a displace's `refine` in the mesh, for a "
                         "closer outline at the cost of more faces (default 0)")

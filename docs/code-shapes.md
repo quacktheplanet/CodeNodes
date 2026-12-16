@@ -23,7 +23,7 @@ suits lamps, bottles, columns, brackets, housings and anything turned or extrude
 
 - **The language, word by word:**
   [shape-language.md](../skills/codenodes/reference/shape-language.md).
-- **Examples:** ten `.shape` files in [`examples/shapes/`](../examples/shapes/).
+- **Examples:** eleven `.shape` files in [`examples/shapes/`](../examples/shapes/).
 
 ## Making a shape
 
@@ -123,5 +123,7 @@ objects, bevels) and `codenodes/shape_nodes.py` (Shape to Nodes), with their tes
   after a boolean; on tiny ones it could merge real detail.
 - **Big node trees.** Every displace, relax and drape adds a handful of nodes, so large shapes
   convert to large trees.
+- **`color`, `roughness` and `metal` are accepted but not applied.** The add-on builds the same
+  geometry and gives the object no material from them yet.
 - **Two copies of the noise.** Code Shapes and ExpressNode each define the same noise;
   `tests/test_noise_parity.py` holds them equal.
