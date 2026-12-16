@@ -837,10 +837,7 @@ def revolve(profile, segments=48, degrees=360.0, axis="z", cap=True):
     verts = _orient(np.stack([x, y, z], axis=-1).reshape(-1, 3), axis)
 
     # distance along the profile, for a v coordinate that doesn't stretch
-    along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
-    if profile.closed:
-        along = np.concatenate([along, [along[-1] + np.linalg.norm(points[0] - points[-1])]])[:len(points)]
-    v = along / (along[-1] or 1.0)
+    v = _across(points, profile.closed)
     u = np.abs(angles) / (math.radians(abs(degrees)) or 1.0)
 
     faces, uvs, sharp_edges, tags = _stitch(rings, len(points), u, v,
@@ -1026,8 +1023,7 @@ def extrude(profile, depth=1.0, steps=1, axis="z", cap=True, taper=1.0, round=0.
         verts = _orient(np.concatenate([np.column_stack([r[:, 0], r[:, 1], np.full(count, z)])
                                         for z, r in rings]), axis)
         t = np.array([z for z, _r in rings]) / (depth or 1.0)
-        along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
-        v = along / (along[-1] or 1.0)
+        v = _across(points, True)
         faces, uvs, sharp_edges, tags = _stitch(len(rings), count, t, v, close_rings=False,
                                                 close_profile=True, sharp_along=sharp, names=names)
         solid = Solid(verts, faces, uvs, sharp_edges, tags=tags)
@@ -1045,8 +1041,7 @@ def extrude(profile, depth=1.0, steps=1, axis="z", cap=True, taper=1.0, round=0.
     verts = _orient(np.stack([xy[..., 0], xy[..., 1],
                               np.broadcast_to(z, xy.shape[:2])], axis=-1).reshape(-1, 3), axis)
 
-    along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
-    v = along / (along[-1] or 1.0)
+    v = _across(points, profile.closed)
     faces, uvs, sharp_edges, tags = _stitch(rings, len(points), t, v,
                                             close_rings=False, close_profile=profile.closed,
                                             sharp_along=sharp, names=names)
@@ -1530,8 +1525,7 @@ def sweep(profile, path, twist=0.0, scale_end=1.0, cap=True):
     along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(spine, axis=0), axis=1))])
     total = along[-1] + (float(np.linalg.norm(spine[0] - spine[-1])) if loop else 0.0)
     u = along / (total or 1.0)
-    across = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
-    v = across / (across[-1] or 1.0)
+    v = _across(points, profile.closed)
 
     faces, uvs, sharp_edges, tags = _stitch(rings, len(points), u, v,
                                             close_rings=loop, close_profile=profile.closed,
@@ -1733,6 +1727,14 @@ def _orient(verts, axis):
     raise ExprError(f"axis must be x, y or z (got {axis!r})")
 
 
+def _across(points, closed):
+    """How far along the outline each point is, from 0 to 1. A closed outline's last point
+    stops short of 1: the rest is the edge back to the start."""
+    along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
+    total = along[-1] + (float(np.linalg.norm(points[0] - points[-1])) if closed else 0.0)
+    return along / (total or 1.0)
+
+
 def _stitch(rings, count, u, v, close_rings, close_profile, sharp_along, names=None):
     """Quads between consecutive rings, with UVs, the edges that stay sharp, and the edge
     loops traced by named profile points."""
@@ -1748,10 +1750,14 @@ def _stitch(rings, count, u, v, close_rings, close_profile, sharp_along, names=N
     p1 = (p0 + 1) % count
     faces = np.stack([idx[r0, p0], idx[r1, p0], idx[r1, p1], idx[r0, p1]], axis=-1).reshape(-1, 4)
 
-    uv_ring = np.repeat(u[:, None], count, axis=1)
-    uv_prof = np.repeat(v[None, :], rings, axis=0)
-    corner_uv = np.stack([uv_ring, uv_prof], axis=-1)
-    uvs = np.stack([corner_uv[r0, p0], corner_uv[r1, p0], corner_uv[r1, p1], corner_uv[r0, p1]],
+    # A face that closes a loop runs on to 1, not back to the first ring's 0: its UVs must not
+    # stretch back across the whole surface.
+    u_on = np.append(u, 1.0) if close_rings else np.asarray(u, float)
+    v_on = np.append(v, 1.0) if close_profile else np.asarray(v, float)
+    uu = np.broadcast_to(u_on[:, None], (len(u_on), len(v_on)))
+    vv = np.broadcast_to(v_on[None, :], (len(u_on), len(v_on)))
+    corner_uv = np.stack([uu, vv], axis=-1)
+    uvs = np.stack([corner_uv[r0, p0], corner_uv[r0 + 1, p0], corner_uv[r0 + 1, p0 + 1], corner_uv[r0, p0 + 1]],
                    axis=-2).reshape(-1, 4, 2)
 
     def run(j):

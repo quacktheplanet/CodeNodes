@@ -270,10 +270,15 @@ class Part:
     `bevels` is every bevel the part asks for, in order; `bevel` is the first (or None),
     as it was when a part could only have one."""
 
-    __slots__ = ("name", "mode", "solid", "bevels")
+    __slots__ = ("name", "mode", "solid", "bevels", "detail", "base")
 
-    def __init__(self, name, mode, solid, bevel=None):
+    def __init__(self, name, mode, solid, bevel=None, detail=None, base=None):
         self.name, self.mode, self.solid = name, mode, solid
+        # For baking (build_parts(displace="map")): the displacements to draw into a map,
+        # [(maths of x, y, z; the parts its distance() calls measure; the values in scope)],
+        # and the solid as it was before them, vertex for vertex the same as `solid`.
+        self.detail = list(detail or [])
+        self.base = base
         self.bevels = list(bevel) if isinstance(bevel, (list, tuple)) else ([bevel] if bevel else [])
 
     @property
@@ -394,12 +399,23 @@ class Shape:
         self._cache = (res.plan, tolerance, parts, label, res.chosen, res.notes)
         return self._cache
 
-    def build_parts(self, overrides=None):
+    def build_parts(self, overrides=None, displace="geometry", refine=0):
         """Every part as a Part. Booleans and bevels are described, not applied:
-        `export.build` (or `csg.combine`) applies the booleans."""
+        `export.build` (or `csg.combine`) applies the booleans.
+
+        displace="map" builds a light version for baking. Each `displace` still moves the
+        vertices, so the outline is right, but its `refine` is cut down to `refine` (none by
+        default), so there are far fewer faces. What those faces are too coarse to show is
+        noted on the part (`Part.detail`, `Part.base`) for a normal map to carry.
+        A part that is moved, copied or draped after its displace is built in full instead."""
+        if displace not in ("geometry", "map"):
+            raise ShapeError(f"displace is 'geometry' or 'map', not {displace!r}")
         plan, tolerance, at_defaults, label, chosen, notes = self._resolution()
         self.info = {"detail": label, "tolerance": tolerance, "chosen": chosen, "notes": notes}
         defaults = {name: default for name, default, _lo, _hi in self.params}
+        if displace == "map":
+            res = _Resolution("use", tolerance, plan) if tolerance is not None else None
+            return _build_all(self.parts, self.values(overrides), res, hold=max(0, int(refine)))
         if not overrides or all(abs(float(overrides.get(k, v)) - v) < 1e-15 for k, v in defaults.items()):
             return [Part(p.name, p.mode, p.solid.copy(), list(p.bevels)) for p in at_defaults]
         scope = self.values(overrides)
@@ -937,11 +953,20 @@ def _curved(ops):
                for w, r, _l in ops)
 
 
-def _build_all(parts, scope, res):
-    """Every part in order; a part's maths can measure the distance to one built before it."""
+def _build_all(parts, scope, res, hold=None):
+    """Every part in order; a part's maths can measure the distance to one built before it.
+    With `hold` (how much `refine` to keep), each part is built light, for baking."""
     built, others = [], {}
     for n, m, ops in parts:
-        part = Part(n, m, *_build_part(n, m, ops, scope, res, others))
+        if hold is None:
+            part = Part(n, m, *_build_part(n, m, ops, scope, res, others))
+        else:
+            held = {"refine": hold, "detail": [], "base": None, "moved": False}
+            solid, bevels = _build_part(n, m, ops, scope, res, others, held)
+            if held["moved"]:                        # can't be followed vertex for vertex: build it whole
+                solid, bevels = _build_part(n, m, ops, scope, res, others)
+                held["detail"], held["base"] = [], None
+            part = Part(n, m, solid, bevels, detail=held["detail"], base=held["base"])
         built.append(part)
         others[n] = part.solid
     return built
@@ -1016,7 +1041,7 @@ def _drape(solid, named, scope, others, line_no):
     return solids.drape(solid, target, rounds, gap, floor)
 
 
-def _build_part(name, mode, ops, scope, res=None, others=None):
+def _build_part(name, mode, ops, scope, res=None, others=None, held=None):
     others = {} if others is None else others
     profiles = []
     path = None
@@ -1049,6 +1074,8 @@ def _build_part(name, mode, ops, scope, res=None, others=None):
             continue
         profile = profiles[-1] if profiles else None
         positional, named = split_args(rest, KEYWORDS.get(word, ()))
+        if held is not None and held["base"] is not None and word not in ("displace", "relax", "smooth", "bevel"):
+            held["moved"] = True
         try:
             if word == "revolve":
                 if profile is None:
@@ -1171,7 +1198,20 @@ def _build_part(name, mode, ops, scope, res=None, others=None):
             elif word == "displace":
                 if solid is None:
                     _fail(line_no, "displace needs something to move: put it after revolve, extrude, surface…")
-                solid = _displace(solid, positional, named, scope, others, line_no)
+                if held is None:
+                    solid = _displace(solid, positional, named, scope, others, line_no)
+                else:
+                    if not positional:
+                        _fail(line_no, "displace needs an amount, as maths of x, y and z")
+                    light = dict(named)
+                    wanted = integer(light.pop("refine"), scope, "refine", 0, 6) if "refine" in light else 0
+                    if held["base"] is None:         # the first: refine what is kept, and remember it
+                        if min(wanted, held["refine"]):
+                            solid = solids.subdivide(solid, min(wanted, held["refine"]))
+                        held["base"] = solid.copy()
+                    text, needed = displace_maths(", ".join(positional), others, line_no)
+                    held["detail"].append((text, list(needed), dict(scope)))
+                    solid = _displace(solid, positional, light, scope, others, line_no)
             elif word == "relax":
                 if solid is None:
                     _fail(line_no, "relax needs something to even out: put it after revolve, extrude, surface…")

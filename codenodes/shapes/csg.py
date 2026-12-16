@@ -130,6 +130,96 @@ def combine(parts):
                   notes, (time.perf_counter() - t0) * 1000, face_of_tri)
 
 
+# ---- with UVs ---------------------------------------------------------------------------
+# A part's UVs live on face corners, so one vertex can carry several (a revolve's seam, a hard
+# edge between a wall and a cap). Manifold carries per-vertex properties through a boolean and
+# interpolates them onto the new vertices a cut makes, as long as it is told which split
+# vertices are really the same point (the merge vectors). So each part is fed in with a vertex
+# per (point, UV) pair, and what comes back is triangles with a UV on every vertex.
+
+def textured(part):
+    """One part as (properties float32 (n, 8): x, y, z, u, v, and where the point was before
+    the part's displacements (`Part.base`; the point itself if there are none); tris uint32
+    (m, 3); merge_from, merge_to): a vertex for every different UV at a point, and which of
+    them coincide."""
+    solid = part.solid
+    base = getattr(part, "base", None)
+    before = solid.verts if base is None or len(base.verts) != len(solid.verts) else base.verts
+    polys = solid.polygons()
+    loop = solid.loop_uvs()
+    props, index, first, tris, merge_from, merge_to = [], {}, {}, [], [], []
+    start = 0
+    for poly in polys:
+        n = len(poly)
+        uv = loop[start:start + n] if loop is not None else np.zeros((n, 2), np.float32)
+        start += n
+        corner = {v: i for i, v in enumerate(poly)}
+
+        def vertex(v):
+            u = uv[corner[v]]
+            key = (v, round(float(u[0]), 6), round(float(u[1]), 6))
+            if key not in index:
+                index[key] = len(props)
+                props.append((*solid.verts[v], u[0], u[1], *before[v]))
+                if v in first:
+                    merge_from.append(index[key])
+                    merge_to.append(first[v])
+                else:
+                    first[v] = index[key]
+            return index[key]
+
+        for tri in solids.triangulate(solid.verts, poly):
+            tris.append([vertex(v) for v in tri])
+    return (np.asarray(props, np.float32).reshape(-1, 8), np.asarray(tris, np.uint32).reshape(-1, 3),
+            np.asarray(merge_from, np.uint32), np.asarray(merge_to, np.uint32))
+
+
+def combine_textured(parts, before=False):
+    """`combine`, keeping UVs: (points (n, 3), uvs (n, 2), tris (m, 3), part_of_tri (m,)). The
+    surface is the one `combine` makes; vertices are repeated where the UVs differ. With
+    `before`, a fifth array: where each point was before its part's displacements."""
+    if _m3 is None:
+        raise CsgError("booleans need the manifold3d package (pip install manifold3d)")
+    order = [i for i, p in enumerate(parts) if p.mode == "add" and not p.solid.empty] + \
+            [i for i, p in enumerate(parts) if p.mode != "add" and not p.solid.empty]
+    if not order or parts[order[0]].mode != "add":
+        raise CsgError("there is nothing to subtract from: give the shape a part that adds")
+    owner, result = {}, None
+    for i in order:
+        part = parts[i]
+        props, tris, merge_from, merge_to = textured(part)
+        original = _m3.Manifold.reserve_ids(1)
+        mesh = _m3.Mesh(vert_properties=props, tri_verts=tris, merge_from_vert=merge_from,
+                        merge_to_vert=merge_to, run_original_id=np.asarray([original], np.uint32),
+                        run_index=np.asarray([0, 3 * len(tris)], np.uint32))
+        try:
+            piece = _m3.Manifold(mesh)
+            status = piece.status()
+        except Exception as exc:
+            raise CsgError(f"part '{part.name}' isn't a closed solid, so it can't be cut or added ({exc})") from None
+        if status != _m3.Error.NoError:
+            raise CsgError(f"part '{part.name}' isn't a closed solid, so it can't be cut or added "
+                           f"({getattr(status, 'name', status)})")
+        owner[original] = i
+        if result is None:
+            result = piece
+        elif part.mode == "add":
+            result = result + piece
+        elif part.mode == "subtract":
+            result = result - piece
+        else:
+            result = result ^ piece
+    mesh = result.to_mesh()
+    props = np.asarray(mesh.vert_properties, np.float32)
+    tris = np.asarray(mesh.tri_verts, np.int64).reshape(-1, 3)
+    part_of_tri = np.full(len(tris), -1, np.int64)
+    runs, starts = list(mesh.run_original_id), list(mesh.run_index)
+    for k, original in enumerate(runs):
+        part_of_tri[int(starts[k]) // 3:int(starts[k + 1]) // 3] = owner.get(int(original), -1)
+    out = (props[:, :3].astype(np.float64), props[:, 3:5].astype(np.float64), tris, part_of_tri)
+    return out + (props[:, 5:8].astype(np.float64),) if before else out
+
+
 # ---- back to faces a person can work with -----------------------------------------------
 # Manifold hands back triangles. Each one remembers the part and the face it was cut from,
 # so the triangles of one face are joined back into that face: one n-gon where the face kept
