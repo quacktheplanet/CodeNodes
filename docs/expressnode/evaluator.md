@@ -103,6 +103,6 @@ the in-Blender *visual/UX* check needs Blender.
 
 ## Related
 
-- `design/PLAN.md` — milestones (M6)
-- `../TESTING.md` / `design/TESTING-CHECKLIST.md` — the M6 test map
+- `../notes/expressnode/design/PLAN.md` — milestones (M6)
+- `TESTING.md` / `../notes/expressnode/design/TESTING-CHECKLIST.md` — the M6 test map
 - `emission.md` — the GN backend it complements

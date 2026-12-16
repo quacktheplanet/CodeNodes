@@ -127,4 +127,4 @@ Everything is built from the Geometry Nodes library above and 17 parametric gene
 
 This is a first version. Layouts are sensible and every check passes, but the equipment is
 simple and blocky, and house plans come out boxy. How it works, and the research behind it, is
-in [MODELING_RESEARCH.md](MODELING_RESEARCH.md).
+in [MODELING_RESEARCH.md](notes/MODELING_RESEARCH.md).

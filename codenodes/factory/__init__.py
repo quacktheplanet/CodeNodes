@@ -11,5 +11,5 @@
     build.py      the building and equipment in Blender (bpy)
     tools.py      the six tools an assistant uses (bpy)
 
-See docs/MODELING_RESEARCH.md for the reasoning and ROADMAP P2.8 for what is done.
+See docs/notes/MODELING_RESEARCH.md for the reasoning and ROADMAP P2.8 for what is done.
 """

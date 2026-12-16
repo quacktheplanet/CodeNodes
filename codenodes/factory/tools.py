@@ -1,4 +1,4 @@
-"""The six mid-level tools an assistant drives a building with (see docs/MODELING_RESEARCH.md):
+"""The six mid-level tools an assistant drives a building with (see docs/notes/MODELING_RESEARCH.md):
 
     plan_site(spec)          validate + solve; a plan with a text grid view and a picture
     edit_plan(name, ops)     move / resize / add / remove spaces, change rules; re-solve locally

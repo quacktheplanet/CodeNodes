@@ -26,7 +26,9 @@
   tutorial), GPU code nodes (a user guide), the feature list (grouped by purpose), the tour, code
   objects, assistants, web pages, rendering and tests. Implementation notes moved to a new
   `docs/internals.md`, and the starter-node proposals moved to the roadmap.
-- `TODO.md` is now `ROADMAP.md`. The September 2026 roadmap moved to `docs/history/`. On Windows
+- `TODO.md` is now `ROADMAP.md`. The September 2026 roadmap, the research pages and
+  ExpressNode's design plans and build history moved to `docs/notes/`, which is labelled as dated
+  working notes. On Windows
   and macOS, `docs/ROADMAP.md` and `docs/roadmap.md` were the same file name; that clash is gone.
 - The design proposal (`docs/design.md`) and the normal-map experiment moved to Code Shapes.
 

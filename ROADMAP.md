@@ -84,7 +84,7 @@ First check whether layer and frame information survives Grease Pencil to Curves
 ### Node trees on the web
 - Compile ordinary Geometry Nodes trees to GPU code for the browser, alongside code nodes. A spike
   compiled a 63-node terrain tree to GLSL that matched Blender exactly; see
-  [docs/FEASIBILITY.md](docs/FEASIBILITY.md).
+  [docs/notes/FEASIBILITY.md](docs/notes/FEASIBILITY.md).
 
 ### Starter library
 Only the starter nodes the demo scenes need are built so far. Candidates for the next set:

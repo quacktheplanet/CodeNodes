@@ -34,11 +34,8 @@ Start with the [README](../README.md): what CodeNodes is, how to install it, and
 
 ## Background
 
-| Page | What it covers |
-|---|---|
-| [RESEARCH.md](RESEARCH.md) | Background research: virtualized geometry, Geometry Nodes agents, related tools |
-| [FEASIBILITY.md](FEASIBILITY.md) | Could Geometry Nodes trees run in a browser? A spike and its results |
-| [MODELING_RESEARCH.md](MODELING_RESEARCH.md) | How others turn language into buildings and scenes, and the plan behind "buildings from a spec" |
-| [history/roadmap-2026-09.md](history/roadmap-2026-09.md) | The September 2026 roadmap, kept for its lessons learned |
+[notes/](notes/README.md) holds working notes kept for the record: research, feasibility tests,
+ExpressNode's design plans and build history, and the September 2026 roadmap. They are dated and
+are not documentation of how CodeNodes works today.
 
 The images in this folder are renders made by the example scripts and the test suites.

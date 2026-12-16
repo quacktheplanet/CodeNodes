@@ -90,4 +90,4 @@ parity is confirmed when the runtime is present.
 
 - `evaluator.md` — the oracle and the reference noise spec this matches
 - `emission.md` — the GN backend (the other target of the same IR)
-- `design/PLAN.md` / `../TESTING.md` / `design/TESTING-CHECKLIST.md` — milestone status & test map
+- `../notes/expressnode/design/PLAN.md` / `TESTING.md` / `../notes/expressnode/design/TESTING-CHECKLIST.md` — milestone status & test map

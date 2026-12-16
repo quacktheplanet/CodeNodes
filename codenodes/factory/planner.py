@@ -1,7 +1,7 @@
 """Spec -> plan: where every space goes, the aisles between them, walls, doors, docks,
 windows, columns and stairs. Pure Python, seeded: the same spec and seed give the same plan.
 
-The method (after SLP / CORELAP-style planning, see docs/MODELING_RESEARCH.md):
+The method (after SLP / CORELAP-style planning, see docs/notes/MODELING_RESEARCH.md):
 
 1. Spaces are laid in strips along the building's long side, with an aisle between every
    two strips, so every space fronts an aisle and every aisle runs from one end wall to

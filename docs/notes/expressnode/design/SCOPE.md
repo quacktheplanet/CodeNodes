@@ -1,6 +1,6 @@
 # ExpressNode — Scope & Vision
 
-> **Design and development notes,** written while ExpressNode was being built (it was called Coding Nodes then). Kept for anyone curious about how it works; some file paths and statuses describe the code at the time. For using ExpressNode, start with the [README](../../README.md).
+> **Design and development notes,** written while ExpressNode was being built (it was called Coding Nodes then). Kept for anyone curious about how it works; some file paths and statuses describe the code at the time. For using ExpressNode, start with the [README](../../../README.md).
 
 ## Vision
 
@@ -97,4 +97,4 @@ them can be added later without rewriting the core.
 - `SPEC.md` — architecture.
 - `PLAN.md` — concrete build steps.
 - `docs/expression-reference.md` — Python surface.
-- `docs/existing-alternatives.md` — comparison with related tools.
+- `docs/expressnode/existing-alternatives.md` — comparison with related tools.
