@@ -43,7 +43,7 @@ A part can also be one function of u (around) and v (along) giving a point, a dy
 
 A part can be finished: `displace 0.002 * noise(x * 40, y * 40, z * 40) refine 2` moves each
 vertex along its normal (`distance(other)` in that maths measures to a part above), and
-`relax 5 strength 0.5` evens the mesh out, and `drape onto table rounds 20` lays a sheet over a
+`relax 5 strength 0.5` evens the mesh out (`keep size` stops it shrinking), and `drape onto table rounds 20` lays a sheet over a
 part above.
 
 Every number can be maths (`height * 0.45`, `sin(t * tau)`), so a shape is a formula,
@@ -95,7 +95,7 @@ KEYWORDS = {
     "follow": ("from", "to", "steps", "as"),
     "surface": ("around", "along", "cap"),
     "displace": ("refine",),
-    "relax": ("strength",),
+    "relax": ("strength", "keep"),
     "drape": ("onto", "rounds", "gap", "floor"),
     "spline": ("steps", "as"),
     "repeat": (),
@@ -979,26 +979,34 @@ def _build_all(parts, scope, res, hold=None):
     return built
 
 
-DISTANCE_CALL = re.compile(r"\bdistance\s*\(\s*([A-Za-z_]\w*)\s*\)")
+DISTANCE_CALL = re.compile(r"\b(signed_distance|distance)\s*\(\s*([A-Za-z_]\w*)\s*\)")
 
 
 def displace_maths(text, others, line_no):
-    """`distance(handle)` in displace maths -> a name for the per-vertex distances, and the
-    part names it needs. Only parts written above this one can be measured."""
+    """`distance(handle)` and `signed_distance(handle)` in displace maths -> a name for the
+    per-vertex values, and what they need: [(kind, part name), ...] with kind "distance" or
+    "signed_distance". Only parts written above this one can be measured. `others` only has
+    to know the names (a host that builds parts its own way passes its own mapping)."""
     needed = []
 
     def swap(match):
-        name = match.group(1)
+        kind, name = match.group(1), match.group(2)
         if name not in others:
-            _fail(line_no, f"distance({name}): there is no part called '{name}' above this one "
+            _fail(line_no, f"{kind}({name}): there is no part called '{name}' above this one "
                            "(a part can measure the distance to parts written before it)")
-        if name not in needed:
-            needed.append(name)
-        return f"_distance_{name}"
+        if (kind, name) not in needed:
+            needed.append((kind, name))
+        return f"_{kind}_{name}"
     text = DISTANCE_CALL.sub(swap, text)
-    if re.search(r"\bdistance\s*\(", text):
+    if re.search(r"\b(signed_)?distance\s*\(", text):
         _fail(line_no, "distance takes the name of a part: `distance(handle)`")
     return text, needed
+
+
+def measured(needed, points, others):
+    """The values `displace_maths` named, at these points: {"_distance_handle": array, ...}."""
+    measure = {"distance": solids.distance_to, "signed_distance": solids.signed_distance_to}
+    return {f"_{kind}_{name}": measure[kind](points, others[name]) for kind, name in needed}
 
 
 def _displace(solid, positional, named, scope, others, line_no):
@@ -1006,13 +1014,16 @@ def _displace(solid, positional, named, scope, others, line_no):
         _fail(line_no, "displace needs an amount, as maths of x, y and z: "
                        "`displace 0.002 * noise(x * 40, y * 40, z * 40)`")
     text, needed = displace_maths(", ".join(positional), others, line_no)
+    for kind, name in needed:
+        if kind == "signed_distance" and not solids.is_closed(others[name]):
+            _fail(line_no, f"signed_distance({name}): '{name}' is open, so it has no inside; "
+                           f"use distance({name})")
     if "refine" in named:
         solid = solids.subdivide(solid, integer(named["refine"], scope, "refine", 0, 6))
     v = np.asarray(solid.verts, np.float64)
     names = dict(scope)
     names["x"], names["y"], names["z"] = v[:, 0], v[:, 1], v[:, 2]
-    for other in needed:
-        names[f"_distance_{other}"] = solids.distance_to(v, others[other])
+    names.update(measured(needed, v, others))
     amounts = np.broadcast_to(np.asarray(evaluate(text, names), float), (len(v),))
     return solids.displace(solid, amounts)
 
@@ -1021,27 +1032,32 @@ def _relax(solid, positional, named, scope, line_no):
     if not positional:
         _fail(line_no, "relax needs how many rounds: `relax 10`, or `relax 10 strength 0.5`")
     rounds = integer(positional[0], scope, "rounds", 0, 1000)
+    keep = str(named.get("keep", "")).strip().lower()
+    if "keep" in named and keep != "size":
+        _fail(line_no, f"relax keep {keep}: the only thing relax can keep is `size`: `relax 10 keep size`")
     weights = 1.0
     if "strength" in named:
         v = np.asarray(solid.verts, np.float64)
         names = dict(scope)
         names["x"], names["y"], names["z"] = v[:, 0], v[:, 1], v[:, 2]
         weights = evaluate(named["strength"], names)
-    return solids.relax(solid, rounds, weights)
+    return solids.relax(solid, rounds, weights, keep_size=bool(keep))
 
 
-def drape_target(named, others, line_no):
-    name = str(named.get("onto", "")).strip()
-    if not name:
-        _fail(line_no, "drape needs something to lie on: `drape onto table`")
-    if name not in others:
-        _fail(line_no, f"drape onto {name}: there is no part called '{name}' above this one "
-                       "(a part can only lie on parts written before it)")
-    return name
+def drape_targets(named, others, line_no):
+    """The names after `onto`: one part, or several with commas between them."""
+    names = [n.strip() for n in str(named.get("onto", "")).split(",")]
+    if not all(re.fullmatch(r"[A-Za-z_]\w*", n) for n in names):
+        _fail(line_no, "drape needs something to lie on: `drape onto table`, or `drape onto table, ball`")
+    for name in names:
+        if name not in others:
+            _fail(line_no, f"drape onto {name}: there is no part called '{name}' above this one "
+                           "(a part can only lie on parts written before it)")
+    return list(dict.fromkeys(names))
 
 
 def _drape(solid, named, scope, others, line_no):
-    target = others[drape_target(named, others, line_no)]
+    target = [others[name] for name in drape_targets(named, others, line_no)]
     rounds = integer(named.get("rounds", 20), scope, "rounds", 0, 1000)
     gap = number(named.get("gap", 0), scope, "gap")
     floor = number(named["floor"], scope, "floor") if "floor" in named else None
@@ -1245,7 +1261,11 @@ def _build_part(name, mode, ops, scope, res=None, others=None, held=None, look=N
             elif word == "relax":
                 if solid is None:
                     _fail(line_no, "relax needs something to even out: put it after revolve, extrude, surface…")
-                solid = _relax(solid, positional, named, scope, line_no)
+                # the draft pass only measures the shape's size, to turn `detail` into a
+                # tolerance. How much a plain relax shrinks depends on how fine the mesh is,
+                # and on a draft mesh that is a lot: the size is taken before relaxing.
+                if res is None or res.mode != "draft":
+                    solid = _relax(solid, positional, named, scope, line_no)
             elif word == "drape":
                 if solid is None:
                     _fail(line_no, "drape needs a sheet to lay down: a `surface` (or any part) above it")

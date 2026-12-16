@@ -1316,6 +1316,38 @@ def _point_triangle(p, tri):
     return np.linalg.norm(p - q, axis=1)
 
 
+def inside(points, solid):
+    """Which points are inside a closed `solid`: the winding number of its faces round each
+    point (the solid angles they cover, added up; Van Oosterom and Strackee's formula). It is
+    1 inside and 0 outside whatever the faces look like, so thin walls and sharp corners can't
+    fool it the way counting ray crossings can. Points outside the part's box skip the sum."""
+    pts = np.asarray(points, np.float64).reshape(-1, 3)
+    tri = triangles_of(solid)
+    out = np.zeros(len(pts), bool)
+    if not len(tri):
+        return out
+    lo, hi = tri.reshape(-1, 3).min(axis=0), tri.reshape(-1, 3).max(axis=0)
+    near = np.nonzero(((pts >= lo) & (pts <= hi)).all(axis=1))[0]
+    step = max(1, 1_000_000 // max(1, len(tri)))
+    for start in range(0, len(near), step):
+        idx = near[start:start + step]
+        a = tri[None, :, 0, :] - pts[idx, None, :]
+        b = tri[None, :, 1, :] - pts[idx, None, :]
+        c = tri[None, :, 2, :] - pts[idx, None, :]
+        la, lb, lc = np.linalg.norm(a, axis=2), np.linalg.norm(b, axis=2), np.linalg.norm(c, axis=2)
+        triple = (a * np.cross(b, c)).sum(axis=2)
+        under = la * lb * lc + (a * b).sum(axis=2) * lc + (b * c).sum(axis=2) * la + (c * a).sum(axis=2) * lb
+        turns = np.arctan2(triple, under).sum(axis=1) / (2.0 * math.pi)
+        out[idx] = np.abs(turns) > 0.5
+    return out
+
+
+def signed_distance_to(points, solid):
+    """distance_to with a sign: negative inside `solid`, which has to be closed."""
+    d = distance_to(points, solid)
+    return np.where(inside(points, solid) & (d > 0), -d, d)
+
+
 def mesh_edges(solid):
     """Every edge once, as an (e, 2) array of vertex pairs, smaller index first."""
     pairs = []
@@ -1328,22 +1360,37 @@ def mesh_edges(solid):
     return np.unique(e, axis=0)
 
 
-def relax(solid, rounds, weights=1.0):
+KEEP_STEP = 0.5
+
+
+def relax(solid, rounds, weights=1.0, keep_size=False):
     """Even the mesh out, as Blender's Blur Attribute node does to positions: each round,
     every vertex moves to (itself + w x the sum of its neighbours) / (1 + w x how many), all at
     once; w (one per vertex, 0 holds it still) is worked out before the first round. It
-    shrinks a shape as it smooths it."""
+    shrinks a shape as it smooths it.
+
+    keep_size: each round is two steps instead: half-way to where that move would put the
+    vertex, then the same half step back out from where it would put it next (Taubin's
+    two-step smoothing with equal steps). What one step shrinks the other restores, so only
+    what differs between them goes: bumps a few faces across. The shape as a whole stays
+    put, and nothing is ever made larger."""
     v = np.asarray(solid.verts, np.float64)
     w = np.maximum(np.broadcast_to(np.asarray(weights, np.float64), (len(v),)), 0.0)
     if not np.isfinite(w).all():
         raise ExprError("relax: the strength is not finite — check the maths")
     e = mesh_edges(solid)
     deg = np.bincount(e.ravel(), minlength=len(v)).astype(np.float64)
-    for _ in range(int(rounds)):
+    def evened(v):
         total = np.zeros_like(v)
         np.add.at(total, e[:, 0], v[e[:, 1]])
         np.add.at(total, e[:, 1], v[e[:, 0]])
-        v = (v + w[:, None] * total) / (1.0 + w * deg)[:, None]
+        return (v + w[:, None] * total) / (1.0 + w * deg)[:, None]
+    for _ in range(int(rounds)):
+        if keep_size:
+            v = v + KEEP_STEP * (evened(v) - v)
+            v = v - KEEP_STEP * (evened(v) - v)
+        else:
+            v = evened(v)
     return solid.copy(verts=v)
 
 
@@ -1380,20 +1427,28 @@ def tops(points, solid):
 
 
 def drape_support(solid, onto, gap=0.0, floor=None):
-    """How low each vertex of a cloth may go over `onto`: high enough that none of the faces
-    around it dips into `onto` (`gap` clear of it), or the floor (`onto`'s lowest point unless
-    given). A face is held up by the highest of `onto` under its corners, the middles of its
+    """How low each vertex of a cloth may go over `onto` (one solid or several): high enough
+    that none of the faces around it dips into any of them (`gap` clear), or the floor (their
+    lowest point unless given). A face is held up by the highest of `onto` under its corners, the middles of its
     edges and its centre; each vertex by the highest of the faces round it. Checking the
     vertices alone let the faces between them cut through, most of all where the cloth leaves
     the edge of what it lies on."""
     v = np.asarray(solid.verts, np.float64)
-    target = np.asarray(onto.verts, np.float64)
-    floor = float(target[:, 2].min()) if floor is None else float(floor)
+    targets = list(onto) if isinstance(onto, (list, tuple)) else [onto]
+    if floor is None:
+        floor = min(float(np.asarray(t.verts, np.float64)[:, 2].min()) for t in targets)
+    floor = float(floor)
     polys = solid.polygons()
     edges = mesh_edges(solid)
-    t_vert = tops(v, onto)
-    t_edge = tops(0.5 * (v[edges[:, 0]] + v[edges[:, 1]]), onto) if len(edges) else np.zeros(0)
-    t_face = tops(np.array([v[list(p)].mean(axis=0) for p in polys]), onto) if polys else np.zeros(0)
+
+    def highest(points):                             # the highest of the targets under each point
+        best = np.full(len(points), -np.inf)
+        for target in targets:
+            best = np.maximum(best, tops(points, target))
+        return best
+    t_vert = highest(v)
+    t_edge = highest(0.5 * (v[edges[:, 0]] + v[edges[:, 1]])) if len(edges) else np.zeros(0)
+    t_face = highest(np.array([v[list(p)].mean(axis=0) for p in polys])) if polys else np.zeros(0)
     edge_of = {(int(a), int(b)): k for k, (a, b) in enumerate(edges)}
     held = t_vert.copy()
     for f, poly in enumerate(polys):

@@ -21,4 +21,4 @@ part plinth
 part stone
   surface pebble
   displace rough * (noise(x * grain, y * grain, z * grain) - 0.5) * clamp(distance(plinth) / fade, 0, 1) refine 1
-  relax soften strength 0.5
+  relax soften strength 0.5 keep size

@@ -43,8 +43,9 @@ can wire it into more nodes (a Transform, a Join, an Instance on Points). Update
   arc / curve / close / shell) is turned into a solid with `revolve`, `extrude`, `sweep`
   along a `path`, or `loft`; or skip the profile: `def hull(u, v) = (x, y, z)` then
   `surface hull` is a skin whose section can morph, twist and swell; finish a part with
-  `displace amount refine k` (maths of x, y, z, with `distance(other)` to a part above) and
-  `relax n strength w`; lay a sheet over a part with `drape onto other rounds n`; `part name subtract` cuts one part from another; `bevel`
+  `displace amount refine k` (maths of x, y, z, with `distance(other)` to a part above, or `signed_distance(other)`,
+  negative inside it) and `relax n strength w` (add `keep size` so it doesn't shrink); lay a sheet
+  over parts with `drape onto other rounds n` (`drape onto table, vase` for several); `part name subtract` cuts one part from another; `bevel`
   rounds edges. Any number can be maths (`radius * 0.38`, `sin(t * pi)`). See
   [reference/shape-language.md](reference/shape-language.md).
 - **mesh** (GLSL): `float sdf(vec3 p)` returns the signed distance to the surface in
