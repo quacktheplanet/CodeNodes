@@ -88,13 +88,28 @@ class Mesh:
         return f"Mesh({len(self.verts)} verts, {len(self.polys)} faces, {len(self.part_names)} parts)"
 
 
-def build(shape, values=None, displace="geometry", refine=0):
+def build(shape, values=None, displace="geometry", refine=0, tolerance=None):
     """The shape at these slider values, as one Mesh. Raises ExprError (CsgError for a boolean
     that can't be done) worded for whoever wrote the shape.
 
     displace="map" builds a light version for `bake_normal_map`: every `displace` still moves
     the vertices, so the outline is right, but its `refine` is cut down to `refine` (none by
-    default). The normal map then carries what the faces are too coarse to show."""
+    default). The normal map then carries what the faces are too coarse to show.
+
+    With `tolerance` (metres) the refine is chosen instead: the least that keeps the light
+    mesh within that distance of the full one everywhere. The mesh says what was chosen and
+    how far off it is, in `mesh.kept_refine` and `mesh.off_by`."""
+    if displace == "map" and tolerance is not None:
+        tolerance = float(tolerance)
+        if not tolerance > 0:
+            raise ExprError("the tolerance is a distance in metres, above zero: 0.0005 is half a millimetre")
+        full = build(shape, values)
+        for kept in range(0, 7):
+            mesh = build(shape, values, displace="map", refine=kept)
+            mesh.kept_refine, mesh.off_by = kept, off_by(full, mesh)
+            if mesh.off_by <= tolerance:
+                break
+        return mesh
     parts = [p for p in shape.build_parts(values, displace=displace, refine=refine) if not p.solid.empty]
     names = [p.name for p in parts]
     finish = shape.finish_options(values).get("bevels", [])
@@ -111,6 +126,14 @@ def build(shape, values=None, displace="geometry", refine=0):
             owners.append(k)
         start += len(v)
     return Mesh(np.vstack(verts) if verts else np.zeros((0, 3)), polys, owners, names, False, (), parts)
+
+
+def off_by(full, light):
+    """The farthest any vertex of `full` is from the surface of `light`, in metres: how much of
+    the full mesh's outline the light one misses."""
+    if not len(full.verts) or not len(light.verts):
+        return 0.0
+    return float(solids.distance_to_triangles(full.verts, light.verts[light.triangles()]).max())
 
 
 def obj_text(mesh, y_up=True):
@@ -597,6 +620,59 @@ def _spread(image, done, texels):
     return image
 
 
+def _any_hit(origin, direction, reach, a, e1, e2, tree):
+    """Which rays (origin + t x direction, 0 < t < reach) meet any triangle (corner a, edges e1
+    and e2). Every ray walks the tree of boxes at once: the (ray, box) pairs still alive are
+    tested together, a pair whose ray misses the box is dropped, the rest move on to the box's
+    two children, and at a leaf the ray is tested against its few triangles. A ray that has hit
+    something drops out of every pair."""
+    node_low, node_high, left, right, first, count, order = tree
+    pad = 1e-6 * float(np.abs(np.concatenate([node_low[0], node_high[0]])).max() + reach)
+    node_low, node_high = (node_low - pad).astype(np.float32), (node_high + pad).astype(np.float32)
+    a, e1, e2 = a.astype(np.float32), e1.astype(np.float32), e2.astype(np.float32)
+    blocked = np.zeros(len(origin), bool)
+    reach = np.float32(reach)
+    for start in range(0, len(origin), 200_000):
+        o = origin[start:start + 200_000].astype(np.float32)
+        d = direction[start:start + 200_000].astype(np.float32)
+        with np.errstate(divide="ignore"):
+            inv = np.float32(1.0) / d
+        hit_any = np.zeros(len(o), bool)
+        ray, node = np.arange(len(o)), np.zeros(len(o), np.int64)
+        while len(ray):
+            with np.errstate(invalid="ignore"):
+                t0, t1 = (node_low[node] - o[ray]) * inv[ray], (node_high[node] - o[ray]) * inv[ray]
+            near = np.fmax(np.fmin(t0, t1).max(axis=1), 0.0)       # fmin/fmax: 0 x inf (a ray along a face) counts as no limit
+            far = np.fmin(np.fmax(t0, t1).min(axis=1), reach)
+            through = near <= far
+            ray, node = ray[through], node[through]
+            at_leaf = left[node] < 0
+            leaf_ray, leaf_node = ray[at_leaf], node[at_leaf]
+            if len(leaf_ray):
+                n = count[leaf_node]
+                r = np.repeat(leaf_ray, n)
+                within = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
+                tri = order[np.repeat(first[leaf_node], n) + within]
+                D, E1, E2 = d[r], e1[tri], e2[tri]
+                P = np.cross(D, E2)
+                det = (E1 * P).sum(axis=1)
+                ok = np.abs(det) > 1e-12
+                inv_det = 1.0 / np.where(ok, det, 1.0)
+                T = o[r] - a[tri]
+                u = (T * P).sum(axis=1) * inv_det
+                Q = np.cross(T, E1)
+                v = (D * Q).sum(axis=1) * inv_det
+                t = (E2 * Q).sum(axis=1) * inv_det
+                hit = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 0) & (t < reach)
+                hit_any[r[hit]] = True
+            ray, node = ray[~at_leaf], node[~at_leaf]
+            ray, node = np.concatenate([ray, ray]), np.concatenate([left[node], right[node]])
+            alive = ~hit_any[ray]
+            ray, node = ray[alive], node[alive]
+        blocked[start:start + 200_000] = hit_any
+    return blocked
+
+
 def bake_occlusion(mesh, size=256, rays=32, reach=None, spread=4):
     """An ambient occlusion map, (size, size, 3) uint8 grey, in the mesh's `atlas()` layout:
     how open each point of the surface is to its surroundings, white for fully open. From each
@@ -632,36 +708,12 @@ def bake_occlusion(mesh, size=256, rays=32, reach=None, spread=4):
     ang = angle[None, :] + turn[:, None]
     dx, dy, dz = radius * np.cos(ang), radius * np.sin(ang), np.sqrt(1.0 - radius ** 2)[None, :]
     direction = dx[..., None] * t[:, None, :] + dy[..., None] * b[:, None, :] + dz[..., None] * n[:, None, :]
-    # only the triangles within reach of a texel can shade it: sort the texels into boxes
-    low = points.min(axis=0)
-    cell = reach / 3.0
-    box = np.floor((origin - low) / cell).astype(int)
-    tri_low, tri_high = corners.min(axis=1), corners.max(axis=1)
-    blocked = np.zeros((len(origin), rays), bool)
-    keys, inverse = np.unique(box, axis=0, return_inverse=True)
-    inverse = inverse.reshape(-1)
-    for key_index, key in enumerate(keys):
-        texels = np.nonzero(inverse == key_index)[0]
-        lo_box, hi_box = low + key * cell - reach, low + (key + 1) * cell + reach
-        near = np.nonzero(np.all(tri_high >= lo_box, axis=1) & np.all(tri_low <= hi_box, axis=1))[0]
-        if not len(near):
-            continue
-        A, E1, E2 = a[near].astype(np.float32), e1[near].astype(np.float32), e2[near].astype(np.float32)
-        step = max(1, int(2_000_000 // (rays * len(near))))
-        for start in range(0, len(texels), step):
-            pick = texels[start:start + step]
-            D = direction[pick].astype(np.float32)[:, :, None, :]            # (n, rays, 1, 3)
-            O = origin[pick].astype(np.float32)[:, None, None, :]
-            P = np.cross(D, E2[None, None])
-            det = (E1[None, None] * P).sum(axis=-1)
-            inv = 1.0 / np.where(np.abs(det) > 1e-12, det, 1.0)
-            T = O - A[None, None]
-            u = (T * P).sum(axis=-1) * inv
-            Q = np.cross(T, E1[None, None])
-            v = (D * Q).sum(axis=-1) * inv
-            far = (E2[None, None] * Q).sum(axis=-1) * inv
-            hit = (np.abs(det) > 1e-12) & (u >= 0) & (v >= 0) & (u + v <= 1) & (far > 0) & (far < reach)
-            blocked[pick] = hit.any(axis=-1)
+    # every ray against a tree of boxes round the triangles, so a ray only meets the few
+    # triangles near its path
+    tree = solids.box_tree(corners.min(axis=1), corners.max(axis=1))
+    count = len(origin)
+    blocked = _any_hit(np.repeat(origin, rays, axis=0), direction.reshape(-1, 3), reach, a, e1, e2, tree)
+    blocked = blocked.reshape(count, rays)
     open_share = 1.0 - blocked.mean(axis=1)
     image[rows, cols] = np.clip(np.round(open_share * 255), 0, 255).astype(np.uint8)[:, None]
     done[rows, cols] = True

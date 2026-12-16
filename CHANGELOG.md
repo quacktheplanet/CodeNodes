@@ -21,9 +21,15 @@
 - The install check expected more than 100 faces from a lamp shade that is correctly one ring of
   48, and stopped there. It now runs to the end (35 checks).
 
-## Unreleased: Code Shapes 0.9
+## Unreleased: Code Shapes 0.10
 
-- The copy of Code Shapes is updated from 0.1.0 to 0.9.0.
+- The copy of Code Shapes is updated from 0.1.0 to 0.10.0.
+- **`distance()` is faster.** It walks a search tree instead of checking every triangle, with
+  the same numbers to the last digit: 10,000 points against 7,568 triangles took 2.1 s and now
+  take 0.26 s. Web pages gain more (6.4 s to 0.3 s on a similar case).
+- New in the copy, usable from Python (`codenodes.shapes.export`): occlusion baking is about
+  six times faster on the stone example, and `export.build(shape, displace="map",
+  tolerance=…)` chooses how much of each `refine` a baked mesh keeps.
 - **New in the language, built by the add-on and converted by Shape to Nodes:**
   `relax n keep size` (smooths without shrinking; in nodes, a Repeat Zone of two Blur Attribute
   steps), `signed_distance(part)` in `displace` maths (negative inside the part; in nodes,

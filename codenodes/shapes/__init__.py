@@ -24,7 +24,7 @@ from .language import KEYWORDS, SELECTORS, TEMPLATE, Part, Shape, ShapeError, pa
 from .solids import (MAX_FACES, Path, Profile, Solid, array, extrude, join, loft, mirror, place,
                      revolve, shell, sweep, transform)
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 __all__ = ["parse", "Shape", "Part", "ShapeError", "ExprError", "evaluate", "TEMPLATE",
            "KEYWORDS", "SELECTORS", "split_args", "Profile", "Path", "Solid", "revolve", "extrude",

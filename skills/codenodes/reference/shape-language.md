@@ -133,7 +133,7 @@ part stone
   by their corner angle) by maths of `x, y, z`. Positive is outward. `refine k` (0 to 6) splits every
   face k times first (simple subdivision: the shape doesn't change), so there is something to move.
   When exporting glTF, `--bake` skips the `refine` and puts the detail the mesh then can't
-  show into a normal map.
+  show into a normal map (`--tolerance` keeps as much of the refine as the outline needs).
 - `distance(name)` in that maths: how far the vertex is from the part called `name`, which must be
   written above (the part as built: before its bevels, before booleans). Not signed: inside
   counts as distance to the surface.
