@@ -46,4 +46,4 @@ compared with the reference, plus a 1M-point dispatch. It needs Node.js and pupp
 Release checks run on Blender 5.0.1, 5.1.2 and 5.2.2.
 
 The original milestone-by-milestone checklist is kept in
-[docs/design/TESTING-CHECKLIST.md](docs/design/TESTING-CHECKLIST.md).
+[design/TESTING-CHECKLIST.md](design/TESTING-CHECKLIST.md).

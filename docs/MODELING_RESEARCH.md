@@ -7,7 +7,7 @@ system, not a separate toy. Pieces that can ship on their own go in a Geometry N
 folder.
 
 This note is research plus a plan. Nothing here is implemented yet. It builds on
-`docs/RESEARCH.md` §2 (capability libraries, representation) and the P2.5 section of `ROADMAP.md`.
+`docs/RESEARCH.md` §2 (capability libraries, representation) and the P2.5 section of `history/roadmap-2026-09.md`.
 
 ---
 

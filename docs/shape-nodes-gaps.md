@@ -5,8 +5,8 @@
 convert yet, or converts but comes out a little different from the add-on's own build, with
 the idea for closing each one: an adapter modifier after the node one, a node group, or a
 workflow. Nothing here has to be fixed before other work goes on; the list is so nothing gets
-lost. The wider picture (the PR stack, the roadmap layers, what else could be better) is in
-[roadmap.md](roadmap.md).
+lost. How Code Shapes works in Blender, and the other known limits, are in
+[code-shapes.md](code-shapes.md).
 
 Each gap has an id. The ids under **Refused** are the ones the converter names when it says no
 (`shape_nodes.GAPS`); `tests/test_shape_nodes_gaps.py` fails if one is missing here.
