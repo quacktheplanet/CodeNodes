@@ -82,6 +82,27 @@ part rail
   extrude 0.05 axis y
 """
 
+PART_RING = """
+param turn 270 30 330
+param wide 0.03 0.01 0.05
+part ring
+  profile
+    move 0.02, 0
+    line 0.02 + wide, 0
+    line 0.02 + wide, 0.01
+    line 0.02, 0.01
+    close
+  revolve segments 12 degrees turn
+part back
+  profile
+    move 0.03, 0.02
+    line 0.03, 0.03
+    line 0.05, 0.03
+    line 0.05, 0.02
+    close
+  revolve segments 9 degrees turn / 2
+"""
+
 TURNS = """
 param n 6 1 12
 param lean 20 0 45
@@ -496,6 +517,8 @@ def run():
     same_mesh("rounds", PLATE, [{}, {"w": 0.18, "r": 0.011}, {"w": 0.06, "r": 0.005}])
     same_mesh("classic", CLASSIC, [{}, {"w": 0.15}])
     same_mesh("turns", TURNS, [{}, {"n": 11, "lean": 40}, {"n": 2, "lean": 0}])
+    same_mesh("a closed outline turned part of the way round (capped at both ends, either winding)", PART_RING,
+              [{}, {"turn": 90, "wide": 0.05}, {"turn": 330, "wide": 0.01}])
     same_mesh("rock", ROCK, [{}, {"rough": 0.009}, {"rough": 0.0}])
     same_mesh("curves as code", CURVES, [{}, {"module": 0.003, "belly": 0.09, "lift": 0.011},
                                           {"module": 0.0012, "belly": 0.05, "lift": 0.0}])

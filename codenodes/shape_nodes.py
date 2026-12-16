@@ -830,8 +830,9 @@ def _merge(g, geometry, distance):
 
 def _revolve(g, cloud, n, closed, segments, axis, distance, degrees=None, cap=True):
     """Spin the profile: a grid of profile points x rings, welded where the rings close and
-    on the axis. `degrees` (a value) makes a part turn, whose open profile ends get the
-    profile itself as a face, as solids.revolve does."""
+    on the axis. `degrees` (a value) makes a part turn, whose two ends get the profile itself
+    as a face (an outline that starts and ends on the axis, or a closed one), as
+    solids.revolve does."""
     columns = n + (1 if closed else 0)
     rows = g.add(segments, 1) if not isinstance(segments, (int, float)) else int(segments) + 1
     if not isinstance(rows, int):
@@ -844,7 +845,7 @@ def _revolve(g, cloud, n, closed, segments, axis, distance, degrees=None, cap=Tr
     pos = g.xyz(g.mul(r, g.math("COSINE", angle)), g.mul(r, g.math("SINE", angle)), z)
     mesh = g.geo("GeometryNodeSetPosition", mesh, Position=g.vector(pos)).outputs[0]
     pieces = [mesh]
-    if degrees is not None and cap and not closed:
+    if degrees is not None and cap:
         # the side faces look in for an anticlockwise profile; Fill Curve's face looks up
         # +Z, which the turn to the start plane points at -Y (out of the start end)
         ccw = _counter_clockwise(g, cloud, n)

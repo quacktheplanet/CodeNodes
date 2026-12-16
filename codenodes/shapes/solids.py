@@ -860,7 +860,7 @@ def revolve(profile, segments=48, degrees=360.0, axis="z", cap=True):
             rows = np.arange(ring_pairs) * prof_pairs + j
             uvs[rows] = planar[faces[rows]]
     solid = Solid(verts, faces, uvs, sharp_edges, tags=tags)
-    if cap and not profile.closed and not full:
+    if cap and not full:
         # The flat ends of a part turn are the profile itself (closed along the axis).
         # Added before the axis is welded so their corners are welded with everything else.
         _add_cap(solid, np.arange(count), points, reverse=False)
