@@ -361,6 +361,42 @@ class CODENODES_OT_export_web(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class CODENODES_OT_nodes_to_code(bpy.types.Operator):
+    bl_idname = "codenodes.nodes_to_code"
+    bl_label = "Export Nodes to Code"
+    bl_description = ("Write this object's Geometry Nodes tree as JavaScript that builds the same geometry in a browser or a game: "
+                      "a module, the runtime it needs, and a three.js page to try it. Sliders stay live; nothing is baked")
+    filepath: StringProperty(subtype='FILE_PATH', default="nodes_to_code/")
+    gpu: bpy.props.BoolProperty(name="GPU Form", default=True,
+                                description="Also write the tree's vertex-moving end as a vertex shader, with the sliders as uniforms")
+    page: bpy.props.BoolProperty(name="Web Page", default=True, description="Also write a three.js page that shows the result")
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.object
+        return obj is not None and any(m.type == 'NODES' and m.node_group is not None for m in obj.modifiers)
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        from . import agent
+        got = agent.nodes_to_code(self.filepath, object=context.object.name, gpu=self.gpu, page=self.page)
+        if not got.get("ok"):
+            self.report({'ERROR'}, got.get("error", "could not export"))
+            return {'CANCELLED'}
+        if got.get("live"):
+            self.report({'INFO'}, f"Nodes to Code: {got['path']} (live{', with a GPU form' if (got.get('gpu') or {}).get('available') else ''})")
+        else:
+            self.report({'WARNING'}, f"Nodes to Code: exported frozen, because {got.get('reason')}")
+        return {'FINISHED'}
+
+
+def _export_menu(self, context):
+    self.layout.operator(CODENODES_OT_nodes_to_code.bl_idname, text="Geometry Nodes to Code (.js)")
+
+
 class CODENODES_OT_gn_make_native(bpy.types.Operator):
     bl_idname = "codenodes.gn_make_native"
     bl_label = "Make Native"
@@ -517,6 +553,8 @@ class CODENODES_PT_gn(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
+        if CODENODES_OT_nodes_to_code.poll(context):
+            layout.operator(CODENODES_OT_nodes_to_code.bl_idname, icon='EXPORT')
         node, group, obj = gn_link.code_node(context)
         rnode, rgroup, _rtree = gn_link.make_real_node(context)
         if rnode is not None:
@@ -710,7 +748,7 @@ def _show_text_beside(win, screen, node_area, text):
 
 classes = (CODENODES_OT_edit_code_popup, CODENODES_OT_gn_add, CODENODES_OT_gn_add_make_real, CODENODES_OT_gn_add_flow, CODENODES_OT_add_object, CODENODES_OT_show_in_gn,
            CODENODES_OT_gn_edit_code, CODENODES_OT_gn_template, CODENODES_OT_gn_rebuild,
-           CODENODES_OT_gn_make_native, CODENODES_OT_export_web, CODENODES_OT_open_graph, *_CATEGORY_MENUS, CODENODES_MT_gn_add,
+           CODENODES_OT_gn_make_native, CODENODES_OT_export_web, CODENODES_OT_nodes_to_code, CODENODES_OT_open_graph, *_CATEGORY_MENUS, CODENODES_MT_gn_add,
            CODENODES_PT_gn)
 
 
@@ -721,6 +759,7 @@ def register():
     for c in classes:
         bpy.utils.register_class(c)
     bpy.types.NODE_MT_add.append(_add_menu)
+    bpy.types.TOPBAR_MT_file_export.append(_export_menu)
     gn_link.register()
     bpy.app.timers.register(_show_code_tick, first_interval=0.6, persistent=True)
     kc = bpy.context.window_manager.keyconfigs.addon
@@ -742,6 +781,7 @@ def unregister():
         bpy.app.timers.unregister(_show_code_tick)
     gn_link.unregister()
     bpy.types.NODE_MT_add.remove(_add_menu)
+    bpy.types.TOPBAR_MT_file_export.remove(_export_menu)
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
 

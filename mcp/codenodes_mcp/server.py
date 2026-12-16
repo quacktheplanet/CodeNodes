@@ -157,6 +157,28 @@ def web_shape(path: str, object: str = "", source: str = "", title: str = "", su
 
 
 @mcp.tool()
+def nodes_to_code(path: str, object: str = "", group: str = "", modifier: str = "", gpu: bool = True,
+                  page: bool = True, title: str = "") -> dict:
+    """Nodes to Code: write a Geometry Nodes tree as a JavaScript module that builds the same
+    geometry in a browser or game engine — no Blender and nothing baked. Give an object with a
+    Geometry Nodes modifier (its tree and the values set on it) or a node group, and the .js
+    path to write. The runtime it needs is copied next to it; page=True adds an index.html that
+    shows it with three.js (sliders, GPU form, levels of detail, meshlets, collision shapes).
+
+    The module exports build(params) (exact geometry) and, where the tree ends in nodes that
+    only move vertices, gpu (the tree as a vertex shader, sliders as uniforms). The answer
+    says "live": true when the whole tree was written as code. If it uses a node that can't
+    be written yet, the export is frozen (the mesh Blender built, same module shape) and the
+    answer names the node and lists what is missing.
+    """
+    args = {"path": path, "gpu": gpu, "page": page}
+    for key, value in (("object", object), ("group", group), ("modifier", modifier), ("title", title)):
+        if value:
+            args[key] = value
+    return _call("nodes_to_code", **args)
+
+
+@mcp.tool()
 def collect(name: str, objects: list, parent: str = "", keep_in_scene: bool = False) -> dict:
     """Put objects in a collection — assets to scatter from (keep_in_scene=False takes the
     originals out of the scene so they do not render), or a named group such as everything

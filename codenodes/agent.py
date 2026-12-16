@@ -1042,6 +1042,53 @@ def web_shape(path, object=None, source=None, title=None, subtitle="", colors=No
         return {"ok": False, "error": str(exc)}
 
 
+def nodes_to_code(path, object=None, group=None, modifier=None, gpu=True, page=True, title=None):
+    """Nodes to Code: a Geometry Nodes tree as a JavaScript module that builds the same thing
+    in a browser or game — no Blender, no baking.
+
+    object: an object with a Geometry Nodes modifier (its tree, with the values set on it), or
+    group: a node group by name. path: the .js file to write; the runtime it imports is copied
+    next to it (codenodes_gn.js, codenodes_game.js, codenodes_three.js, codenodes_rapier.js),
+    and with page=True an index.html that shows it with three.js.
+
+    The module has build(params) — real geometry, the same as Blender's — and, when the tree
+    ends in nodes that only move vertices, a gpu form: the tree as a vertex shader with the
+    sliders as uniforms. codenodes_game.js turns what build() answers into collision shapes
+    (box, hulls, simplified mesh, heightfield...), levels of detail and meshlets.
+
+    A tree that uses a node this can't write yet is still exported, frozen: the same module
+    around the mesh Blender built. The answer says so ("live": False) and names the node.
+    """
+    from .gn import tocode
+    target = None
+    if object:
+        target = bpy.data.objects.get(object)
+        if target is None:
+            return {"ok": False, "error": f"there is no object called '{object}'"}
+    elif group:
+        target = bpy.data.node_groups.get(group)
+        if target is None:
+            return _no_group(group)
+    if target is None:
+        return {"ok": False, "error": "give an object with a Geometry Nodes modifier, or a node group"}
+    path = bpy.path.abspath(path)
+    if not path.endswith(".js"):
+        path = os.path.join(path, bpy.path.clean_name(object or group).lower() + ".js")
+    report = tocode.export(target, path, modifier=modifier, gpu=gpu)
+    if not report.get("ok"):
+        return report
+    if page:
+        name = "index.html" if not os.path.exists(os.path.join(os.path.dirname(path), "index.html")) \
+            or page == "index.html" else os.path.splitext(os.path.basename(path))[0] + ".html"
+        if isinstance(page, str) and page.endswith(".html"):
+            name = page
+        report["page"] = tocode.write_page(os.path.join(os.path.dirname(path), name), os.path.basename(path),
+                                           title or object or group)
+        report["serve"] = "serve the folder (python -m http.server) and open the page"
+    import json
+    return json.loads(json.dumps(report, default=str))
+
+
 def measure(obj):
     """What an object's modifiers actually produce: mesh, curves, points and instances,
     and the size of all of it together. Instances count — to_mesh() would miss them."""

@@ -9,6 +9,9 @@ kind of work can do a different amount in a browser.
 | A Geometry Nodes scene | switches between versions as sliders move | every slider position is built in Blender first |
 | A Code Shape | rebuilds the model as sliders move, at any value | the page carries the language itself |
 
+A fourth kind is not a page but code for your own page or game: an ordinary Geometry Nodes tree
+written as JavaScript that rebuilds it at any value. See [nodes-to-code.md](nodes-to-code.md).
+
 ## GPU code nodes, live in the browser
 
 1. Select an object with GPU particle chains, GPU Surfaces or mesh chains.

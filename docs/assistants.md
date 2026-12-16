@@ -105,6 +105,9 @@ agent.nodes_check("MyGroup")              # what came out: mesh, curves, points,
 The same tools are MCP tools, alongside `material`, `collect`, `curve`, `light("outdoor")`,
 `look_at` and `render`. An assistant can build a scene, look at it, and fix what it sees.
 
+`nodes_to_code` writes a tree as a JavaScript module for a browser or game, with collision
+shapes, levels of detail and meshlets (experimental). See [nodes-to-code.md](nodes-to-code.md).
+
 ## Buildings from a spec (experimental)
 
 A request such as "make me a 60 × 40 m factory floor with docks, racking, machining, two robot

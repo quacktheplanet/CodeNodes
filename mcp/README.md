@@ -50,6 +50,7 @@ found on 9877 with the token from Blender's config folder.
 | `nodes_find`, `nodes_describe`, `nodes_list`, `nodes_read`, `nodes_write`, `nodes_apply`, `nodes_edit`, `nodes_explain`, `nodes_check` | read, build, edit and explain any node tree |
 | `web_page` | the scene as an interactive web page with sliders |
 | `web_shape` | a Code Shape as a page that rebuilds it live in the browser, at any slider value |
+| `nodes_to_code` | a Geometry Nodes tree as JavaScript that builds the same geometry in a browser or game (three.js page, GPU form, colliders, levels of detail, meshlets) |
 | `code_node` | geometry made by code as a node inside Geometry Nodes, its sliders as node inputs (what Add › Mesh › Code Mesh makes) |
 | `remove`, `status`, `use_blender` | delete an object; check the link and list open Blenders; switch between them |
 

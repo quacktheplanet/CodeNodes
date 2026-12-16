@@ -27,6 +27,7 @@ start: when Blender is open with the add-on enabled, the tools find it by themse
 | any other Geometry Nodes setup, or a change to one | `nodes_find` / `nodes_describe` → `nodes_write` or `nodes_edit` |
 | a building from a floor-plan spec (experimental) | `plan_site` → `build_plan` → `place_equipment` → `verify` |
 | a web page with sliders | `web_page`, `web_shape` |
+| a Geometry Nodes tree as code for a browser or game (three.js), with collision shapes, levels of detail and meshlets (experimental) | `nodes_to_code` |
 
 `code_node` makes what a person gets from Shift A › CodeNodes: an object whose Geometry
 Nodes tree holds one code node (plus a To Geometry node after a GPU node, unless

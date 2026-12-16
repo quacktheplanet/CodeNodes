@@ -30,6 +30,9 @@ Around those:
   (terrain, walls, rooms, roofs, stairs, scatter, water) for an assistant to compose.
 - **Web pages.** Code nodes, scenes with sliders and Code Shapes can all be exported as pages
   that run in a browser.
+- **Nodes to Code** (experimental). An ordinary Geometry Nodes tree written as JavaScript that
+  builds the same geometry in a browser or game, with a shader form, collision shapes, levels of
+  detail and meshlets.
 
 [Code Shapes](https://github.com/quacktheplanet/CodeShapes) is also its own project, usable
 without Blender. CodeNodes carries a copy of it and adds the Blender side.
@@ -130,6 +133,7 @@ are open).
 | compile maths to Geometry Nodes | [expressnode/README.md](expressnode/README.md) |
 | drive it from an assistant | [docs/assistants.md](docs/assistants.md) |
 | export web pages | [docs/web.md](docs/web.md) |
+| run a Geometry Nodes tree in a browser or game | [docs/nodes-to-code.md](docs/nodes-to-code.md) |
 | render animations, and know the limits | [docs/rendering.md](docs/rendering.md) |
 | run the examples | [examples/README.md](examples/README.md) |
 

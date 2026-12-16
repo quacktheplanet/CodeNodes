@@ -17,7 +17,7 @@ from .compiler import (GLSL_TYPE, Assets, Compiler, Glsl, GpuUnsupported, Top, U
                        _group_output)
 
 RUNTIME_DIR = os.path.join(os.path.dirname(__file__), "runtime")
-RUNTIME_FILES = ("codenodes_gn.js", "codenodes_game.js", "codenodes_three.js")
+RUNTIME_FILES = ("codenodes_gn.js", "codenodes_game.js", "codenodes_three.js", "codenodes_rapier.js")
 _KIND_NAMES = {"float": "FLOAT", "int": "INT", "bool": "BOOLEAN", "vec": "VECTOR", "color": "COLOR",
                "str": "STRING", "rot": "ROTATION", "geo": "GEOMETRY", "mat": "MATERIAL",
                "obj": "OBJECT", "coll": "COLLECTION", "image": "IMAGE"}

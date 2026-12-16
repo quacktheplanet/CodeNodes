@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased: Nodes to Code
+
+- **New: Nodes to Code** (experimental). An ordinary Geometry Nodes tree is written as a JavaScript
+  module that builds the same geometry in a browser or game, at any input value, with no Blender.
+  **Export Nodes to Code** in the sidebar, **File › Export › Geometry Nodes to Code**,
+  `agent.nodes_to_code` and an MCP tool of the same name all write the module, its runtime and a
+  three.js page with a slider for each input. See [docs/nodes-to-code.md](docs/nodes-to-code.md).
+- **The geometry matches Blender's.** About 60 node types are ported from Blender's source,
+  including its random numbers, noise, mesh primitives, Distribute Points on Faces, instancing,
+  Raycast and Geometry Proximity. The library's terrain and scatter export live, and each node is
+  compared with Blender vertex for vertex.
+- **A shader form.** When a tree ends in nodes that only move vertices, that part is also written
+  as GLSL with the sliders as uniforms, so a slider moves without rebuilding.
+- **Trees with other nodes are exported frozen:** the same module around the mesh Blender built.
+  The report names the node that stopped it. Curve nodes are the main gap, so the other eight
+  library capabilities are frozen for now.
+- **Game data from any geometry** (`codenodes_game.js`): collision shapes as a box, boxes, a hull,
+  hulls, a cut-down mesh, every triangle or a heightfield, with one shape shared by all copies of
+  an instance; levels of detail; and optional meshlets in meshoptimizer's layout with view and
+  facing culling. `codenodes_rapier.js` puts the shapes into a Rapier world.
+- three.js helpers (`codenodes_three.js`): meshes, the shader form, `THREE.LOD`, `InstancedMesh`,
+  meshlet meshes and wireframes of the collision shapes.
+- New example `examples/nodes_to_code_demo.py`, and new tests: `tests/test_nodes_to_code.py` (53)
+  and `tests/nodes_to_code_rapier.mjs` (7).
+
 ## Unreleased: a bevel fix on Blender 5.0, and test fixes from a run on Windows with a GPU
 
 - **Fixed on Blender 5.0: a bevel by name also bevelled the holes.** A bevel that picks edges

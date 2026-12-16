@@ -76,3 +76,16 @@ Guide: [web.md](web.md).
 | **Live pages from code nodes** | Particle chains, GPU Surfaces and mesh chains run in a browser (WebGL2), with each node's sliders. | works |
 | **Scenes with sliders** | A Geometry Nodes scene as one self-contained page. | works |
 | **Live Code Shapes** | A shape rebuilds in the browser as its sliders move. | works |
+
+## Nodes to Code
+
+Guide: [nodes-to-code.md](nodes-to-code.md).
+
+| Feature | What it does | Status |
+|---|---|---|
+| **Trees as JavaScript** | A Geometry Nodes tree as a module whose `build(params)` matches Blender's geometry. About 60 node types; the library's terrain and scatter export live. | experimental |
+| **Trees as a shader** | The vertex-moving end of a tree as GLSL, with sliders as uniforms. | experimental |
+| **Frozen export** | A tree with a node that can't be written yet is exported around the mesh Blender built, and the report names the node. | experimental |
+| **Collision shapes** | Boxes, convex hulls, a cut-down mesh, every triangle or a heightfield, with one shape shared by every instance. An adapter for Rapier. | experimental |
+| **Levels of detail** | The same mesh at several triangle budgets, as a `THREE.LOD` or plain arrays. | experimental |
+| **Meshlets** | Optional clusters with bounds, culled by view and facing, in meshoptimizer's layout. | experimental |

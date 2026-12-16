@@ -82,9 +82,19 @@ Grease Pencil is native geometry in Geometry Nodes. Ideas:
 First check whether layer and frame information survives Grease Pencil to Curves.
 
 ### Node trees on the web
-- Compile ordinary Geometry Nodes trees to GPU code for the browser, alongside code nodes. A spike
-  compiled a 63-node terrain tree to GLSL that matched Blender exactly; see
-  [docs/notes/FEASIBILITY.md](docs/notes/FEASIBILITY.md).
+[Nodes to Code](docs/nodes-to-code.md) compiles ordinary Geometry Nodes trees to JavaScript and,
+for the vertex-moving end of a tree, to GLSL. Terrain and scatter export live; everything else
+exports frozen. Next:
+- **Curves:** Curve to Mesh, the curve primitives, Resample, Fillet and Sample Curve. These unlock
+  the other eight library capabilities (walls, paths, rooms, roofs, stairs, water).
+- Mesh Boolean, Extrude Mesh, Duplicate Elements, Merge by Distance, Blur Attribute.
+- UV maps from the primitives, and ear clipping for n-gons to match Blender's triangles.
+- More of the tree on the GPU: rotation nodes, the other noise types, and instancing in the shader.
+- **Meshlets:** a cluster hierarchy that swaps detail piece by piece, and reading the format of
+  the existing three.js meshlet renderer. Today's meshlets are one flat layer with culling.
+- Adapters for more physics engines (Rapier is done), and a compound-hull level that splits a
+  concave piece into several hulls.
+- A runtime without GPL code, for games that can't ship it.
 
 ### Starter library
 Only the starter nodes the demo scenes need are built so far. Candidates for the next set:

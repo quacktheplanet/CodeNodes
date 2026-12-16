@@ -18,6 +18,7 @@ Start with the [README](../README.md): what CodeNodes is, how to install it, and
 | [assistants.md](assistants.md) | Driving CodeNodes from an AI assistant; Geometry Nodes built as data; buildings from a spec |
 | [../mcp/README.md](../mcp/README.md) | The MCP server: its tools and its limits |
 | [web.md](web.md) | Web pages: live GPU code, scenes with sliders, live Code Shapes |
+| [nodes-to-code.md](nodes-to-code.md) | Nodes to Code: Geometry Nodes trees as JavaScript for browsers and games, with collision shapes, levels of detail and meshlets |
 | [rendering.md](rendering.md) | Animation and baking, crash protection, known limitations |
 | [../examples/README.md](../examples/README.md) | The example scripts and how to run them |
 | [../geonodes/README.md](../geonodes/README.md) | The node-group library that works without the add-on |

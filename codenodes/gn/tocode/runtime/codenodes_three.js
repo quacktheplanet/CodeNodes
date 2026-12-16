@@ -11,10 +11,17 @@
 //   scene.add(land);
 //   land.update({ Height: 6 });                          // sliders are uniforms: nothing rebuilds
 //
+//   scene.add(cn.lod(THREE, terrain));                   // levels of detail, switched by distance
+//   scene.add(cn.instanced(THREE, forest));              // instances drawn as InstancedMesh
+//   const shapes = cn.colliders(terrain);                // collision shapes (see codenodes_game.js)
+//   scene.add(cn.colliderHelper(THREE, shapes));         // ...and a wireframe to look at them
+//   const big = cn.meshletMesh(THREE, terrain);          // meshlets: big.userData.cull(camera) each frame
+//
 // Blender is Z up and three.js is Y up, so everything here turns the geometry by default
 // (yUp: false keeps Blender's axes).
 
 import * as gn from "./codenodes_gn.js";
+import * as game from "./codenodes_game.js";
 
 const tris = (source, params, options) => {
   const geometry = source && typeof source.build === 'function' ? source.build(params || {}) : source;
@@ -115,7 +122,12 @@ export function gpuMesh(THREE, module, params = {}, options = {}) {
     }
   };
   setUniforms(values);
-  const material = options.material || new THREE.MeshStandardMaterial({ color: 0x9aa58c, roughness: 0.9, flatShading: true });
+  // one material for the whole surface: the tree's first, lit by face (the shader has no normals to give)
+  let material = options.material;
+  if (!material) {
+    material = materials(THREE, module, (module.materials || []).slice(0, 1).map((m) => m.name), options)[0].clone();
+    material.flatShading = true;
+  }
   patchMaterial(material, gpu, uniforms, options);
   const out = new THREE.Mesh(baseGeometry(values), material);
   out.frustumCulled = false;                 // the shader moves vertices outside the base's bounds
@@ -191,3 +203,137 @@ export function evaluateOnGpu(gl, module, params = {}) {
   gl.deleteBuffer(input); gl.deleteBuffer(output); gl.deleteVertexArray(vao); gl.deleteTransformFeedback(tf); gl.deleteProgram(program);
   return out;
 }
+
+// ---- for games: levels of detail, instances, collision shapes, meshlets --------------------------
+
+const built = (source, params) => gn.asGeometry(source && typeof source.build === 'function' ? source.build(params || {}) : source);
+const shaded = (list, flat) => (flat ? list.map((m) => { const c = m.clone(); c.flatShading = true; return c; }) : list);
+
+// A THREE.LOD: the geometry at several triangle budgets, switched by distance.
+// options: { ratios: [1, 0.5, 0.25, 0.1], distances: [...], distanceScale }
+export function lod(THREE, source, params = {}, options = {}) {
+  const levels = game.lods(built(source, params), { yUp: options.yUp !== false, ratios: options.ratios, distanceScale: options.distanceScale });
+  const out = new THREE.LOD();
+  levels.forEach((level, i) => {
+    const geometry = bufferGeometry(THREE, level);
+    const m = new THREE.Mesh(geometry, shaded(materials(THREE, source, level.materials, options), level.flat));
+    out.addLevel(m, options.distances ? options.distances[i] : level.distance);
+  });
+  out.userData.levels = levels.map((l) => ({ ratio: l.ratio, triangles: l.triangles, distance: l.distance }));
+  return out;
+}
+
+// A group that draws a geometry's instances as THREE.InstancedMesh: one draw for every copy of
+// each thing, instead of one big merged mesh. The geometry's own mesh comes along as a plain one.
+export function instanced(THREE, source, params = {}, options = {}) {
+  const geometry = built(source, params), yUp = options.yUp !== false, out = new THREE.Group();
+  if (geometry.mesh && geometry.mesh.nFaces) out.add(mesh(THREE, { build: () => new gn.Geometry({ mesh: geometry.mesh }), materials: source.materials }, {}, options));
+  const m4 = new THREE.Matrix4();
+  for (const group of gn.instanceGroups(geometry)) {
+    if (!group.geometry.mesh || !group.geometry.mesh.nFaces) continue;
+    const g = bufferGeometry(THREE, group.geometry, {}, options), count = group.transforms.length / 16;
+    const im = new THREE.InstancedMesh(g, materials(THREE, source, g.userData.materials, options), count);
+    for (let i = 0; i < count; i++) {
+      const m = Array.from(group.transforms.subarray(16 * i, 16 * i + 16));
+      im.setMatrixAt(i, m4.fromArray(yUp ? game.turnMatrix(m) : m));
+    }
+    im.instanceMatrix.needsUpdate = true;
+    im.computeBoundingSphere();
+    out.add(im);
+  }
+  return out;
+}
+
+// Collision shapes for a module or geometry: see colliders() in codenodes_game.js for the levels.
+export const colliders = (source, params = {}, options = {}) => game.colliders(built(source, params), options);
+
+// Wireframes of collision shapes, to see what the physics will see.
+export function colliderHelper(THREE, result, options = {}) {
+  const out = new THREE.Group(), material = options.material || new THREE.LineBasicMaterial({ color: options.color || 0x33ff88 });
+  const lines = (positions, indices) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(positions), 3));
+    if (indices) g.setIndex(new THREE.BufferAttribute(Uint32Array.from(indices), 1));
+    return g;
+  };
+  for (const shape of result.shapes) {
+    let g;
+    if (shape.type === 'box') {
+      g = new THREE.EdgesGeometry(new THREE.BoxGeometry(shape.halfExtents[0] * 2, shape.halfExtents[1] * 2, shape.halfExtents[2] * 2));
+      g.applyQuaternion(new THREE.Quaternion(...shape.quaternion)).translate(...shape.center);
+    } else if (shape.type === 'hull') g = new THREE.EdgesGeometry(lines(shape.points, shape.indices), 1);
+    else if (shape.type === 'trimesh') g = new THREE.WireframeGeometry(lines(shape.positions, shape.indices));
+    else if (shape.type === 'heightfield') {
+      const P = [], I = [], { rows, columns, heights, origin, cellSize } = shape;
+      for (let r = 0; r < rows; r++) for (let c = 0; c < columns; c++) {
+        P.push(origin[0] + c * cellSize[0], heights[r * columns + c], origin[1] + r * cellSize[1]);
+        if (c + 1 < columns) I.push(r * columns + c, r * columns + c + 1);
+        if (r + 1 < rows) I.push(r * columns + c, (r + 1) * columns + c);
+      }
+      g = lines(P, I);
+    }
+    if (!g) continue;
+    for (const p of shape.placements) {
+      const line = new THREE.LineSegments(g, material);
+      line.position.set(...p.position); line.quaternion.set(...p.quaternion); line.scale.set(...p.scale);
+      out.add(line);
+    }
+  }
+  return out;
+}
+
+// A mesh cut into meshlets (small clusters with bounds). Call mesh.userData.cull(camera) before
+// rendering: clusters that are off screen or facing away are left out of the draw.
+// mesh.userData.stats says how many were drawn. options: { maxVertices, maxTriangles }
+export function meshletMesh(THREE, source, params = {}, options = {}) {
+  const level = game.lods(built(source, params), { yUp: options.yUp !== false, ratios: [1] })[0];
+  const geometry = bufferGeometry(THREE, level), full = level.indices;
+  // meshlets are made inside each material's run of triangles, so the runs stay whole
+  const groups = (level.groups.length ? level.groups : [{ start: 0, count: full.length, material: 0 }]).map((group) => {
+    const cut = game.meshlets({ positions: level.positions, indices: full.subarray(group.start, group.start + group.count) }, options);
+    return { ...group, cut, shown: new Uint8Array(cut.count) };
+  });
+  const index = new Uint32Array(full.length), attribute = new THREE.BufferAttribute(index, 1);
+  attribute.setUsage(THREE.DynamicDrawUsage);
+  geometry.setIndex(attribute);
+  const out = new THREE.Mesh(geometry, shaded(materials(THREE, source, level.materials, options), level.flat));
+  const stats = { meshlets: groups.reduce((n, g) => n + g.cut.count, 0), drawn: 0, triangles: full.length / 3, drawnTriangles: 0 };
+  const frustum = new THREE.Frustum(), matrix = new THREE.Matrix4(), eye = new THREE.Vector3();
+  let last = '';
+  const write = (masks) => {
+    let at = 0;
+    stats.drawn = 0;
+    geometry.clearGroups();
+    groups.forEach((group, k) => {
+      const start = at, { cut } = group, mask = masks ? masks[k] : null;
+      for (let m = 0; m < cut.count; m++) {
+        if (mask && !mask[m]) continue;
+        index.set(cut.indices.subarray(cut.ranges[2 * m], cut.ranges[2 * m] + cut.ranges[2 * m + 1]), at);
+        at += cut.ranges[2 * m + 1]; stats.drawn++;
+      }
+      geometry.addGroup(start, at - start, group.material);
+    });
+    stats.drawnTriangles = at / 3;
+    attribute.needsUpdate = true;
+  };
+  write(null);
+  out.userData.stats = stats;
+  out.userData.meshlets = groups.map((g) => g.cut);
+  out.userData.cull = (camera) => {
+    out.updateWorldMatrix(true, false);
+    camera.updateMatrixWorld();
+    // the camera's planes and position, seen from inside the mesh
+    matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(out.matrixWorld);
+    frustum.setFromProjectionMatrix(matrix);
+    out.worldToLocal(eye.setFromMatrixPosition(camera.matrixWorld));
+    const view = { position: [eye.x, eye.y, eye.z], planes: frustum.planes.map((p) => [p.normal.x, p.normal.y, p.normal.z, p.constant]) };
+    let key = '';
+    for (const group of groups) { game.visibleMeshlets(group.cut, view, group.shown); key += String.fromCharCode(...group.shown) + '|'; }
+    if (key !== last) { last = key; write(groups.map((g) => g.shown)); }
+    return stats;
+  };
+  out.frustumCulled = false;
+  return out;
+}
+
+export { game };

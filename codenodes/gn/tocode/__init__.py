@@ -20,7 +20,9 @@ import shutil
 from .compiler import Assets, Unsupported
 from .generate import RUNTIME_DIR, RUNTIME_FILES, frozen, generate
 
-__all__ = ["export", "coverage", "generate", "frozen", "Unsupported"]
+__all__ = ["export", "coverage", "generate", "frozen", "write_page", "Unsupported"]
+
+THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js"
 
 
 def _decompose(matrix):
@@ -240,3 +242,14 @@ def export(target, path, modifier=None, gpu=True, freeze_unsupported=True, runti
         copy_runtime(folder)
     report["bytes"] = len(text.encode("utf-8"))
     return report
+
+
+def write_page(path, module, title="Nodes to Code", three=THREE_URL):
+    """A page next to an exported module that shows it with three.js: sliders for the tree's
+    inputs, the GPU form, levels of detail, meshlets and collision shapes to switch between."""
+    with open(os.path.join(RUNTIME_DIR, "viewer.html"), encoding="utf-8") as f:
+        text = f.read()
+    text = text.replace("__TITLE__", title).replace("__MODULE__", module).replace("__THREE__", three)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return path

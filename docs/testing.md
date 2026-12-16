@@ -40,6 +40,7 @@ python -m pytest tests/expressnode -q    # ExpressNode (295)
 ```bash
 blender -b --factory-startup --python tests/test_gn.py                  # Geometry Nodes as data (60)
 blender -b --factory-startup --python tests/test_gn_library.py          # every capability (72)
+blender -b --factory-startup --python tests/test_nodes_to_code.py      # Nodes to Code against Blender, node by node (53; uses Node if it is on the PATH)
 blender -b --factory-startup --python tests/test_web.py                 # web pages (18)
 blender -b --factory-startup --python tests/test_factory_blender.py     # buildings in Blender (30)
 blender -b --factory-startup --python tests/test_geonodes_library.py    # geonodes/ without the add-on (15)
@@ -76,6 +77,8 @@ the web export, the render form and F12.
 ```bash
 python tests/expressnode/blender/run_all.py --blender <blender>
     # ExpressNode in Blender: Geometry Nodes against its reference, OSL, the extension zip
+node tests/nodes_to_code_rapier.mjs <folder written by examples/nodes_to_code_demo.py>
+    # Nodes to Code collision shapes in a Rapier world (7; needs @dimforge/rapier3d-compat)
 node tests/web_shape_check.mjs <page folder>
     # a live shape page in headless Edge (7; needs puppeteer-core)
 powershell -File tests/install_check.ps1 -Python <venv python> -Work <scratch folder> -Blenders <blender.exe>,...
