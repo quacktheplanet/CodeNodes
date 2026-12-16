@@ -1,4 +1,4 @@
-# Control knob: chamfers and rounds in the profile, grip flutes and a D-shaft cut in the browser
+# Control knob: chamfers and rounds in the profile, grip flutes and a D-shaft cut out
 param dia    0.032 0.022 0.05     # Diameter
 param height 0.02 0.014 0.032     # Height
 param flutes 18 8 30              # Grip flutes

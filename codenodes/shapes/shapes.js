@@ -1,8 +1,8 @@
 /* The shape language in the browser: the same text, the same mesh, at any slider value.
  *
- * A line-for-line port of codenodes/shapes (expr.py, language.py, solids.py), so a page
+ * A line-for-line port of codeshapes (expr.py, language.py, solids.py), so a page
  * can re-evaluate a shape as a slider moves instead of switching between baked copies.
- * tests/test_shape_js.py builds the same shapes with both and compares every vertex.
+ * tests/test_browser.py builds the same shapes with both and compares every vertex.
  *
  *   const shape = CodeShapes.parse(source);
  *   const parts = shape.buildParts({ height: 0.4 });   // [{name, mode, solid}]
@@ -11,8 +11,8 @@
  *   // solid.ngons: [Int32Array] (flat ends); CodeShapes.triangulate(verts, poly) fills one
  *
  * Like the Python, it never runs code: expressions are parsed by hand and only numbers,
- * the names in scope and the functions below can appear. Booleans and bevels need
- * Blender, so a page shows parts as they are and says so.
+ * the names in scope and the functions below can appear. Booleans are done by Manifold
+ * (see codeshapes/page.py); bevels under `finish` are not built here, and a page says so.
  */
 (function (root) {
 "use strict";

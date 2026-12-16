@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 
-from .sdf_code import SdfCodeError, _PARAM_RE, check_source, parse_params
+from .sdf_code import check_source, CODE_ERRORS, _PARAM_RE, parse_params, SdfCodeError
 
 # Top-level functions and constants (written at the start of a line) get a per-node prefix.
 _DECL = re.compile(r"^(?:const\s+)?(?:float|int|uint|bool|[iu]?vec[234]|mat[234])\s+([A-Za-z_]\w*)\s*[\(=;]", re.M)
@@ -99,7 +99,7 @@ def compile_graph(nodes, root):
             try:
                 check_source(code)
                 own = parse_params(code)
-            except SdfCodeError as exc:
+            except CODE_ERRORS as exc:
                 raise SdfCodeError(f"node '{name}': {exc}") from None
             renames = {p.name: prefix + p.name for p in own}
             renames.update({d: prefix + d for d in set(_DECL.findall(code))})

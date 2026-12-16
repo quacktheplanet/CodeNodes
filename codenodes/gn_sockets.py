@@ -328,7 +328,7 @@ def _sync_uses(obj, values, user):
     """Keep each function input's use line the same on the node and in the code, whichever changed.
     True if the code changed."""
     from . import decl
-    from .sdf_code import SdfCodeError
+    from .sdf_code import CODE_ERRORS
     s = obj.codenodes
     if s.text is None:
         return False
@@ -349,7 +349,7 @@ def _sync_uses(obj, values, user):
                 code = decl.set_use(code, f.name, typed)
                 seen[f.name] = typed
                 changed = True
-            except SdfCodeError as exc:
+            except CODE_ERRORS as exc:
                 s.last_error = f"use line of '{f.name}': {exc}"
                 seen[f.name] = typed               # don't retry until it's edited again
             continue

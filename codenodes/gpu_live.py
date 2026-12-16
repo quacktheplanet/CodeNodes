@@ -725,10 +725,10 @@ def _draw():
                 if src.codenodes.last_error.startswith("live: "):
                     src.codenodes.last_error = ""
             except Exception as exc:  # a bad shader must never take the viewport down
-                from .sdf_code import SdfCodeError
+                from .sdf_code import CODE_ERRORS
                 if not src.codenodes.last_error:
                     src.codenodes.last_error = "live: " + (str(exc) or type(exc).__name__)
-                    if not isinstance(exc, SdfCodeError):
+                    if not isinstance(exc, CODE_ERRORS):
                         _report_exc()
     if drew:
         _preview["last_draw"] = time.perf_counter()

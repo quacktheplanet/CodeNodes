@@ -22,7 +22,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from codenodes import shape_build, shape_nodes  # noqa: E402
 from codenodes.shapes import TEMPLATE, expr, language  # noqa: E402
-from codenodes.shapes import report as shape_report  # noqa: E402
 
 _checks = 0
 
@@ -382,7 +381,7 @@ def same_mesh(label, source, value_sets, booleans=False):
         me, nm, obj = both(label, source, values, obj)
         kv, kf = arrays(me)
         nv, nf = arrays(nm)
-        km, mm = shape_report.measure_mesh(me), shape_report.measure_mesh(nm)
+        km, mm = shape_build.report_mesh(me), shape_build.report_mesh(nm)
         kvol, nvol = volume(kv, kf), volume(nv, nf)
         size = float(np.ptp(kv, axis=0).max()) or 1.0
         tag = f"{label} {values or 'defaults'}"
@@ -498,7 +497,7 @@ def run():
     check(len(evaluated(again).vertices) == before,
           f"a saved file reopens and builds the same mesh with no add-on code involved ({before} vertices)")
     shape_nodes.set_values(again, {"flange_r": 0.11})
-    check(shape_report.measure_mesh(evaluated(again))["genus"] == 7, "and its sliders still work (genus 7)")
+    check(shape_build.report_mesh(evaluated(again))["genus"] == 7, "and its sliders still work (genus 7)")
 
     bev = shape_nodes.make_object(example("knob") + "finish\n  bevel 0.0005 segments 2\n", "Bevelled")
     mods = [m.type for m in bev.modifiers]
@@ -560,7 +559,7 @@ def run():
     got = evaluated(obj)
     gv, gf = arrays(got)
     wv, wf = arrays(want)
-    check(shape_report.measure_mesh(got)["genus"] == shape_report.measure_mesh(want)["genus"]
+    check(shape_build.report_mesh(got)["genus"] == shape_build.report_mesh(want)["genus"]
           and abs(volume(gv, gf) - volume(wv, wf)) <= 5e-3 * abs(volume(wv, wf)),
           f"and the node version is the same solid at those values (volume {volume(gv, gf):.6g})")
     refused = api.shape_to_nodes("Nope")

@@ -1,6 +1,6 @@
 """The shape language: readable text in, a solid out.
 
-    param height 0.30  0.05 1.0      # a slider, like @param elsewhere in CodeNodes; this comment is its tooltip
+    param height 0.30  0.05 1.0      # a slider; this comment is its tooltip
     param shade  0.16
     let   rim = shade * 0.45         # a worked-out value (not a slider)
     detail normal                    # how finely curves are cut: draft, normal, fine, or a tolerance in metres
@@ -395,8 +395,8 @@ class Shape:
         return self._cache
 
     def build_parts(self, overrides=None):
-        """Every part as a Part. Booleans and bevels are described, not applied —
-        those need Blender's solvers, so `shape_build` does them."""
+        """Every part as a Part. Booleans and bevels are described, not applied:
+        `export.build` (or `csg.combine`) applies the booleans."""
         plan, tolerance, at_defaults, label, chosen, notes = self._resolution()
         self.info = {"detail": label, "tolerance": tolerance, "chosen": chosen, "notes": notes}
         defaults = {name: default for name, default, _lo, _hi in self.params}
@@ -441,8 +441,8 @@ class Shape:
     def build(self, overrides=None):
         """The whole shape as one solid, joining the parts.
 
-        Subtract and intersect need Blender, so this adds everything; it is what the
-        kernel's own tests use, and what a caller without Blender gets.
+        This only puts the parts side by side: a part that subtracts or intersects is
+        joined in like the rest. `export.build` applies the booleans.
         """
         return solids.join([p.solid for p in self.build_parts(overrides)])
 

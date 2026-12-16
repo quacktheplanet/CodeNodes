@@ -35,7 +35,7 @@ from __future__ import annotations
 import re
 
 from . import decl
-from .sdf_code import SdfCodeError
+from .sdf_code import CODE_ERRORS, SdfCodeError
 
 # composed source (sha1) -> [(first line, last line, node name, that node's own code lines)], so compiler
 # errors can name the node and the line in the code you wrote
@@ -155,7 +155,7 @@ class _Builder:
         """Emit one node's code with its names prefixed. Returns the node's Decls."""
         try:
             d = decl.parse(u.code)
-        except SdfCodeError as exc:
+        except CODE_ERRORS as exc:
             raise SdfCodeError(f"node '{u.name}': {exc}") from None
         u.decls = d
         if d.table is not None:

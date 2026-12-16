@@ -336,6 +336,18 @@ def _temp_object(name, solid, smooth, part_index=None):
     return obj
 
 
+def report_mesh(me):
+    """The readout's measurements (`shapes.report.measure`) of a Blender mesh datablock, so a
+    built object and a kernel Solid are measured by the same code."""
+    co = np.empty(len(me.vertices) * 3, np.float64)
+    me.vertices.foreach_get("co", co)
+    loops = np.empty(len(me.loops), np.int64)
+    me.loops.foreach_get("vertex_index", loops)
+    sizes = np.empty(len(me.polygons), np.int64)
+    me.polygons.foreach_get("loop_total", sizes)
+    return shape_report.measure(co.reshape(-1, 3), loops, sizes)
+
+
 def _measure_mesh(me):
     """(volume, (min corner, max corner)) of a mesh; (0, None) when it's empty."""
     import bmesh
@@ -609,7 +621,7 @@ def build_into(me, source, values=None, smooth=True, report=None):
         bpy.data.meshes.remove(work)
 
     if report is not None:
-        m = shape_report.measure_mesh(me)
+        m = report_mesh(me)
         report.update(measure=m, notes=notes, detail=shape.info.get("detail"),
                       chosen=shape.info.get("chosen", []), merged_flat=merged_flat,
                       kernel_ms=t_kernel * 1000, total_ms=(time.perf_counter() - t0) * 1000)
@@ -755,7 +767,7 @@ def params_of(source):
 
 def mesh_stats(me):
     """What ended up in Blender, after any booleans and bevels."""
-    m = shape_report.measure_mesh(me)
+    m = report_mesh(me)
     sharp = np.zeros(len(me.edges), bool)
     if len(me.edges):
         me.edges.foreach_get("use_edge_sharp", sharp)

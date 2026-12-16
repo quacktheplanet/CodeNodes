@@ -3,7 +3,7 @@ the checks for wasted or broken geometry.
 
     OK  V=372 F=346 (quads 320 · ngons 26) closed · genus 7 · 1 piece · 6.3e-04 m³ · 0.16×0.16×0.136 m
 
-Pure numpy, so the same numbers come from a kernel Solid and from a Blender mesh. Genus is
+Pure numpy, so the same numbers come from a kernel Solid and from any other mesh. Genus is
 the number of holes right through a closed piece: a flange with a bore and six bolt holes
 should read 7, and if it doesn't, a cut went wrong.
 """
@@ -106,18 +106,6 @@ def measure_solid(solid):
     return measure(solid.verts, corners, sizes)
 
 
-def measure_mesh(me):
-    """The same measurements from a Blender mesh datablock (no bmesh needed)."""
-    n = len(me.vertices)
-    co = np.empty(n * 3, np.float64)
-    me.vertices.foreach_get("co", co)
-    loops = np.empty(len(me.loops), np.int64)
-    me.loops.foreach_get("vertex_index", loops)
-    sizes = np.empty(len(me.polygons), np.int64)
-    me.polygons.foreach_get("loop_total", sizes)
-    return measure(co.reshape(-1, 3), loops, sizes)
-
-
 def line(m, label="", ms=None):
     """The one-line readout."""
     if not m["faces"]:
@@ -165,7 +153,7 @@ def diff(before, after):
 
 
 def lint_parts(parts):
-    """Checks that need no Blender: parts that are open, float free, or cut nothing.
+    """Checks on the parts before they are combined: parts that are open, float free, or cut nothing.
     Returns [(severity, message)]; severity is "warn" or "info"."""
     found = []
     adds = [p for p in parts if p.mode == "add"]

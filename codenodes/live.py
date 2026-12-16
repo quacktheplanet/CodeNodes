@@ -11,7 +11,7 @@ import traceback
 import bpy
 
 from . import build, props
-from .sdf_code import SdfCodeError
+from .sdf_code import CODE_ERRORS, SdfCodeError
 
 DEBOUNCE_S = 0.15
 POLL_S = 0.5
@@ -35,7 +35,7 @@ def chain_warnings(obj, heads):
             continue
         try:
             comp, _values = links.composite(ho)
-        except SdfCodeError:
+        except CODE_ERRORS:
             continue
         out += [w.replace(f"'{obj.name}': ", "") for w in comp.warnings
                 if w.startswith(f"'{obj.name}'") and w not in out]
@@ -219,7 +219,7 @@ def rebuild(obj):
             s.stats = f"live on the GPU · {what} · add To Geometry to use it in nodes or renders"
             try:
                 links.composite(obj)                # report a mistake anywhere in the chain on the node
-            except SdfCodeError as exc:
+            except CODE_ERRORS as exc:
                 s.last_error = str(exc)
                 return s.last_error
             from . import gpu_live
@@ -252,7 +252,7 @@ def rebuild(obj):
             return ""
         result, st = compute_object(obj)
         build.swap_mesh(obj, result, s.smooth)
-    except SdfCodeError as exc:
+    except CODE_ERRORS as exc:
         s.last_error = str(exc)
         return s.last_error
     except Exception as exc:   # never let a bug take Blender down; report it instead

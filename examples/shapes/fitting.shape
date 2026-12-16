@@ -1,4 +1,4 @@
-# Flanged fitting: rounds in the profile, holes cut in the browser
+# Flanged fitting: rounds in the profile, holes cut out
 param flange_r 0.08 0.05 0.12     # Flange radius
 param neck_r   0.035 0.025 0.045  # Neck radius
 param bolts    0.0065 0.004 0.009 # Bolt hole radius

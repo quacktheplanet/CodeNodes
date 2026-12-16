@@ -15,7 +15,7 @@ from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorPro
                        PointerProperty, StringProperty)
 
 from . import build, graph, sdf_code
-from .sdf_code import SdfCodeError
+from .sdf_code import CODE_ERRORS, SdfCodeError
 
 TREE = "CodeNodesTreeType"
 SDF = "CN_SocketSDF"
@@ -147,7 +147,7 @@ class CN_NodeCode(CN_Node, bpy.types.Node):
             return
         try:
             wanted = sdf_code.parse_params(self.text.as_string())
-        except SdfCodeError as exc:
+        except CODE_ERRORS as exc:
             self.error = str(exc)
             return
         names = [p.name for p in wanted]
@@ -310,7 +310,7 @@ class CN_NodeParticles(CN_Node, bpy.types.Node):
             return
         try:
             wanted = sdf_code.parse_params(self.text.as_string())
-        except SdfCodeError as exc:
+        except CODE_ERRORS as exc:
             self.error = str(exc)
             return
         names = [p.name for p in wanted]
@@ -538,7 +538,7 @@ def compute_output(tree, out):
     try:
         return build.compute(prog.source, tuple(out.bounds_min), tuple(out.bounds_max), out.resolution,
                              time_s=seconds, frame=frame, values=prog.values)
-    except SdfCodeError as exc:
+    except CODE_ERRORS as exc:
         raise SdfCodeError(_attribute(str(exc), prog, tree)) from None
 
 
@@ -554,7 +554,7 @@ def _build_output(tree, out):
             bpy.context.scene.collection.objects.link(target)
             out.target = target
         build.swap_mesh(target, result, out.smooth)
-    except SdfCodeError as exc:
+    except CODE_ERRORS as exc:
         out.error = str(exc)
         return out.error
     except Exception as exc:  # never let a bug take Blender down
@@ -591,7 +591,7 @@ def _build_shape_node(tree, node):
             raise SdfCodeError(f"'{target.name}' is in Edit Mode; leave it to rebuild")
         shape_build.build_into(target.data, source, values, node.smooth)
         st = shape_build.mesh_stats(target.data)
-    except SdfCodeError as exc:
+    except CODE_ERRORS as exc:
         node.error = str(exc)
         return node.error
     except Exception as exc:
@@ -626,7 +626,7 @@ def simulate_points(tree, out):
     try:
         return particles.simulate(sim_key(tree, src), source, src.count, scene.frame_current,
                                   scene.frame_start, fps, values, src.substeps, src.stagger)
-    except SdfCodeError as exc:
+    except CODE_ERRORS as exc:
         src.error = str(exc).split("didn't compile:\n")[-1]
         raise SdfCodeError(f"node '{src.name}': {exc}") from None
 
@@ -643,7 +643,7 @@ def _build_points_output(tree, out):
             out.target = target
         particles.ensure_points_modifier(target, out.point_radius)
         particles.fill_points(target.data, state)
-    except SdfCodeError as exc:
+    except CODE_ERRORS as exc:
         out.error = str(exc)
         return out.error
     except Exception as exc:
