@@ -43,7 +43,7 @@ For an assistant in a cloud sandbox, a container or a build, where nobody has Bl
 python tools/blender_host.py &            # with `pip install bpy`; or: blender -b --factory-startup --python tools/blender_host.py
 python mcp/call.py --tools                # every tool with its description
 python mcp/call.py nodes_use '{"capability": "terrain"}'
-python mcp/call.py render '{"samples": 24}' --image look.png
+python mcp/call.py render '{"samples": 24}' --image /tmp/look.png
 ```
 
 `tools/blender_host.py` runs Blender with the add-on and the link, and no window. The link is

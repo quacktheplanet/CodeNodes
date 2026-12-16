@@ -357,7 +357,7 @@ class CODENODES_OT_export_web(bpy.types.Operator):
             path = os.path.join(path, "index.html")
         webgl.export_bundles(bundles, path)
         self.report({'INFO'}, f"{len(bundles)} particle chain{'s' if len(bundles) != 1 else ''} → {path} "
-                              f"(serve the folder, e.g. python -m http.server, and open it)")
+                              f"(one file: open it in a browser with WebGL2)")
         return {'FINISHED'}
 
 

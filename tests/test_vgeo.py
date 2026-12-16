@@ -120,6 +120,32 @@ def run(folder):
     gone = agent.virtualize(terrain["object"], remove_source=True, cluster_size=64)
     check(gone["ok"] and gone["source"] is None and terrain["object"] not in bpy.data.objects,
           f"a capability's result goes in too, and remove_source deletes the original ({gone.get('error')})")
+
+    # a scatter: each placed object is virtualized once, and VGEO instancers draw the copies
+    ground = agent.nodes_use("terrain", values={"Size": 30, "Resolution": 40})
+    bpy.ops.mesh.primitive_cone_add(vertices=48, radius1=0.6, depth=2.0)
+    tree = bpy.context.object
+    tree.name = "Pine"
+    trees = bpy.data.collections.new("Pines")
+    bpy.context.scene.collection.children.link(trees)
+    for col in list(tree.users_collection):
+        col.objects.unlink(tree)
+    trees.objects.link(tree)
+    forest = agent.nodes_use("scatter", values={"Surface Object": ground["object"], "Instances": "Pines",
+                                                "Density": 0.05})
+    dg = bpy.context.evaluated_depsgraph_get()
+    placed = sum(1 for i in dg.object_instances if i.is_instance and i.parent
+                 and i.parent.original.name == forest["object"])
+    copies = agent.virtualize(forest["object"])
+    if not copies["ok"] and "5.1 way" in copies.get("error", ""):
+        check("Pine VGEO" in copies["error"], "a VGEO not yet updated for Blender 5.2 is named as the cause, "
+                                              "with the meshes it did virtualize")
+    else:
+        check(copies["ok"] and copies["copies"] == placed > 10 and copies["meshes"][0]["object"] == "Pine"
+              and len(copies["instancers"]) == 1,
+              f"a scatter's {placed} copies go to a VGEO instancer ({copies.get('error')})")
+        check([o.name for o in trees.objects] == ["Pine"] and not trees.children,
+              "the placed object's proxy is kept out of the collection the scatter picks from")
     print(f"\nALL {_checks} CHECKS PASSED", flush=True)
 
 

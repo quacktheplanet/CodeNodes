@@ -35,12 +35,15 @@ float density(vec3 p) {
 
 
 def _openvdb():
-    try:
-        import openvdb
-        return openvdb
-    except ImportError as exc:                      # pragma: no cover - depends on the build
-        raise SdfCodeError("this Blender has no bundled 'openvdb' module, so volumes can't be "
-                           "written here") from exc
+    """Blender's OpenVDB bindings: 'openvdb' in Blender's own builds, 'pyopenvdb' in Linux
+    distributions' Blender (Debian and Ubuntu package OpenVDB 10 under the older name)."""
+    for name in ("openvdb", "pyopenvdb"):
+        try:
+            return __import__(name)
+        except ImportError:
+            continue
+    raise SdfCodeError("this Blender has no bundled 'openvdb' module, so volumes can't be "
+                       "written here")
 
 
 def write_vdb(path, grid_values, lo, hi, name=GRID_NAME, fog=True):

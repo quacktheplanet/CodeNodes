@@ -93,6 +93,19 @@
     now gets a material of its own (`<shape> · <part>`); a colour written as maths of x, y and z
     goes into a colour attribute the material reads. `material(objects=[shape])` sets the parts
     that don't say, and its notes say which keep their own.
+  - **`virtualize` takes a scatter:** each object it places is virtualized once and VGEO
+    instancers draw every copy. The proxy is kept out of the collection the scatter picks from
+    (VGEO puts it beside its source, so the scatter started placing the proxy's pieces too).
+    A code node drawn only on the GPU is named as the reason when there is nothing to virtualize.
+  - **`web_live` pages are one file:** the WebGL runtime is inside the page, so it can be moved
+    alone or opened from disk.
+  - **A code edit that changes a slider's default moves that slider;** sliders whose default
+    stayed keep their values (code nodes and code objects alike). A particle node made at the
+    first frame says to move the timeline before looking.
+  - **Volumes work in Linux distributions' Blender,** whose OpenVDB module is `pyopenvdb`.
+    `tools/testing/ubuntu_blender.sh` unpacks Ubuntu 26.04's Blender 5.0.1 into a folder, for
+    the suites that need Blender itself; every windowed suite passes on it. `$BLENDER` names the
+    Blender the suites start a second time.
   - **Cosmetic:** a Code Shapes page backs the camera off when a slider makes the model outgrow
     the view (it framed only once); fireflies are 2 cm by default and can go to 50 cm, so they can
     be seen across a big scene; a code node given code of your own shows **Custom** in its

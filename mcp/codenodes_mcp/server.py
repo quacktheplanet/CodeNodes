@@ -229,7 +229,8 @@ def virtualize(object: str, web: str = "", remove_source: bool = False, cluster_
     so millions of triangles render in EEVEE and Cycles with their materials.
 
     object: any mesh object, a code node's or a capability's included (what its modifiers make is
-    what goes in). The original is hidden and kept unless remove_source. web: a folder to also
+    what goes in). The original is hidden and kept unless remove_source. A scatter's copies go to
+    VGEO instancers, each placed object virtualized once (the answer lists them). web: a folder to also
     write the web version to (a .vgeow file, a WebGPU viewer and a page). cluster_size: triangles
     per cluster, 32-256. Needs the VGEO add-on installed (Blender 5.1+); the answer says how to
     get it when it isn't. Worth it from about a million triangles; below that a plain mesh is fine."""
@@ -252,8 +253,8 @@ def web_live(path: str, object: str) -> dict:
     """A page that runs an object's GPU code nodes live in the browser (WebGL2): particle chains,
     GPU Surfaces and mesh chains, with every node's sliders as page controls. It is the same code
     that draws in the viewport, so it animates and nothing is baked. Give the object that
-    code_node made and the .html path (or a folder). The page imports codenodes_webgl.js, written
-    beside it (the answer's files): keep them together. For a shape use web_shape; for an
+    code_node made and the .html path (or a folder). The page is one file with everything inside,
+    so it can be opened from disk or moved alone. For a shape use web_shape; for an
     ordinary Geometry Nodes tree use nodes_to_code."""
     return _call("web_live", path=path, object=object)
 

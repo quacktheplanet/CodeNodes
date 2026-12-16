@@ -104,8 +104,8 @@ def help(kind=None):
             "functions": sorted(shapes.expr.FUNCTIONS) if hasattr(shapes, "expr") else [],
         },
         "params": ("GLSL kinds declare a slider with `// @param name default min max`; the shape "
-                   "language uses `param name default min max`. Values survive code edits, so "
-                   "rewriting the code will not reset them."),
+                   "language uses `param name default min max`. Values survive code edits, "
+                   "except a slider whose default the edit changes: it takes the new default."),
         "time": "uTime is seconds since the start frame; uFrame is the frame number (GLSL kinds).",
         "templates": templates if kind is None else {kind: templates.get(kind, "")},
     }
@@ -1149,9 +1149,21 @@ def code_node(kind="mesh", code=None, template=None, name=None, object=None, val
                 source = code if code is not None else gn_link.template(src.codenodes.kind, template)
             except KeyError as exc:
                 return {"ok": False, "error": str(exc.args[0])}
+            before = _declared_defaults(src.codenodes.kind, src.codenodes.text.as_string())
             src.codenodes.text.from_string(source)
             err = live.rebuild(src) or ""
             gn_link.sync_interface(node.node_tree, src)
+            # sliders keep their values through a code edit, but a default the edit changed is the new value
+            moved = False
+            for key, default in _declared_defaults(src.codenodes.kind, source).items():
+                sock = node.inputs.get(key)
+                if (key in before and before[key] != default and key not in (values or {})
+                        and sock is not None and sock.type in ('VALUE', 'INT')):
+                    sock.default_value = int(round(default)) if sock.type == 'INT' else float(default)
+                    moved = True
+            if moved:
+                gn_link.sync()
+                err = live.rebuild(src) or err
             _show_template(src, node, None if code is not None and not _is_template(src, code) else
                            (template or src.codenodes.template_key))
     else:
@@ -1245,6 +1257,10 @@ def code_node(kind="mesh", code=None, template=None, name=None, object=None, val
                           "Geometry node after it, to get real geometry")
     if "⚠" in (s.stats or ""):                 # a shape's checks: a part that floats free, a cut that cuts nothing
         result["warning"] = s.stats.split("⚠", 1)[1].strip()
+    scene = bpy.context.scene
+    if s.kind == 'PARTICLES' and scene.frame_current <= scene.frame_start:
+        notes.append(f"the timeline is at its first frame ({scene.frame_current}), where particles have just "
+                     "been born: set_frame(96), say, lets them move before a render or viewport look")
     if renamed:
         notes.append(f"an object called '{renamed}' that isn't this kind of code node exists already, "
                      f"so this one is '{obj.name}'")
@@ -1256,6 +1272,18 @@ def code_node(kind="mesh", code=None, template=None, name=None, object=None, val
             result["error"] += (f" (the object '{obj.name}' is made all the same: call again with "
                                 f"name='{obj.name}' to fix its code, or remove it)")
     return result
+
+
+def _declared_defaults(kind, source):
+    """{slider: default} as the code declares them (nothing if the code doesn't read)."""
+    try:
+        if kind == 'SHAPE':
+            from .shapes import parse
+            return {name: float(default) for name, default, _lo, _hi in parse(source).params}
+        from . import decl
+        return {prm.name: float(prm.default) for prm in decl.parse(source).params}
+    except Exception:
+        return {}
 
 
 def _is_template(src, code):
@@ -1538,6 +1566,8 @@ def virtualize(object, web=None, remove_source=False, cluster_size=128, chunks=0
 
     object: any mesh object, a code node's or a capability's included (what its modifiers make
     is what gets virtualized). The original is hidden and kept (remove_source=True deletes it).
+    A scatter (an object whose nodes place copies of other objects) is virtualized by its
+    copies: each object it places is virtualized once, and VGEO instancers draw every copy.
     web: a folder to also write the web version to (a .vgeow file, its WebGPU viewer and a
     page). cluster_size: triangles per cluster (32-256); chunks: streaming regions (0 automatic).
     Needs the VGEO add-on (Blender 5.1+) with its native library for this platform.
@@ -1573,25 +1603,22 @@ def virtualize(object, web=None, remove_source=False, cluster_size=128, chunks=0
     layer.update()
     if obj.name not in layer.objects:
         return {"ok": False, "error": f"'{obj.name}' isn't in the scene's view layer"}
-    for other in layer.objects:
-        other.select_set(False)
-    obj.hide_set(False)
-    obj.select_set(True)
-    layer.objects.active = obj
-    source_name = obj.name
+    import importlib
     import time
     started = time.time()
     try:
-        with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj]):
-            done = bpy.ops.vgeo.virtualize('EXEC_DEFAULT', remove_source=bool(remove_source),
-                                           max_triangles=cluster_size, target_chunks=max(0, chunks))
-    except RuntimeError as exc:
-        return {"ok": False, "error": f"VGEO couldn't virtualize '{source_name}': {str(exc).strip()}"}
-    if 'FINISHED' not in done:
-        return {"ok": False, "error": f"VGEO didn't virtualize '{source_name}' ({', '.join(done)})"}
-    proxy = layer.objects.active
+        scatter = importlib.import_module(pkg.__name__ + ".scatter")
+        placed = scatter.scatter_instances(obj, bpy.context.evaluated_depsgraph_get())
+    except (ImportError, AttributeError):
+        scatter, placed = None, {}
+    if placed:
+        return _virtualize_copies(pkg, scatter, obj, placed, web, cluster_size, chunks, page, started)
+    proxy = _virtualize_one(obj, remove_source, cluster_size, chunks)
+    if isinstance(proxy, str):
+        return {"ok": False, "error": proxy}
     v = proxy.vgeo
-    out = {"ok": True, "object": proxy.name, "source": None if remove_source else source_name,
+    source_name = None if remove_source else obj.name
+    out = {"ok": True, "object": proxy.name, "source": source_name,
            "file": bpy.path.abspath(v.path), "bytes": int(v.file_bytes),
            "triangles": int(v.source_triangles), "seconds": round(time.time() - started, 2)}
     try:
@@ -1600,10 +1627,8 @@ def virtualize(object, web=None, remove_source=False, cluster_size=128, chunks=0
             out["levels"] = len(rt.asset.level_errors())
     except Exception:
         pass
-    where = ("in the vgeo folder beside the .blend" if v.path.startswith("//") else
-             "in Blender's user data folder, since the .blend isn't saved yet (save first to keep it beside it)")
     out["note"] = (f"'{proxy.name}' streams its detail from the .vgeo file as the view moves (renders "
-                   f"included); the file is {where}. "
+                   f"included); the file is {_vgeo_where(v)}. "
                    + ("The original is deleted." if remove_source else
                       f"'{source_name}' is hidden and kept; VGEO's Restore Source brings it back."))
     if web:
@@ -1612,6 +1637,118 @@ def virtualize(object, web=None, remove_source=False, cluster_size=128, chunks=0
             out["web_error"] = made["error"]
         else:
             out["web"] = made
+    return out
+
+
+def _vgeo_where(v):
+    return ("in the vgeo folder beside the .blend" if v.path.startswith("//") else
+            "in Blender's user data folder, since the .blend isn't saved yet (save first to keep it beside it)")
+
+
+def _virtualize_one(obj, remove_source, cluster_size, chunks):
+    """VGEO's Virtualize Mesh on one object: its proxy, or what went wrong."""
+    from . import gn_link
+    layer = bpy.context.view_layer
+    for other in layer.objects:
+        other.select_set(False)
+    if obj.name in layer.objects:
+        obj.hide_set(False)
+        obj.select_set(True)
+        layer.objects.active = obj
+    try:
+        with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj]):
+            done = bpy.ops.vgeo.virtualize('EXEC_DEFAULT', remove_source=bool(remove_source),
+                                           max_triangles=cluster_size, target_chunks=max(0, chunks))
+    except RuntimeError as exc:
+        why = str(exc).strip()
+        gpu_only = [n for _t, n in gn_link.host_code_nodes(obj)
+                    if gn_link.source_of(n.node_tree).codenodes.kind in gn_link.GPU_KINDS]
+        if gpu_only and not any(m.type == 'NODES' and m.node_group and any(
+                g.type == 'GROUP' and g.node_tree and gn_link.is_make_real(g.node_tree)
+                for g in m.node_group.nodes) for m in obj.modifiers):
+            why += (" (its code nodes are drawn on the GPU only: code_node with make_real, or a To "
+                    "Geometry node after them, makes real geometry to virtualize)")
+        return f"VGEO couldn't virtualize '{obj.name}': {why}"
+    if 'FINISHED' not in done:
+        return f"VGEO didn't virtualize '{obj.name}' ({', '.join(done)})"
+    proxy = layer.objects.active
+    if proxy is None or not getattr(proxy, "vgeo", None) or not proxy.vgeo.uid:
+        proxy = next((p for p in bpy.data.objects if p.vgeo.uid and not p.vgeo.slot_of
+                      and p.vgeo.source == obj), None)
+    return proxy if proxy is not None else f"VGEO made no proxy for '{obj.name}'"
+
+
+def _set_aside(pkg, proxy):
+    """VGEO puts a proxy in its source's collections: for an object a scatter places, that is the
+    collection the scatter picks from, which would then place the proxy's pieces too. Proxies of
+    placed objects live in a hidden collection of their own instead (the instancers draw them)."""
+    scene = bpy.context.scene
+    aside = bpy.data.collections.get("VGEO Meshes")
+    if aside is None:
+        aside = bpy.data.collections.new("VGEO Meshes")
+    if aside.name not in scene.collection.children:
+        scene.collection.children.link(aside)
+    aside.hide_render = True
+    family = [proxy] + list(proxy.children_recursive)
+    for ob in family:
+        for col in list(ob.users_collection):
+            if col != aside:
+                col.objects.unlink(ob)
+        if ob.name not in aside.objects:
+            aside.objects.link(ob)
+    try:
+        pkg.stream.link_chunks(proxy)        # its streamed pieces' collection follows it
+    except Exception:
+        pass
+    layer = bpy.context.view_layer.layer_collection.children.get(aside.name)
+    if layer is not None:
+        layer.hide_viewport = True
+
+
+def _virtualize_copies(pkg, scatter, obj, placed, web, cluster_size, chunks, page, started):
+    """A scatter: virtualize each object it places (once), then let VGEO instancers draw the copies."""
+    import time
+    meshes = []
+    for ob in placed:
+        proxy = scatter.proxy_for(ob)
+        if proxy is None:
+            proxy = _virtualize_one(ob, False, cluster_size, chunks)
+            if isinstance(proxy, str):
+                return {"ok": False, "error": proxy}
+        _set_aside(pkg, proxy)
+        meshes.append({"object": ob.name, "proxy": proxy.name, "copies": len(placed[ob]),
+                       "file": bpy.path.abspath(proxy.vgeo.path), "bytes": int(proxy.vgeo.file_bytes),
+                       "triangles": int(proxy.vgeo.source_triangles)})
+    layer = bpy.context.view_layer
+    for other in layer.objects:
+        other.select_set(False)
+    obj.select_set(True)
+    layer.objects.active = obj
+    try:
+        with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj]):
+            done = bpy.ops.vgeo.virtualize_instances('EXEC_DEFAULT')
+    except RuntimeError as exc:
+        why = str(exc).strip()
+        if "id properties not supported" in why:
+            why = (f"this VGEO sets Geometry Nodes modifier inputs the Blender 5.1 way, which Blender "
+                   f"{bpy.app.version_string} refuses (5.2 moved them to modifier.properties.inputs): its "
+                   "instances.py needs updating. The placed meshes are virtualized: "
+                   + ", ".join(m["proxy"] for m in meshes))
+        return {"ok": False, "error": f"VGEO couldn't take over the copies '{obj.name}' places: {why}"}
+    if 'FINISHED' not in done:
+        return {"ok": False, "error": f"VGEO didn't take over the copies '{obj.name}' places ({', '.join(done)})"}
+    made = [o for o in bpy.data.objects if o.get(getattr(scatter, "MADE_PROP", "")) == obj.name
+            and o.vgeo_inst.uid]
+    out = {"ok": True, "object": obj.name, "instancers": [o.name for o in made], "meshes": meshes,
+           "copies": sum(m["copies"] for m in meshes), "seconds": round(time.time() - started, 2)}
+    out["note"] = (f"'{obj.name}' places its copies as before, but VGEO's instancers draw them ("
+                   f"{', '.join(out['instancers'])}): each copy streams the detail its distance needs. The placed "
+                   "objects were virtualized once each (their .vgeo files are "
+                   f"{_vgeo_where(bpy.data.objects[meshes[0]['proxy']].vgeo)}). VGEO's Restore Instances undoes it. "
+                   "Moving a slider of the scatter means calling virtualize again.")
+    if web:
+        out["web_error"] = ("the web export writes one virtualized mesh: call vgeo_web with one of the "
+                            f"proxies ({', '.join(m['proxy'] for m in meshes)})")
     return out
 
 
@@ -1690,13 +1827,11 @@ def web_live(path, object):
     if not path.endswith(".html"):
         path = os.path.join(path, "index.html")
     webgl.export_bundles(bundles, path)
-    runtime = os.path.join(os.path.dirname(path), webgl.RUNTIME_NAME)
-    return {"ok": True, "path": path, "bytes": os.path.getsize(path), "runtime": runtime,
-            "files": [path, runtime],
+    return {"ok": True, "path": path, "bytes": os.path.getsize(path), "files": [path],
             "nodes": [{"name": b.get("name"), "kind": b.get("kind"),
                        "sliders": [s.get("label") or s.get("name") for s in b.get("sliders", [])]} for b in bundles],
-            "serve": f"the page imports {webgl.RUNTIME_NAME}, written beside it: keep the two together, "
-                     "serve the folder (python -m http.server) and open the page; it needs WebGL2"}
+            "serve": "one file with everything inside: open it, or serve its folder "
+                     "(python -m http.server); it needs WebGL2"}
 
 
 def nodes_to_code(path, object=None, group=None, modifier=None, gpu=True, page=True, title=None):

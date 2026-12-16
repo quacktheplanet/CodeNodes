@@ -35,7 +35,7 @@ python mcp/call.py --tools                                   # every tool, with 
 python mcp/call.py status
 python mcp/call.py nodes_use '{"capability": "terrain", "values": {"Height": 6}}'
 python mcp/call.py code_node @args.json                      # arguments from a file: easier for code
-python mcp/call.py render '{"samples": 24, "width": 640}' --image look.png
+python mcp/call.py render '{"samples": 24, "width": 640}' --image /tmp/look.png
 ```
 
 It prints the tool's answer as JSON. A picture is saved and its path printed; open that file to
@@ -64,7 +64,9 @@ cmake --build ../vgeo-build                       # writes addons/vgeo/bin/vgeo_
 python tools/blender_host.py -- --addon ../solidsuzanne/addons/vgeo > host.log 2>&1 &
 ```
 
-The host's first lines say whether the add-on loaded. Its WebGPU page can't be checked in a
+The host's first lines say whether the add-on loaded. A scatter needs VGEO's Virtualize
+Instances, which on Blender 5.2 needs VGEO's `instances.py` to set modifier inputs the 5.2 way
+(`modifier.properties.inputs`); until then `virtualize` on a scatter says so. Its WebGPU page can't be checked in a
 headless browser without WebGPU: check that the files exist and their sizes, and say so.
 
 ## Check what you exported
@@ -81,7 +83,6 @@ headless browser without WebGPU: check that the files exist and their sizes, and
   - `web_page` and `web_shape`: `three@0.147.0` (`build/three.min.js` and files under
     `examples/js/`, which newer versions no longer have); `web_shape` may also ask for
     `manifold-3d@4.0.0`, and both ask Google Fonts for a typeface they work without.
-  - `web_live` pages need no CDN, but they import `codenodes_webgl.js`, which `web_live` writes
-    beside the page (its answer lists both files): copy or serve them together.
+  - `web_live` pages need no CDN and no other file: the runtime is inside the page.
 
 Tell the user what you checked and what you could not.

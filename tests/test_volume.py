@@ -37,6 +37,32 @@ float density(vec3 p) { return clamp(1.0 - length(p) / radius, 0.0, 1.0); }
 """
 
 
+def volumes_render(material):
+    """Whether this Blender's Cycles draws a volume at all: a Volume Cube from Blender's own nodes."""
+    for obj in bpy.context.scene.objects:
+        obj["_was_hidden"] = obj.hide_render
+        obj.hide_render = obj.type != 'CAMERA'
+    holder = bpy.data.objects.new("Reference Volume", bpy.data.meshes.new("Reference Volume"))
+    bpy.context.scene.collection.objects.link(holder)
+    group = bpy.data.node_groups.new("Reference Volume", "GeometryNodeTree")
+    group.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    cube = group.nodes.new("GeometryNodeVolumeCube")
+    paint = group.nodes.new("GeometryNodeSetMaterial")
+    paint.inputs["Material"].default_value = material
+    out = group.nodes.new("NodeGroupOutput")
+    group.links.new(cube.outputs[0], paint.inputs[0])
+    group.links.new(paint.outputs[0], out.inputs[0])
+    holder.modifiers.new("Reference", 'NODES').node_group = group
+    shown = render_mean(os.path.join(WORK, "reference.png"))
+    holder.hide_render = True
+    hidden = render_mean(os.path.join(WORK, "reference_bg.png"))
+    bpy.data.objects.remove(holder)
+    bpy.data.node_groups.remove(group)
+    for obj in bpy.context.scene.objects:
+        obj.hide_render = bool(obj.pop("_was_hidden", False))
+    return abs(shown - hidden) > 0.002
+
+
 def render_mean(path, engine='CYCLES'):
     """Cycles: it path-traces volumes properly, so a volume must change the picture."""
     scene = bpy.context.scene
@@ -101,7 +127,11 @@ def run():
     bg = render_mean(os.path.join(WORK, "bg.png"))
     obj.hide_render = False
     withvol = render_mean(os.path.join(WORK, "vol.png"))
-    check(abs(withvol - bg) > 0.002, f"the volume is visible in a render (bg {bg:.4f} vs volume {withvol:.4f})")
+    if abs(withvol - bg) > 0.002 or volumes_render(obj.data.materials[0]):
+        check(abs(withvol - bg) > 0.002, f"the volume is visible in a render (bg {bg:.4f} vs volume {withvol:.4f})")
+    else:
+        print("  note: this Blender's Cycles renders no volumes at all (Blender's own Volume Cube neither: "
+              "a build without NanoVDB, as Ubuntu's is), so the render check is left out", flush=True)
 
     # animated sequence
     seq = api.code_to_volume(volume.TEMPLATE, name="Smoke", resolution=48, frame_start=1, frame_end=4)
@@ -125,7 +155,7 @@ def run():
 def main():
     codenodes.register()
     import importlib.util
-    if importlib.util.find_spec("openvdb") is None:     # the pip bpy module ships without it
+    if not any(importlib.util.find_spec(m) for m in ("openvdb", "pyopenvdb")):   # the pip bpy module has neither
         print("SKIPPED: this Blender has no OpenVDB module, so volumes can't be written here", flush=True)
         bpy.app.timers.register(lambda: bpy.ops.wm.quit_blender() and None, first_interval=0.1)
         return

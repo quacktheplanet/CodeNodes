@@ -4,7 +4,7 @@
     python mcp/call.py status
     python mcp/call.py code_node '{"kind": "shape", "code": "...", "name": "Lamp"}'
     python mcp/call.py make @args.json                arguments from a file (easier for long code)
-    python mcp/call.py render '{"samples": 32}' --image look.png
+    python mcp/call.py render '{"samples": 32}' --image /tmp/look.png
 
 For an assistant whose host has no MCP connection to CodeNodes (a sandbox, a script, a build),
 and for trying a tool by hand. It starts the same server process an MCP client starts, speaks

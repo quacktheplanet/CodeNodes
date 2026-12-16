@@ -158,12 +158,12 @@ try:
         check(stage_input is not None, f"a chain's stage sliders are listed with the stage's name ({stage_input})")
         if stage_input:
             code, got = call("code_node", {"object": "Flies", "values": {stage_input.rstrip(")"): 0.5}})
-            check(code == 0 and got.get("ok") and "note" not in got, f"and set through code_node ({got.get('error')})")
+            check(code == 0 and got.get("ok") and "GPU only" not in got.get("note", ""), f"and set through code_node ({got.get('error')})")
         page = os.path.join(work, "live", "index.html")
         code, got = call("web_live", {"path": page, "object": "Flies"})
         check(code == 0 and got.get("ok") and got["nodes"][0]["kind"] == "particles" and os.path.exists(page)
-              and os.path.exists(os.path.join(work, "live", "codenodes_webgl.js")),
-              "and web_live writes its live page, with the runtime beside it")
+              and got["files"] == [page],
+              "and web_live writes its live page, one file")
     else:
         print("  note: no GPU here, so the GPU code node checks were left out", flush=True)
 finally:

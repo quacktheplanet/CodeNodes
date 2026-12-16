@@ -42,7 +42,7 @@ blender -b --factory-startup --python tests/test_gn.py                  # Geomet
 blender -b --factory-startup --python tests/test_gn_library.py          # every capability (72)
 blender -b --factory-startup --python tests/test_nodes_to_code.py      # Nodes to Code against Blender, node by node (86; uses Node if it is on the PATH, and Playwright for code nodes)
 blender -b --factory-startup --python tests/test_web.py                 # web pages (22)
-blender -b --factory-startup --python tests/test_vgeo.py                # virtualize, with Solid Suzanne's VGEO add-on (15; SKIPPED without it: set VGEO_ADDON)
+blender -b --factory-startup --python tests/test_vgeo.py                # virtualize, with Solid Suzanne's VGEO add-on (17; SKIPPED without it: set VGEO_ADDON)
 blender -b --factory-startup --python tests/test_factory_blender.py     # buildings in Blender (30)
 blender -b --factory-startup --python tests/test_geonodes_library.py    # geonodes/ without the add-on (15)
 blender -b --factory-startup --python tests/test_shape_nodes_blender.py # Shape to Nodes builds the add-on's mesh (86)
@@ -63,15 +63,23 @@ blender --factory-startup --python tests/test_bake.py             # baking, and 
 blender --factory-startup --python tests/test_bake_nodes.py       # Bake to Nodes against the GPU mesh (11)
 blender --factory-startup --python tests/test_volume.py           # density code to an OpenVDB volume (16)
 blender --factory-startup --python tests/test_particles.py        # the particle solver, with baking (22)
-blender --factory-startup --python tests/test_agent.py            # the assistant functions (48; also runs with the bpy module)
+blender --factory-startup --python tests/test_agent.py            # the assistant functions (50; also runs with the bpy module)
 blender --factory-startup --python tests/test_server.py           # a real socket client against Blender (26)
 blender --factory-startup --python tests/test_live_preview.py     # switching templates, safe errors, the paused preview (11)
-blender --factory-startup --python tests/test_shape_blender.py    # Code Shapes as Blender objects (55)
+blender --factory-startup --python tests/test_shape_blender.py    # Code Shapes as Blender objects (56)
 blender --factory-startup --python tests/test_shape_v3_blender.py # rounds through Blender's booleans (15)
 ```
 
 The `tests/` folder has more suites for GPU nodes, graphs, use lines, lists, Explode, groups,
 the web export, the render form and F12.
+
+On Linux with no Blender installed, `tools/testing/ubuntu_blender.sh <folder>` unpacks Ubuntu
+26.04's Blender 5.0.1 (with OpenVDB) into a folder and writes a `blender` launcher there; run the
+windowed suites with it under `xvfb-run -a -s "-screen 0 1280x800x24"`. That is how
+`test_volume` runs where the bpy module (which has no OpenVDB) can't. Ubuntu's Cycles renders no
+volumes, so `test_volume` leaves out its render check there and says so.
+The launcher sets `BLENDER` to itself: the suites that start a second Blender (to reopen a saved
+file, or render from the command line) start `$BLENDER` when it is set.
 
 ### Other checks
 

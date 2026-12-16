@@ -1,7 +1,7 @@
 """CodeNodes on the web: a particle chain packaged to run live in a browser (WebGL2).
 
     bundle = particle_bundle(head)           # a dict, JSON-ready: the chain's GLSL, slider values, look
-    export_page(head, "out/index.html")      # a page that runs it (the runtime, bundle and a canvas)
+    export_page(head, "out/index.html")      # a page that runs it (runtime, bundle and canvas in one file)
 
 The chain's own code runs unchanged in the browser: the same composed source (spawn, born, behave,
 look, warp, functions, lists, use lines) and the same helpers, with the sliders in the same parameter
@@ -170,9 +170,11 @@ PAGE = """<!doctype html>
 <div id="cn-panel"></div>
 <pre id="cn-error"></pre>
 <script type="module">
-import {{ runParticles }} from "./{runtime}";
+// The runtime (codenodes_webgl.js) is inside the page, so the page works on its own, opened from disk too
+const runtime = {runtime_source};
 const bundles = {bundles};
 try {{
+  const {{ runParticles }} = await import(URL.createObjectURL(new Blob([runtime], {{ type: "text/javascript" }})));
   const view = await runParticles(document.getElementById("cn"), bundles);
   window.codenodes = view;
   const panel = document.getElementById("cn-panel");
@@ -211,21 +213,22 @@ try {{
 
 
 def export_page(head, path, host=None, scene=None):
-    """Write a page that runs `head`'s chain live (index.html + codenodes_webgl.js next to it)."""
+    """Write a page that runs `head`'s chain live: one .html, the runtime inside it."""
     return export_bundles([particle_bundle(head, host, scene)], path)
 
 
 def export_bundles(bundles, path):
-    """Write a page running `bundles` (from particle_bundle / host_bundles) in one canvas."""
-    import shutil
+    """Write a page running `bundles` (from particle_bundle / host_bundles) in one canvas. The page
+    holds everything: the runtime, the chains and their sliders."""
     bundle = bundles[0]
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
-    shutil.copyfile(RUNTIME, os.path.join(folder, RUNTIME_NAME))
+    with open(RUNTIME, encoding="utf-8") as f:
+        runtime_source = json.dumps(f.read()).replace("</", "<\\/")
     bg = bundle["background"]
     css = f"rgb({int(bg[0] * 255)}, {int(bg[1] * 255)}, {int(bg[2] * 255)})"
     with open(path, "w", encoding="utf-8") as f:
-        f.write(PAGE.format(title=" + ".join(b["name"] for b in bundles), bg=css, runtime=RUNTIME_NAME,
+        f.write(PAGE.format(title=" + ".join(b["name"] for b in bundles), bg=css, runtime_source=runtime_source,
                             bundles=json.dumps(bundles).replace("</", "<\\/")))
     return path
 

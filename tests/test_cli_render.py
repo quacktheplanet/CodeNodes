@@ -125,11 +125,14 @@ def build_scene():
     scene.render.image_settings.file_format = 'PNG'
 
 
+BLENDER = os.environ.get("BLENDER") or bpy.app.binary_path     # BLENDER: a launcher, if Blender needs one
+
+
 def main():
     if not hasattr(__import__("gpu"), "init"):
         print(f"SKIP: Blender {bpy.app.version_string} has no GPU in background mode (needs 5.2)", flush=True)
         return
-    if not bpy.app.binary_path:
+    if not BLENDER:
         print("SKIPPED: this checks Blender's command line, and the bpy module has no Blender executable", flush=True)
         return
     codenodes.register()
@@ -141,7 +144,7 @@ def main():
 
     # the same scene through Blender's own command-line render: live-only nodes aren't in it
     t0 = time.perf_counter()
-    plain = subprocess.run([bpy.app.binary_path, "-b", "--factory-startup", path, "-o",
+    plain = subprocess.run([BLENDER, "-b", "--factory-startup", path, "-o",
                             os.path.join(TMP, "plain_"), "-F", "PNG", "-f", "1"],
                            capture_output=True, text=True, timeout=300)
     plain_files = [f for f in os.listdir(TMP) if f.startswith("plain_")]
@@ -152,7 +155,7 @@ def main():
     with open(script, "w") as f:
         f.write(FARM.format(root=ROOT))
     t0 = time.perf_counter()
-    run = subprocess.run([bpy.app.binary_path, "-b", "--factory-startup", path, "--python", script],
+    run = subprocess.run([BLENDER, "-b", "--factory-startup", path, "--python", script],
                          capture_output=True, text=True, timeout=600)
     took = time.perf_counter() - t0
     line = next((l for l in run.stdout.splitlines() if l.startswith("CNFARM ")), None)
@@ -186,7 +189,7 @@ def main():
     with open(enable, "w") as f:
         f.write(f"import sys\nsys.path.insert(0, {ROOT!r})\nimport codenodes\ncodenodes.register()\n")
     t0 = time.perf_counter()
-    run = subprocess.run([bpy.app.binary_path, "-b", "--factory-startup", path, "--python", enable,
+    run = subprocess.run([BLENDER, "-b", "--factory-startup", path, "--python", enable,
                           "-o", os.path.join(TMP, "cli_"), "-F", "PNG", "-a"],
                          capture_output=True, text=True, timeout=600)
     took = time.perf_counter() - t0

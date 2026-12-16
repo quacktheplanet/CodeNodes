@@ -144,7 +144,7 @@ class CN_RealSettings(bpy.types.PropertyGroup):
 
 def sync_params(settings, source, kind='MESH'):
     """Match the sliders to what the code declares (`@param`, and `@in float / int / color`).
-    Existing values are kept."""
+    Existing values are kept, unless the code changed that slider's default: then it is the new one."""
     if kind == 'SHAPE':
         from .shapes import parse
         wanted = [(sdf_code.Param(name, default, lo, hi), 'FLOAT')
@@ -153,12 +153,16 @@ def sync_params(settings, source, kind='MESH'):
         from . import decl
         d = decl.parse(source)
         wanted = [(prm, d.kinds.get(prm.name, 'FLOAT')) for prm in d.params]
-    old = {p.name: p.value for p in settings.params}
+    old = {p.name: (p.value, p.get("default")) for p in settings.params}
     settings.params.clear()
     for prm, k in wanted:
         item = settings.params.add()
         item.name, item.min, item.max, item.kind = prm.name, prm.min, prm.max, k
-        item["value"] = old.get(prm.name, prm.default)     # no update callback while syncing
+        value, default = old.get(prm.name, (prm.default, prm.default))
+        if default is not None and abs(float(default) - float(prm.default)) > 1e-9:
+            value = prm.default                              # the code's default moved: follow it
+        item["value"] = value                                # no update callback while syncing
+        item["default"] = float(prm.default)
     return {p.name: p.value for p in settings.params}
 
 

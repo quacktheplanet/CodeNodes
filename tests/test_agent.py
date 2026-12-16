@@ -19,7 +19,7 @@ import codenodes  # noqa: E402
 from codenodes import agent, particles, volume  # noqa: E402
 
 import importlib.util  # noqa: E402
-HAS_VDB = importlib.util.find_spec("openvdb") is not None
+HAS_VDB = any(importlib.util.find_spec(m) is not None for m in ("openvdb", "pyopenvdb"))
 
 _checks = 0
 WORK = os.path.join(tempfile.gettempdir(), "codenodes_agent_test")
@@ -189,6 +189,19 @@ def run():
     check(not first["ok"] and "Banner" in first.get("error", "") and again.get("ok")
           and again.get("object") == "Banner" and banners == ["Banner"],
           f"a retry with the same name updates the object it made ({banners}, {again.get('error')})")
+    from codenodes import gn_link
+    agent.code_node("deform", object="Banner", values={"frequency": 10.0})
+    wave = gn_link.template("DEFORM", "Wave")
+    agent.code_node("deform", object="Banner", code=wave.replace("@param amplitude 0.08", "@param amplitude 0.3"))
+    sockets = gn_link.host_code_nodes(bpy.data.objects["Banner"])[0][1].inputs
+    check(abs(sockets["amplitude"].default_value - 0.3) < 1e-6 and abs(sockets["frequency"].default_value - 10) < 1e-6,
+          "a code edit that changes a default moves that slider; a slider you set stays "
+          f"({sockets['amplitude'].default_value:g}, {sockets['frequency'].default_value:g})")
+    bpy.context.scene.frame_set(bpy.context.scene.frame_start)
+    swarm = agent.code_node("particles", template="Firefly Swarm", name="Swarm")
+    check(swarm["ok"] and "set_frame" in swarm.get("note", ""),
+          f"particles at the first frame say to move the timeline ({swarm.get('note')})")
+    agent.remove("Swarm")
     from codenodes import gn_link
     head = gn_link.host_code_nodes(bpy.data.objects["Banner"])[0][1]
     own_code = "void deform(inout Vertex v) { v.position.z += 0.1 * v.position.x; }"

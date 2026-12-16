@@ -132,10 +132,11 @@ def run():
     probe = ("import bpy; dg = bpy.context.evaluated_depsgraph_get(); "
              "g = bpy.data.objects['Ring'].evaluated_get(dg).evaluated_geometry(); "
              "print('VERTS', len(g.mesh.vertices) if g.mesh else 0)")
-    if not bpy.app.binary_path:           # Blender as a Python module: no Blender to open the file with
+    blender = os.environ.get("BLENDER") or bpy.app.binary_path      # BLENDER: a launcher, if Blender needs one
+    if not blender:                       # Blender as a Python module: no Blender to open the file with
         print("  note: no Blender executable here (the bpy module), so the saved file wasn't reopened", flush=True)
         return
-    out = subprocess.run([bpy.app.binary_path, "-b", "--factory-startup", path, "--python-expr", probe],
+    out = subprocess.run([blender, "-b", "--factory-startup", path, "--python-expr", probe],
                          capture_output=True, text=True, timeout=300).stdout
     verts = int(next((ln.split()[1] for ln in out.splitlines() if ln.startswith("VERTS")), "0"))
     check(verts == count, f"saved, it opens with no add-ons and builds the same mesh ({verts} vs {count} verts)")

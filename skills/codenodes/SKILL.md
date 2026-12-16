@@ -111,8 +111,8 @@ includes live-only GPU nodes too (they're made real just for that frame).
 
 Mistakes come back as `{"ok": false, "error": "line 3: ..."}` with the line in the code
 you wrote. Read it, fix the code, call again with the same `name`: that updates the object it made
-rather than making another. Slider values survive code edits (a new template's defaults don't
-replace them: set `values`). `remove(name)` takes the hidden `CN · …` code objects and unused
+rather than making another. Slider values survive code edits, except where the edit changes a
+slider's declared default: then the slider takes the new default. `remove(name)` takes the hidden `CN · …` code objects and unused
 node groups with it.
 
 Particles simulate as the timeline plays: at frame 1 nothing has moved yet. Before rendering
@@ -200,6 +200,8 @@ writing code against what it exports.
 `virtualize(object)` turns what an object makes (a code node, a capability, a plain mesh) into a
 cluster-LOD hierarchy saved as a `.vgeo` file, and puts a proxy in its place that streams only
 the detail the view needs, in the viewport and in renders. The original is hidden and kept.
+Given a scatter (a forest, say), it virtualizes each object the scatter places once and hands
+the copies to VGEO instancers; moving a scatter slider afterwards means calling it again.
 Use it from about a million triangles; below that a plain mesh is simpler. Save the .blend before
 it, so the `.vgeo` file goes in a `vgeo` folder beside the .blend. Without the add-on the answer
 says where to get it. In a sandbox, see [reference/sandbox.md](reference/sandbox.md).

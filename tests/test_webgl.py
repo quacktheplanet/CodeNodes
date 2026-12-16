@@ -101,11 +101,11 @@ def main():
     out = os.path.join(tempfile.mkdtemp(prefix="cn_web_"), "index.html")
     webgl.export_bundles(bundles, out)
     html = open(out, encoding="utf-8").read()
-    runtime = os.path.join(os.path.dirname(out), webgl.RUNTIME_NAME)
-    check(os.path.exists(runtime) and 'from "./codenodes_webgl.js"' in html and '"Galaxy"' in html,
-          "a page is written: the runtime next to it, the chains inside")
-    js = open(runtime, encoding="utf-8").read()
-    check("export async function runParticles" in js and "STEP_MAIN" in js, "the runtime is the WebGL2 one")
+    check(os.listdir(os.path.dirname(out)) == ["index.html"] and '"Galaxy"' in html,
+          "a page is written as one file, the chains inside")
+    check("export async function runParticles" in html and "STEP_MAIN" in html and "</script" not in
+          html.split('<script type="module">')[1].rsplit("</script>", 1)[0],
+          "the WebGL2 runtime is inside it too, safely escaped")
     try:
         webgl.host_bundles(bpy.data.objects.new("Empty", None))
         check(False, "an object with no particles is refused")

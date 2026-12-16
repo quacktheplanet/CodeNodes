@@ -228,6 +228,7 @@ sweep
 
     closed_rings_and_checked_booleans()
     part_looks()
+    defaults_follow()
     print(f"\nALL {_checks} CHECKS PASSED", flush=True)
 
 
@@ -351,6 +352,21 @@ def part_looks():
     names, _ = agent._evaluated_materials(host)
     check(node["ok"] and {"LooksNode · shade", "LooksNode · stem"} <= names,
           f"a shape code node shows its parts' materials ({sorted(names)})")
+
+
+def defaults_follow():
+    """A code edit keeps the slider values, except one whose default the edit changed."""
+    import re
+    from codenodes import live
+    from codenodes.shapes import TEMPLATE
+    agent.make("shape", TEMPLATE, name="Follow")
+    agent.set_params("Follow", stem_r=0.03)
+    obj = bpy.data.objects["Follow"]
+    obj.codenodes.text.from_string(re.sub(r"param height +0.34", "param height 0.5", TEMPLATE))
+    live.rebuild(obj)
+    values = {p.name: round(p.value, 4) for p in obj.codenodes.params}
+    check(values["height"] == 0.5 and values["stem_r"] == 0.03,
+          f"a changed default moves its slider, a slider you set stays ({values})")
 
 
 def main():
