@@ -22,6 +22,8 @@
   facing culling. `codenodes_rapier.js` puts the shapes into a Rapier world.
 - three.js helpers (`codenodes_three.js`): meshes, the shader form, `THREE.LOD`, `InstancedMesh`,
   meshlet meshes and wireframes of the collision shapes.
+- The Claude skill has a section on getting work out of Blender (renders, pages, Nodes to Code)
+  and a reference for `nodes_to_code`: what exports live, what the files give, how to check it.
 - New example `examples/nodes_to_code_demo.py`, and new tests: `tests/test_nodes_to_code.py` (53)
   and `tests/nodes_to_code_rapier.mjs` (7).
 

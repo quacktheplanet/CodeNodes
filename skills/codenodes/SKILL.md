@@ -1,6 +1,6 @@
 ---
 name: codenodes
-description: Build geometry in the user's open Blender with the CodeNodes add-on — shapes, meshes and particles written as code, code nodes inside Geometry Nodes, ready-made Geometry Nodes capabilities (terrain, walls, rooms, roofs, stairs, scatter, water), and renders to look at. Use when the user asks to model, generate or procedurally build something in Blender, or mentions CodeNodes.
+description: Build geometry in the user's open Blender with the CodeNodes add-on — shapes, meshes and particles written as code, code nodes inside Geometry Nodes, ready-made Geometry Nodes capabilities (terrain, walls, rooms, roofs, stairs, scatter, water), renders to look at, and export for the web (pages with sliders, or a Geometry Nodes tree as JavaScript for three.js and browser games with collision shapes and levels of detail). Use when the user asks to model, generate or procedurally build something in Blender, to get Blender geometry or a node tree into a browser or game, or mentions CodeNodes.
 ---
 
 # CodeNodes
@@ -115,6 +115,23 @@ Read `nodes_help()` first. The rules that matter:
 - `nodes_edit` for small changes (keeps everything else and the user's tuned values);
   `nodes_write` only for new trees or big rewrites.
 - Always `nodes_check(group)` afterwards: it says what geometry actually came out.
+
+## Out of Blender
+
+| The user wants | Use | What comes out |
+|---|---|---|
+| a picture | `render` | an image, GPU nodes included |
+| a scene to show, with a few sliders | `web_page` | one self-contained page; each slider position is built in Blender first |
+| a Code Shape that rebuilds in the browser | `web_shape` | a page that carries the shape language |
+| GPU code nodes running in the browser | the **Export Live Web Page** button (no tool: ask the user to click it) | a WebGL2 page |
+| a Geometry Nodes tree as code for their own three.js page or game | `nodes_to_code` | a JavaScript module, its runtime and a page |
+
+`nodes_to_code` is experimental. Its answer says `live: true` when the whole tree became code,
+or `live: false` when it had to freeze the mesh, with the node that stopped it. Terrain and
+scatter export live; trees with curve nodes (walls, rooms, roofs, stairs, water, paths) export
+frozen. The files also give collision shapes at several levels, levels of detail and optional
+meshlets. Read [reference/nodes-to-code.md](reference/nodes-to-code.md) before using it or
+writing code against what it exports.
 
 ## Good habits
 
