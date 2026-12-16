@@ -70,7 +70,7 @@ It is the same mesh the add-on builds: the same vertices, faces and volume.
   `repeat`; `revolve` and `extrude`; `surface`, with counts on sliders; transforms, arrays and
   mirrors; booleans; `displace` (with `refine`, `distance` and `signed_distance`), `relax` (plain and `keep size`) and `drape` (onto one part or several);
   `noise()` and `voronoi()`; bevels that pick edges with `all`, `sharp`, `vertical`,
-  `horizontal`, `top`, `bottom`, `convex` or `concave` (as Mesh Bevel nodes, Blender 5.3+).
+  `horizontal`, `top`, `bottom`, `convex` or `concave` (as Mesh Bevel nodes, Blender 5.2+).
 - **Doesn't convert yet:** paths (`sweep`, `helix`), `loft` between profiles (write it as a
   `surface`), `shell`, `repeat` counts that follow a slider, and bevels picked by an `as` name,
   a part name, `cap`, `cut` or `join`. Converting says which line is in the way and leaves the
@@ -113,7 +113,7 @@ objects, bevels) and `codenodes/shape_nodes.py` (Shape to Nodes), with their tes
   shortest neighbouring edge allowed, so one sliver from a boolean thinned them all. Now the
   width is what you asked for, and vertices closer than a quarter of the narrowest bevel are
   merged first. A bevel wider than a small feature can still overlap itself.
-- **Before Blender 5.3** there is no Mesh Bevel node. A part's bevel, or a finish bevel that
+- **Before Blender 5.2** there is no Mesh Bevel node. A part's bevel, or a finish bevel that
   picks edges, doesn't convert to nodes there; a plain finish bevel becomes a Bevel modifier
   whose width doesn't follow sliders.
 - **The node version of a cut shape can have a few more faces.** The add-on tidies flat faces

@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased: a bevel fix on Blender 5.0, and test fixes from a run on Windows with a GPU
+
+- **Fixed on Blender 5.0: a bevel by name also bevelled the holes.** A bevel that picks edges
+  named with `as` (such as `bevel lip 0.002`) was also applied to the rims that cuts leave, because
+  Blender 5.0's boolean copies the name onto them. A fitting with a 2 mm lip had 2 mm bevels round
+  its bore and bolt holes too, and stray triangles. A name now only picks edges whose two faces
+  belong to the same part, so 5.0 builds the same mesh as 5.1 and 5.2.
+- **The Mesh Bevel node arrived in Blender 5.2, not 5.3.** The messages Shape to Nodes gives on
+  5.0 and 5.1 (a bevel on a part, or a finish bevel that picks edges) and the docs now say 5.2.
+  Which Blender gets bevels as nodes hasn't changed: that was always decided by whether the node
+  exists.
+- `tools/testing/run_all_cn.ps1` accepts `-Blender a,b` when run with `powershell -File`, as the
+  docs give it. The whole list used to arrive as one path, and no Blender suite started.
+- `test_shape_v2_blender.py`, `test_shape_v3_blender.py` and `test_shape_nodes_blender.py` run in
+  background Blender (`-b`), which is how both runners start them. They waited on a timer that
+  never fires without a window, and ended with no result.
+- `test_shape_nodes_blender.py` skips its Mesh Bevel comparisons on Blender 5.0 and 5.1, and says
+  so (13 fewer checks there than on 5.2).
+- The install check expected more than 100 faces from a lamp shade that is correctly one ring of
+  48, and stopped there. It now runs to the end (35 checks).
+
 ## Unreleased: Code Shapes 0.9
 
 - The copy of Code Shapes is updated from 0.1.0 to 0.9.0.
@@ -107,7 +128,7 @@
   winding for an open part (it used to let bmesh guess), an open `surface` faces along u x v (a
   sheet with x = u, y = v faces up), and open revolves and extrudes are turned by their signed
   volume as they are made (nodes did that at the end of the part, after any transforms).
-- **Bevels in Geometry Nodes**: Blender 5.3's Mesh Bevel node. A part's `bevel` and `finish ›
+- **Bevels in Geometry Nodes**: Blender 5.2's Mesh Bevel node. A part's `bevel` and `finish ›
   bevel` convert when they pick edges by `all`, `sharp`, `vertical`, `horizontal`, `top`,
   `bottom`, `convex` or `concave`; widths and segments can follow sliders. The `part-bevel` gap
   is closed; `named-bevel` now covers only `as` names, part names, `cap`, `cut` and `join`.

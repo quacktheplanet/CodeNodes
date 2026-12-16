@@ -6,6 +6,9 @@
 # packages the plain suites import (numpy etc.), if your Python lacks them.
 param([string]$Repo = "", [string[]]$Only = @(),
       [string[]]$Blender = @(), [string]$Python = "", [string]$Deps = "")
+# powershell -File passes "a,b" as one string, so split the lists here.
+$Blender = @($Blender | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $Repo) { $Repo = (Resolve-Path (Join-Path $here "..\..")).Path }   # $PSScriptRoot can be empty in param()
 Add-Type -Path "$here\HiddenRun.cs"

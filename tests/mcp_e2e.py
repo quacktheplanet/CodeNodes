@@ -117,7 +117,9 @@ async def loop(t):
     code = await t("get_code", name="Ring")
     check("sdTorus" in code.get("code", ""), "get_code gives the code back to edit")
     sh = await t("make", kind="shape", code=LAMP, name="Lamp")
-    check(sh.get("ok") and sh.get("faces", 0) > 100, f"make shape: {sh.get('faces')} faces")
+    # the shade's side is straight, so it is one ring of 48 faces: Code Shapes drops the points
+    # a straight run doesn't need
+    check(sh.get("ok") and sh.get("faces", 0) >= 48, f"make shape: {sh.get('faces')} faces")
 
     # --- code nodes inside Geometry Nodes -----------------------------------------------------
     cn = await t("code_node", kind="mesh", template="Donut", name="Donut")

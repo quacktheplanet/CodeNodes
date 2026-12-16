@@ -79,7 +79,7 @@ python tests/expressnode/blender/run_all.py --blender <blender>
 node tests/web_shape_check.mjs <page folder>
     # a live shape page in headless Edge (7; needs puppeteer-core)
 powershell -File tests/install_check.ps1 -Python <venv python> -Work <scratch folder> -Blenders <blender.exe>,...
-    # the zip installed as a user installs it, then driven through the real MCP process (29 per version)
+    # the zip installed as a user installs it, then driven through the real MCP process (35 per version)
 ```
 
 ## Code Shapes' own tests
