@@ -92,6 +92,57 @@ class BlenderAssets(Assets):
         mat = bpy.data.materials.get(name)
         return ir.material_data(mat) if mat else super().material(name)
 
+    def code_chain(self, source):
+        """A CodeNodes code node's chain, composed into one program, as Blender runs it."""
+        import bpy
+        from mathutils import Matrix
+        from . import ir
+        from ... import links, sdf_code
+        obj = bpy.data.objects.get(source or "")
+        if obj is None or getattr(obj, "codenodes", None) is None:
+            return {"error": f"the code node's code object '{source}' is missing"}
+        kind = obj.codenodes.kind
+        if kind == 'SHAPE':
+            geometry = self._evaluated(obj).evaluated_geometry()
+            if geometry.mesh is None or not len(geometry.mesh.vertices):
+                return {"kind": kind, "mesh": None}
+            return {"kind": kind, "mesh": ir.mesh_data(geometry.mesh, Matrix.Identity(4))}
+        # the pipeline that ends at this node: a head alone, or a head and its stages
+        head, names = None, [obj.name]
+        for name, info in links.CHAINS.items():
+            chain = [info.get("source", name)] + list(info.get("stages", []))
+            if chain[-1] == obj.name:
+                head, names = bpy.data.objects.get(name), chain
+                break
+        if head is None:
+            if obj.codenodes.kind == 'STAGE' and obj.name in links.STAGE_HEADS:
+                return {"error": f"the stage '{source}' isn't the end of a chain that Nodes to Code can follow"}
+            head = obj
+        ekind = links.ekind(head)
+        if ekind != 'DEFORM':
+            what = {"MESH": "a GPU Surface (a surface found on the GPU from a distance function)",
+                    "PARTICLES": "GPU particles", "VOLUME": "a volume"}.get(ekind, f"a {str(ekind).lower()} code node")
+            return {"error": f"{what} can't be written as code yet: web_live puts it on a page that runs it live",
+                    "kind": ekind}
+        try:
+            comp, values = links.composite(head)
+        except Exception as exc:
+            return {"error": f"the code node's code doesn't compile: {exc}"}
+        by_key = {key: (node, label) for node, label, key in comp.slots}
+        params = []
+        for p in sdf_code.parse_params(comp.source):
+            node, label = by_key.get(p.name, (None, None))
+            params.append({"key": p.name, "node": node, "name": label, "default": float(p.default),
+                           "min": p.min, "max": p.max, "value": float(values.get(p.name, p.default))})
+        scene = bpy.context.scene
+        fps = scene.render.fps / (scene.render.fps_base or 1.0)
+        from ... import deform
+        from ...particles import NOISE_PRELUDE
+        prelude = sdf_code.PRELUDE + NOISE_PRELUDE + deform.VERTEX_PRELUDE
+        return {"kind": ekind, "names": names, "source": comp.source, "params": params, "prelude": prelude,
+                "time": (scene.frame_current - scene.frame_start) / fps, "frame": scene.frame_current,
+                "fps": fps}
+
     def own_geometry(self):
         """The mesh that goes into the modifier: the object with this modifier and every
         one after it switched off."""

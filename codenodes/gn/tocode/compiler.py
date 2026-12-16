@@ -204,6 +204,7 @@ class Glsl:
         self.utop, self.names = utop, utop.names
         self.lines, self.memo, self.uniforms, self.captures, self.needs = [], {}, {}, {}, set()
         self.skipped = []
+        self.globals = []         # GLSL that goes before the vertex function (code nodes' code)
 
     def use(self, val):
         if val.kind == "const":
@@ -327,6 +328,10 @@ class Compiler:
         self.materials = []       # material names used, in order
         self.notes = []           # things worth telling whoever exported
         self.objects = []         # other objects written into the module: {object, input, replaceable}
+        self.code = []            # GPU code chains (CodeNodes code nodes): {name, glsl, uniforms, entry}
+        self.code_keys = {}       # where each chain was met -> its index in self.code
+        self.code_prelude = None  # the helpers code nodes are written against (GLSL)
+        self.clock = None         # Blender's clock when exported: {time, frame, fps}
         self.root = Frame(ir)
         self.inputs = self._interface()
         self.busy = set()
@@ -366,6 +371,19 @@ class Compiler:
                 entry["fixed"] = None
             out.append(entry)
         return out
+
+    def extra_input(self, name, default, lo=None, hi=None, kind="float", about=""):
+        """An input of the module's own that isn't one of the tree's: a code node's slider.
+        Answers its value, read from build()'s params like any other input."""
+        entry = next((e for e in self.inputs if e["name"] == name), None)
+        if entry is None:
+            entry = {"name": name, "id": f"code:{name}", "kind": kind, "about": about,
+                     "default": int(round(default)) if kind == "int" else float(default)}
+            for key, v in (("min", lo), ("max", hi)):
+                if isinstance(v, (int, float)):
+                    entry[key] = v
+            self.inputs.append(entry)
+        return self.param(entry["id"])
 
     def param(self, sock_id):
         entry = next((e for e in self.inputs if e["id"] == sock_id), None)
@@ -633,6 +651,8 @@ class Compiler:
             if cond.is_const:
                 inner = self.geo_source(frame, node_name, "True" if cond.const else "False")
                 return self.gpu_walk(inner, scope) if inner else empty_geo()
+        if kind == "CodeNodesCode":
+            return node_lib.code_node_gpu(c, scope, sock_id)
         stage = node_lib.GPU_STAGES.get(kind)
         if stage is None:
             return self.value(frame, node_name, sock_id)
@@ -672,6 +692,11 @@ class Assets:
         return {"name": name, "color": [0.8, 0.8, 0.8], "roughness": 0.5, "metalness": 0.0}
 
     def own_geometry(self):
+        return None
+
+    def code_chain(self, source):
+        """A CodeNodes code node's chain, composed: {"kind", "names", "source", "params",
+        "time", "frame"}, or {"error"}. Only Blender can answer this."""
         return None
 
 

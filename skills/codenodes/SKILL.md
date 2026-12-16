@@ -163,7 +163,8 @@ scatter export live; trees with curve nodes (walls, rooms, roofs, stairs, water,
 frozen. An object or collection the tree reads is copied into the module as it stood (the
 answer's `objects` and `notes` say so), so it won't follow its own sliders; an object that comes
 in through a tree input can be replaced when building. The files also give collision shapes at
-several levels, levels of detail and optional meshlets. Read [reference/nodes-to-code.md](reference/nodes-to-code.md) before using it or
+several levels, levels of detail and optional meshlets. GPU deform code nodes (and their stages)
+export live, their GLSL included; GPU Surfaces and Particles freeze, so use `web_live` for those. Read [reference/nodes-to-code.md](reference/nodes-to-code.md) before using it or
 writing code against what it exports.
 
 ## Good habits

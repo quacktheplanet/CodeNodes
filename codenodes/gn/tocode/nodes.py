@@ -15,7 +15,7 @@ import json
 import math
 
 from .compiler import (GLSL_TYPE, JS_TYPE, SIZE, SOCKET_TYPE, ZERO, GpuUnsupported, Op, Unsupported, Val,
-                       const, empty_geo, f32, js_literal)
+                       NodeCtx, const, empty_geo, f32, js_literal)
 
 HANDLERS = {}
 GPU_STAGES = {}
@@ -39,6 +39,8 @@ def gpu_stage(*kinds):
 
 def label(kind):
     """'GeometryNodeCurveToMesh' -> 'Curve To Mesh'."""
+    if kind in _LABELS:
+        return _LABELS[kind]
     for prefix in ("GeometryNode", "FunctionNode", "ShaderNode", "Node"):
         if kind.startswith(prefix):
             kind = kind[len(prefix):]
@@ -1201,3 +1203,167 @@ def distribute_points(c):
                 f"{{ {', '.join(options)} }}, {c.comp.fields(top, entries)})")
     outs["Points"] = _stmt(c, build, mesh, *singles.values(), *_field_deps(entries))
     return outs
+
+
+# ---- CodeNodes' own code nodes ----------------------------------------------------------------
+#
+# A code node's code runs on the GPU, outside Geometry Nodes, and its To Geometry node reads the
+# result back. Here the code travels with the module as GLSL: the mesh going into the node is
+# built in JavaScript like everything else, and gn.gpuDeform runs the code over it (WebGL2) when
+# build() needs real numbers. In the GPU form the code simply becomes part of the vertex shader.
+
+_LABELS = {"CodeNodesCode": "GPU code node", "CodeNodesToGeometry": "To Geometry"}
+_NUMERIC = {"VALUE", "INT", "BOOLEAN"}
+
+
+def _find_code_node(c, source):
+    for name, node in c.frame.tree["nodes"].items():
+        if (node.get("code") or {}).get("source") == source:
+            return name
+    return None
+
+
+def _chain_glsl(k, source):
+    """The composed chain with every name made its own (cn<k>...), so two chains can share a
+    shader. Answers (glsl, entry function, macros it defines)."""
+    import re
+    glsl = re.sub(r"\bn(\d+)_", lambda m: f"cn{k}n{m.group(1)}_", source)
+    glsl = re.sub(r"\bdeform\s*\(", f"cn{k}_deform(", glsl)
+    glsl = _es_names(glsl)
+    macros = sorted(set(re.findall(r"^\s*#\s*define\s+(\w+)", glsl, re.M)))
+    return glsl, f"cn{k}_deform", macros
+
+
+def _es_names(text):
+    """WebGL (GLSL ES) reserves names with two underscores in a row: CodeNodes' int sliders
+    end in __i."""
+    import re
+    return re.sub(r"(?<=\w)__(?=\w)", "_u_", text)
+
+
+def _portable_prelude(prelude):
+    """The helpers code nodes are written against, without Blender's parameter buffer."""
+    out = (prelude.replace("(cnParams.v[63].w)", "(uTime)")
+                  .replace("(cnParams.v[63].xyz)", "(vec3(0.0))"))
+    if "cnParams" in out:
+        raise Unsupported("this version's code-node helpers read Blender's parameter buffer directly")
+    return out
+
+
+def code_chain(c):
+    """The chain ending at this code node, compiled once: its base geometry, its sliders and the
+    GLSL. For a Code Shape node: the mesh it made."""
+    info = c.node.get("code") or {}
+    key = ("code", c.frame.path, info.get("source"))
+    memo = c.comp.memo
+    if key in memo:
+        return memo[key]
+    chain = c.comp.assets.code_chain(info.get("source"))
+    if chain is None:
+        c.refuse("a CodeNodes code node, which only an export from Blender can read")
+    if chain.get("error"):
+        c.refuse(chain["error"])
+    if chain["kind"] == "SHAPE":
+        rec = {"kind": "SHAPE"}
+        if chain.get("mesh") is None:
+            rec["geo"] = empty_geo()
+        else:
+            data_key = c.comp.embed_mesh(f"shape:{info['source']}", chain["mesh"])
+            rec["geo"] = Val("geo", "geo", emit=lambda top: data_key)
+            label = info["source"].replace("CN · ", "")
+            note = (f"the Code Shape '{label}' is carried as the mesh it made: its sliders don't change it "
+                    "in the module (web_shape makes a page that rebuilds a shape at any slider value)")
+            if note not in c.comp.notes:
+                c.comp.notes.append(note)
+        memo[key] = rec
+        return rec
+
+    head = _find_code_node(c, chain["names"][0])
+    if head is None:
+        c.refuse("the first node of this code chain isn't in the same node tree")
+    hc = NodeCtx(c.comp, c.frame, head)
+    base = hc.geo("Mesh") if hc.has("Mesh") else empty_geo()
+
+    where = (c.frame.path, info.get("source"))
+    k = c.comp.code_keys.get(where)
+    glsl, entry, macros = _chain_glsl(k if k is not None else len(c.comp.code), chain["source"])
+    sliders = []                                  # (name in the GLSL, value)
+    for p in chain["params"]:
+        uname = _es_names(f"cn{k if k is not None else len(c.comp.code)}{p['key']}")
+        val = None
+        owner = _find_code_node(c, p["node"]) if p.get("node") else None
+        sock = NodeCtx(c.comp, c.frame, owner).socket(p["name"]) if owner and p.get("name") else None
+        if sock is not None and sock.get("links"):
+            val = c.comp.conv(NodeCtx(c.comp, c.frame, owner).inp(sock["id"]), "float")
+            if val.kind == "field":
+                c.refuse(f"the slider '{p['name']}' on '{p['node']}' is wired to a value that changes per element")
+        elif sock is not None and sock["type"] in _NUMERIC:
+            label = p["node"].replace("CN · ", "")
+            kind = "int" if p["key"].endswith("__i") or sock["type"] == "INT" else "float"
+            val = c.comp.conv(c.comp.extra_input(f"{label}.{p['name']}", p["value"], p.get("min"), p.get("max"), kind,
+                                                 about=f"a slider of the code node '{label}'"), "float")
+        else:
+            val = const("float", float(p["value"]))      # a menu, or a value the node keeps to itself
+        sliders.append((uname, val))
+    if k is None:
+        k = len(c.comp.code)
+        c.comp.code_keys[where] = k
+        c.comp.code.append({"name": info["source"].replace("CN · ", ""), "glsl": glsl, "entry": entry,
+                            "uniforms": [u for u, _ in sliders], "macros": macros})
+        if c.comp.code_prelude is None:
+            c.comp.code_prelude = _portable_prelude(chain["prelude"])
+        c.comp.clock = {"time": chain["time"], "frame": chain["frame"], "fps": chain["fps"]}
+
+    def emit(top):
+        values = ", ".join(f"{json.dumps(u)}: {top.use(v)}" for u, v in sliders)
+        return top.decl("geo", f"gn.gpuDeform({top.use(base)}, CODE_PRELUDE, CODE[{k}], {{ {values} }}, {{ clock: CLOCK, ...options }})")
+    deps = frozenset().union(base.deps, *[v.deps for _, v in sliders])
+    rec = {"kind": chain["kind"], "k": k, "base": base, "sliders": sliders,
+           "geo": base if base.empty else Val("geo", "geo", deps=deps, emit=emit)}
+    memo[key] = rec
+    return rec
+
+
+@handles("CodeNodesCode")
+def code_node(c):
+    rec = code_chain(c)
+    return {s["id"]: rec["geo"] for s in c.node["outputs"] if s["type"] == "GEOMETRY"}
+
+
+@handles("CodeNodesToGeometry")
+def to_geometry(c):
+    """Makes a code node's result real in Blender. Here the result is already real."""
+    sock = next((s for s in c.node["inputs"] if s.get("links")), None)
+    if sock is None:
+        geo = empty_geo()
+    else:
+        geo = c.inp(sock["id"])
+        if geo.kind != "geo":
+            c.refuse("a To Geometry node fed by something other than a code node")
+    return {s["id"]: geo for s in c.node["outputs"] if s["type"] == "GEOMETRY"}
+
+
+@gpu_stage("CodeNodesToGeometry")
+def to_geometry_gpu(c, scope):
+    pass
+
+
+def code_node_gpu(c, scope, sock_id):
+    """The code node as part of the vertex shader. What goes into it stays JavaScript: its
+    vertices' normals have to be the mesh's own, which only a whole mesh can give."""
+    rec = code_chain(c)
+    if rec["kind"] == "SHAPE":
+        return rec["geo"]
+    if rec["base"].empty:
+        return rec["base"]
+    code = c.comp.code[rec["k"]]
+    scope.needs.add("code")
+    if not any(code["entry"] in g for g in scope.globals):
+        defines = [f"#define {u} ({scope.use(v)})" for u, v in rec["sliders"]]
+        scope.globals += defines + [code["glsl"]]
+        scope.globals += [f"#undef {name}" for name in [u for u, _ in rec["sliders"]] + code["macros"]]
+    scope.lines.append("{ Vertex cnv; cnv.position = P; cnv.normal = cnNormal; cnv.color = cnColor; cnv.value = cnValue; "
+                       f"cnv.index = float(cnIndex); {code['entry']}(cnv); P = cnv.position; cnNormal = cnv.normal; "
+                       "cnColor = cnv.color; cnValue = cnv.value; }")
+    scope.moved()
+    return rec["base"]

@@ -88,6 +88,23 @@ def _socket(socket, is_input):
     return entry
 
 
+def _code_group(inner):
+    """{"type", "code"} for a CodeNodes code group or To Geometry group, else None."""
+    if inner is None:
+        return None
+    try:
+        from ... import gn_link
+    except Exception:
+        return None
+    if gn_link.is_make_real(inner):
+        return {"type": "CodeNodesToGeometry"}
+    if gn_link.is_code_group(inner):
+        src = gn_link.source_of(inner)
+        return {"type": "CodeNodesCode", "code": {"source": src.name if src is not None else None,
+                                                  "group": inner.name}}
+    return None
+
+
 def read(tree, _groups=None):
     """The whole tree as plain data, node groups it uses included (once each)."""
     groups = {} if _groups is None else _groups
@@ -105,7 +122,13 @@ def read(tree, _groups=None):
         if items:
             entry["items"] = items
         inner = getattr(node, "node_tree", None)
-        if inner is not None:
+        code = _code_group(inner)
+        if code is not None:
+            # A CodeNodes code node, or its To Geometry: what is inside the group is plumbing for
+            # Blender (the code runs on the GPU outside Geometry Nodes), so it is read as one node.
+            entry["type"] = code.pop("type")
+            entry.update(code)
+        elif inner is not None:
             entry["group"] = inner.name
             if inner.name not in groups:
                 groups[inner.name] = None               # guards against a group using itself

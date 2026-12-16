@@ -2058,3 +2058,110 @@ export function collection(children, separate, reset) {
   if (separate) return all;
   return new Geometry({ instances: new Instances([all], new Int32Array(1), Float32Array.from(M4.identity())) });
 }
+
+// ---- CodeNodes code nodes ---------------------------------------------------------------
+//
+// A code node's GLSL runs on the graphics card here too: each vertex of the incoming mesh goes
+// through its deform(), and the moved vertices come back (WebGL2 transform feedback). Blender
+// does the same with a compute shader. options.gl: a WebGL2 context to use (a page makes its
+// own when there is none); options.time / options.frame: the clock the code sees.
+
+let sharedGl = null;
+const programs = new WeakMap();
+
+function webgl2(options) {
+  if (options && options.gl) return options.gl;
+  if (sharedGl && !sharedGl.isContextLost()) return sharedGl;
+  let canvas = null;
+  if (typeof OffscreenCanvas !== 'undefined') canvas = new OffscreenCanvas(1, 1);
+  else if (typeof document !== 'undefined') canvas = document.createElement('canvas');
+  sharedGl = canvas && canvas.getContext('webgl2');
+  if (!sharedGl) {
+    throw new Error('CodeNodes: this tree runs a code node, which needs WebGL2: in a browser it is found by itself; ' +
+      'elsewhere pass one as build(params, { gl })');
+  }
+  return sharedGl;
+}
+
+function deformProgram(gl, prelude, code) {
+  let cache = programs.get(gl);
+  if (!cache) programs.set(gl, (cache = new Map()));
+  const key = code.glsl;
+  if (cache.has(key)) return cache.get(key);
+  const compile = (type, source) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, source); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(`CodeNodes: the code node "${code.name}" didn't compile: ` + gl.getShaderInfoLog(s));
+    return s;
+  };
+  const vertex = '#version 300 es\nprecision highp float;\nprecision highp int;\n' +
+    'uniform float uTime;\nuniform float uFrame;\n' + code.uniforms.map((u) => `uniform float ${u};\n`).join('') +
+    prelude + '\n' + code.glsl + '\n' +
+    'in vec3 cnInP;\nin vec3 cnInN;\nout vec3 cnOutP;\nout vec4 cnOutC;\nout float cnOutV;\n' +
+    'void main() {\n  Vertex v; v.position = cnInP; v.normal = cnInN; v.color = vec4(1.0); v.value = 0.0; v.index = float(gl_VertexID);\n' +
+    `  ${code.entry}(v);\n  cnOutP = v.position; cnOutC = v.color; cnOutV = v.value; gl_Position = vec4(0.0);\n}\n`;
+  const program = gl.createProgram();
+  gl.attachShader(program, compile(gl.VERTEX_SHADER, vertex));
+  gl.attachShader(program, compile(gl.FRAGMENT_SHADER, '#version 300 es\nprecision highp float;\nout vec4 c;\nvoid main() { c = vec4(0.0); }'));
+  gl.transformFeedbackVaryings(program, ['cnOutP', 'cnOutC', 'cnOutV'], gl.SEPARATE_ATTRIBS);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(`CodeNodes: the code node "${code.name}" didn't link: ` + gl.getProgramInfoLog(program));
+  cache.set(key, program);
+  return program;
+}
+
+// Run a code node's deform() over a geometry's mesh. values: its sliders, by uniform name.
+// Answers the geometry with the moved vertices and the code's `color` and `value` attributes.
+export function gpuDeform(geometry, prelude, code, values = {}, options = {}) {
+  geometry = asGeometry(geometry);
+  const mesh = geometry.mesh;
+  if (!mesh || !mesh.nVerts) return geometry;
+  const gl = webgl2(options), program = deformProgram(gl, prelude, code), n = mesh.nVerts;
+  gl.useProgram(program);
+  const clock = options.clock || {};
+  const time = options.time ?? clock.time ?? 0, frame = options.frame ?? clock.frame ?? 0;
+  const set = (name, v) => { const loc = gl.getUniformLocation(program, name); if (loc !== null) gl.uniform1f(loc, Number(v)); };
+  set('uTime', time); set('uFrame', frame);
+  for (const u of code.uniforms) set(u, values[u] ?? 0);
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const feed = (name, data) => {
+    const loc = gl.getAttribLocation(program, name), buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    if (loc >= 0) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0); }
+    return buf;
+  };
+  const inputs = [feed('cnInP', mesh.positions), feed('cnInN', mesh.vertNormals())];
+  const sizes = [3, 4, 1], outputs = sizes.map((k) => {
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, n * k * 4, gl.STATIC_READ);
+    return buf;
+  });
+  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  const tf = gl.createTransformFeedback();
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, tf);
+  outputs.forEach((buf, i) => gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, i, buf));
+  gl.enable(gl.RASTERIZER_DISCARD);
+  gl.beginTransformFeedback(gl.POINTS);
+  gl.drawArrays(gl.POINTS, 0, n);
+  gl.endTransformFeedback();
+  gl.disable(gl.RASTERIZER_DISCARD);
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+  outputs.forEach((_, i) => gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, i, null));
+  const read = outputs.map((buf, i) => {
+    const out = new Float32Array(n * sizes[i]);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.getBufferSubData(gl.ARRAY_BUFFER, 0, out);
+    return out;
+  });
+  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  gl.bindVertexArray(null);
+  for (const buf of [...inputs, ...outputs]) gl.deleteBuffer(buf);
+  gl.deleteVertexArray(vao); gl.deleteTransformFeedback(tf);
+  const moved = mesh.with({ positions: read[0] });
+  moved.attrs.set('color', { domain: 'POINT', type: 'FLOAT_COLOR', data: read[1] });
+  moved.attrs.set('value', { domain: 'POINT', type: 'FLOAT', data: read[2] });
+  return geometry.with({ mesh: moved });
+}

@@ -57,6 +57,7 @@ const modes = [["cpu", "Geometry (built in JavaScript)"]];
 if (asset.gpu) modes.push(["gpu", "Shader (the tree on the GPU)"]);
 modes.push(["lod", "Levels of detail"], ["meshlets", "Meshlets (culled piece by piece)"]);
 for (const [value, text] of modes) $("mode").add(new Option(text, value));
+if (asset.gpu && asset.gpu.clock) $("mode").value = "gpu";      // code nodes: shown moving, on the GPU
 for (const level of ["off", "auto", "box", "boxes", "hull", "hulls", "mesh", "exact", "heightfield"]) $("collide").add(new Option(level, level));
 $("kind").textContent = asset.live ? "A live Geometry Nodes tree: every slider rebuilds it." : "Frozen: this tree uses nodes that can't be written as code yet.";
 
@@ -75,7 +76,7 @@ function rebuild() {
   const mode = $("mode").value, t0 = performance.now();
   clear(shown); clear(helper); helper = null;
   const geometry = asset.build(params), source = { build: () => geometry, materials: [...asset.materials, ...(upstream ? upstream.materials : [])] };
-  if (mode === "gpu") shown = cn.gpuMesh(THREE, asset, params);
+  if (mode === "gpu") shown = cn.gpuMesh(THREE, asset, params, { colors: !!asset.gpu.clock });
   else if (mode === "lod") shown = cn.lod(THREE, source);
   else if (mode === "meshlets") shown = cn.meshletMesh(THREE, source);
   else shown = cn.instanced(THREE, source);
@@ -134,6 +135,7 @@ addEventListener("pointermove", (e) => {
 });
 renderer.domElement.addEventListener("wheel", (e) => { e.preventDefault(); zoom = Math.min(12, Math.max(0.15, zoom * Math.exp(e.deltaY * 0.001))); }, { passive: false });
 
+const started = performance.now();
 function frame() {
   const w = innerWidth, h = innerHeight;
   if (renderer.domElement.width !== Math.floor(w * renderer.getPixelRatio())) { renderer.setSize(w, h, false); }
@@ -145,6 +147,12 @@ function frame() {
   camera.updateProjectionMatrix();
   camera.updateMatrixWorld();
   let extra = "";
+  // code nodes move with time: on the GPU the clock just runs (?time=2.5 holds it still)
+  if (shown && shown.setTime && asset.gpu && asset.gpu.clock) {
+    const t = query.has("time") ? Number(query.get("time")) : asset.gpu.clock.time + (performance.now() - started) / 1000;
+    shown.setTime(t);
+    extra = `\ntime ${t.toFixed(2)} s (code nodes run in the vertex shader)`;
+  }
   if (shown && shown.userData.cull) { const s = shown.userData.cull(camera); extra = `\n${s.drawn} of ${s.meshlets} meshlets drawn (${s.drawnTriangles} of ${s.triangles} triangles)`; }
   if (shown && shown.isLOD) { shown.update(camera); extra = `\nlevel ${shown.getCurrentLevel()} of ${shown.levels.length}: ` + shown.userData.levels.map((l) => l.triangles).join(" / ") + " triangles"; }
   renderer.render(scene, camera);

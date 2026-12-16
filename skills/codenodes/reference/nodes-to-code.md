@@ -44,13 +44,20 @@ Always test an export with a changed input, not only the defaults.
 field and maths nodes, mesh primitives (Grid, Cube, Cone, Cylinder, UV Sphere, Circle, Line),
 Set Position, Transform, Join, Delete and Separate Geometry, Distribute Points on Faces, Instance
 on Points, Realize Instances, Raycast, Geometry Proximity, Sample Nearest and Sample Index, Object
-and Collection Info, and node groups of those.
+and Collection Info, node groups of those, and GPU deform code nodes (GPU Mesh, with their
+stages): their GLSL goes into the module and their sliders become inputs named
+`"<node>.<slider>"`.
 
 **What exports frozen:** anything with curve nodes (so the wall, wall_network, rooms, roof,
 stairs, water, path_bridge and along_curve capabilities), Mesh Boolean, Extrude Mesh, Subdivision
 Surface, Duplicate Elements, Merge by Distance, Blur Attribute, volumes, and simulation or repeat
-zones. Code nodes and Code Shapes are not Geometry Nodes trees in this sense: export those with
-`web_live` or `web_shape`.
+zones, and GPU Surface or GPU Particles code nodes (use `web_live` for those). A Code Shape in a
+tree is carried as the mesh it made (`web_shape` rebuilds it live).
+
+A module with a code node runs it on the graphics card: `build()` needs WebGL2, which any
+browser has (in Node.js pass one as `build(params, { gl })`, or check it in a browser). The
+answer's `code` lists such nodes. Its clock is Blender's time at export: `build(params, { time })`
+moves it, and on the GPU form `gpuMesh(...).setTime(seconds)` animates it.
 
 When the user wants a live export, build from the nodes in the first list.
 

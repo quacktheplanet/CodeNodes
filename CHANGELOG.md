@@ -24,6 +24,11 @@
   meshlet meshes and wireframes of the collision shapes.
 - The Claude skill has a section on getting work out of Blender (renders, pages, Nodes to Code)
   and a reference for `nodes_to_code`: what exports live, what the files give, how to check it.
+- **Code nodes inside a tree export live.** A GPU deform code node (with its stages) is written
+  into the module as its own GLSL: `build()` runs it on the graphics card over the mesh wired into
+  it, as Blender does, and the GPU form puts it in the vertex shader with a clock to animate it.
+  Its sliders become the module's inputs. GPU Surfaces and GPU Particles still export frozen and
+  point to `web_live`.
 - **An object a tree reads can be replaced when building.** A scatter that reads the terrain as
   an object used to carry a fixed copy of it with nothing to say so. The export now lists such
   objects, and `build({ "Surface Object": geometry })` puts another geometry in their place. The

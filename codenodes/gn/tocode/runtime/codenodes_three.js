@@ -76,18 +76,24 @@ const UNIFORM = (THREE, u) => (u.type === 'vec3' ? new THREE.Vector3(...u.value)
   u.type === 'vec4' ? new THREE.Vector4(...u.value) : u.type === 'bool' ? !!u.value : u.value);
 
 // Make any three.js material run a tree's vertex shader. `uniforms` is shared: change a
-// value there and every material patched with it follows.
+// value there and every material patched with it follows. options.colors: multiply the
+// material's colour by the colour code nodes give each vertex.
 export function patchMaterial(material, gpu, uniforms, options = {}) {
-  const yUp = options.yUp !== false;
+  const yUp = options.yUp !== false, colors = !!(options.colors && gpu.clock);
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\n' + gpu.vertex)
+      .replace('#include <common>', '#include <common>\n' + gpu.vertex + (colors ? '\nout vec4 vCnColor;' : ''))
       .replace('#include <begin_vertex>',
-        'vec3 cnP = cnDeform(position, gl_VertexID);\n' +
+        'vec3 cnP = cnDeform(position, normal, gl_VertexID);\n' + (colors ? 'vCnColor = cnColor;\n' : '') +
         (yUp ? 'vec3 transformed = vec3(cnP.x, cnP.z, -cnP.y);' : 'vec3 transformed = cnP;'));
+    if (colors) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nin vec4 vCnColor;')
+        .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor *= vCnColor;');
+    }
   };
-  material.customProgramCacheKey = () => 'codenodes:' + gpu.vertex.length + ':' + yUp;
+  material.customProgramCacheKey = () => 'codenodes:' + gpu.vertex.length + ':' + yUp + ':' + colors;
   material.needsUpdate = true;
   return material;
 }
@@ -96,7 +102,8 @@ export function patchMaterial(material, gpu, uniforms, options = {}) {
 // JavaScript; the tree's vertex-moving part is the vertex shader; its sliders are uniforms.
 // update(params) changes sliders. Only the ones in gpu.rebuilds build anything again.
 // Lighting uses flat shading (normals from the surface itself), since the moved vertices
-// never come back to JavaScript.
+// never come back to JavaScript. A tree with code nodes moves with time: call
+// setTime(seconds) each frame (or setTime(seconds, frame)); options.colors shows their colour.
 export function gpuMesh(THREE, module, params = {}, options = {}) {
   const gpu = module.gpu;
   if (!gpu) throw new Error(`CodeNodes: "${module.name}" has no GPU form; use mesh() instead`);
@@ -106,13 +113,15 @@ export function gpuMesh(THREE, module, params = {}, options = {}) {
     const g = gpu.base(p).mesh;
     const out = new THREE.BufferGeometry();
     out.setAttribute('position', new THREE.BufferAttribute(g.positions, 3));
+    out.setAttribute('normal', new THREE.BufferAttribute(g.vertNormals(), 3));   // what code nodes see as v.normal
     const idx = [], fo = g.faceOffsets, cv = g.cornerVerts;
     for (let f = 0; f < g.nFaces; f++) for (let k = fo[f] + 2; k < fo[f + 1]; k++) idx.push(cv[fo[f]], cv[k - 1], cv[k]);
     out.setIndex(idx);
     return out;
   };
+  const clock = {};
   const setUniforms = (p) => {
-    const next = gpu.uniforms(p);
+    const next = gpu.uniforms(p, clock);
     for (const key of Object.keys(next)) {
       if (uniforms[key]) {
         const v = next[key].value;
@@ -143,6 +152,11 @@ export function gpuMesh(THREE, module, params = {}, options = {}) {
     setUniforms(values);
     return out;
   };
+  out.setTime = (seconds, frame) => {
+    clock.time = seconds; clock.frame = frame;
+    setUniforms(values);
+    return out;
+  };
   out.userData.uniforms = uniforms;
   return out;
 }
@@ -150,8 +164,9 @@ export function gpuMesh(THREE, module, params = {}, options = {}) {
 // Run the GPU form and read the moved vertices back (WebGL2 transform feedback). For
 // checking the shader against build(), or for colliders from exactly what is drawn.
 // gl: a WebGL2 context, such as renderer.getContext(). Answers Blender-space positions.
-export function evaluateOnGpu(gl, module, params = {}) {
-  const gpu = module.gpu, base = gpu.base(params).mesh, uniforms = gpu.uniforms(params);
+// clock: { time, frame } for trees with code nodes (the export's time when left out).
+export function evaluateOnGpu(gl, module, params = {}, clock = {}) {
+  const gpu = module.gpu, base = gpu.base(params).mesh, uniforms = gpu.uniforms(params, clock);
   const compile = (type, source) => {
     const s = gl.createShader(type);
     gl.shaderSource(s, source); gl.compileShader(s);
@@ -160,8 +175,8 @@ export function evaluateOnGpu(gl, module, params = {}) {
   };
   const program = gl.createProgram();
   gl.attachShader(program, compile(gl.VERTEX_SHADER,
-    `#version 300 es\nprecision highp float;\nprecision highp int;\nin vec3 position;\nout vec3 cnOut;\n${gpu.vertex}\n` +
-    'void main() { cnOut = cnDeform(position, gl_VertexID); gl_Position = vec4(0.0); }'));
+    `#version 300 es\nprecision highp float;\nprecision highp int;\nin vec3 position;\nin vec3 normal;\nout vec3 cnOut;\n${gpu.vertex}\n` +
+    'void main() { cnOut = cnDeform(position, normal, gl_VertexID); gl_Position = vec4(0.0); }'));
   gl.attachShader(program, compile(gl.FRAGMENT_SHADER, '#version 300 es\nprecision highp float;\nout vec4 c;\nvoid main() { c = vec4(0.0); }'));
   gl.transformFeedbackVaryings(program, ['cnOut'], gl.SEPARATE_ATTRIBS);
   gl.linkProgram(program);
@@ -183,6 +198,10 @@ export function evaluateOnGpu(gl, module, params = {}) {
   const at = gl.getAttribLocation(program, 'position');
   gl.enableVertexAttribArray(at);
   gl.vertexAttribPointer(at, 3, gl.FLOAT, false, 0, 0);
+  const normals = gl.createBuffer(), an = gl.getAttribLocation(program, 'normal');
+  gl.bindBuffer(gl.ARRAY_BUFFER, normals);
+  gl.bufferData(gl.ARRAY_BUFFER, base.vertNormals(), gl.STATIC_DRAW);
+  if (an >= 0) { gl.enableVertexAttribArray(an); gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 0, 0); }
   gl.bindBuffer(gl.ARRAY_BUFFER, output);
   gl.bufferData(gl.ARRAY_BUFFER, base.positions.byteLength, gl.STATIC_READ);
   gl.bindBuffer(gl.ARRAY_BUFFER, null);
@@ -200,7 +219,7 @@ export function evaluateOnGpu(gl, module, params = {}) {
   gl.getBufferSubData(gl.ARRAY_BUFFER, 0, out);
   gl.bindBuffer(gl.ARRAY_BUFFER, null);
   gl.bindVertexArray(null);
-  gl.deleteBuffer(input); gl.deleteBuffer(output); gl.deleteVertexArray(vao); gl.deleteTransformFeedback(tf); gl.deleteProgram(program);
+  gl.deleteBuffer(input); gl.deleteBuffer(normals); gl.deleteBuffer(output); gl.deleteVertexArray(vao); gl.deleteTransformFeedback(tf); gl.deleteProgram(program);
   return out;
 }
 

@@ -40,7 +40,7 @@ python -m pytest tests/expressnode -q    # ExpressNode (295)
 ```bash
 blender -b --factory-startup --python tests/test_gn.py                  # Geometry Nodes as data (60)
 blender -b --factory-startup --python tests/test_gn_library.py          # every capability (72)
-blender -b --factory-startup --python tests/test_nodes_to_code.py      # Nodes to Code against Blender, node by node (55; uses Node if it is on the PATH)
+blender -b --factory-startup --python tests/test_nodes_to_code.py      # Nodes to Code against Blender, node by node (66; uses Node if it is on the PATH, and Playwright for code nodes)
 blender -b --factory-startup --python tests/test_web.py                 # web pages (18)
 blender -b --factory-startup --python tests/test_factory_blender.py     # buildings in Blender (30)
 blender -b --factory-startup --python tests/test_geonodes_library.py    # geonodes/ without the add-on (15)

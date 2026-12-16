@@ -2,7 +2,8 @@
 
 Nodes to Code writes a Geometry Nodes tree as a JavaScript module. The module builds the same
 geometry in a browser or a game as the tree builds in Blender, at any slider value, with no
-Blender and nothing baked. It works on ordinary Blender nodes: no code nodes are needed.
+Blender and nothing baked. It works on ordinary Blender nodes, and on CodeNodes' GPU deform code
+nodes inside them (their GLSL travels with the module; see [Code nodes](#code-nodes)).
 
 ![Four pages written by Nodes to Code](nodes_to_code.jpg)
 
@@ -108,6 +109,30 @@ from screen-space derivatives, so GPU meshes are flat shaded. The GPU form has f
 the JavaScript one (see the list below); a tree it can't cover simply has `gpu: null`.
 
 Collision still needs real numbers on the CPU. Use `build` for those: it is the same tree.
+
+## Code nodes
+
+A GPU deform code node (Add › Mesh › CodeNodes › GPU Mesh), with or without stages after it, is
+written into the module as its own GLSL. Its sliders become the module's inputs, named
+`"<node>.<slider>"` (`"Flag.amplitude"`, `"Bend.angle"`), and a slider wired from the tree's own
+inputs follows that input instead.
+
+- **`build(params, options)`** runs the code on the graphics card, as Blender does: each vertex
+  of the mesh wired into the node goes through `deform()` (WebGL2 transform feedback) and comes
+  back, with the code's `color` and `value` as point attributes. Everything else in the tree
+  stays JavaScript. A browser has WebGL2 already; elsewhere pass a context as
+  `build(params, { gl })`. `options.time` and `options.frame` set the clock the code sees: by
+  default it is the time Blender was on when you exported (`module.CLOCK`).
+- **The GPU form** puts the code into the vertex shader itself, ahead of any Set Position after
+  it. `gpuMesh(...).setTime(seconds)` moves the clock each frame, and `{ colors: true }` in its
+  options multiplies the material by the code's colour. The exported page does both.
+
+Positions match Blender's to within 0.0007 m on the Wave and Wave + Bend templates, colour and
+value to 0.0004. The GPU form gives the same numbers as `build`.
+
+Not yet: GPU Surfaces (distance functions), GPU Particles and volumes export frozen, with a
+reason that points to `web_live`, which puts them on a page that runs them live. A Code Shape
+inside a tree is carried as the mesh it made; `web_shape` makes a page that rebuilds it.
 
 ## Collision shapes
 
@@ -254,6 +279,7 @@ The main gaps:
 - UV maps from the primitives; faces with more than four corners are split as a fan, where
   Blender clips ears, so the triangles of a concave n-gon can differ
 - Volumes, simulation and repeat zones
+- GPU Surfaces and GPU Particles code nodes (see [Code nodes](#code-nodes))
 
 ## Licence
 

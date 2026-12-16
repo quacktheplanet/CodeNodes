@@ -263,6 +263,87 @@ def export(obj, folder, name, listed):
     return report
 
 
+def evaluated_points(obj):
+    """Positions, and the color and value a code node gives each vertex, as Blender has them."""
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    mesh = obj.evaluated_get(depsgraph).to_mesh()
+    out = {"positions": [c for v in mesh.vertices for c in v.co]}
+    for name in ("color", "value"):
+        a = mesh.attributes.get(name)
+        if a is not None and a.domain == 'POINT':
+            out[name] = [x for d in a.data for x in (tuple(d.color) if hasattr(d, "color") else (d.value,))]
+    obj.evaluated_get(depsgraph).to_mesh_clear()
+    return out
+
+
+def code_nodes(folder):
+    """Code nodes: a GPU deform node's GLSL travels with the module. Needs Blender's GPU."""
+    import gpu
+    if getattr(gpu, "init", None) is not None:
+        try:
+            gpu.init()
+        except Exception:
+            pass
+    made = agent.code_node("deform", template="Wave", name="Flag")
+    if not made.get("ok"):
+        print(f"  note: no GPU here, so code nodes were not checked ({made.get('error')})", flush=True)
+        return []
+    out = os.path.join(folder, "code")
+    os.makedirs(out, exist_ok=True)
+    bpy.context.scene.frame_set(12)
+    cases = []
+
+    def export_case(name, obj):
+        got = agent.nodes_to_code(os.path.join(out, name + ".js"), object=obj, page=False)
+        with open(os.path.join(out, name + ".json"), "w", encoding="utf-8") as f:
+            json.dump(evaluated_points(bpy.data.objects[obj]), f)
+        cases.append(name)
+        return got
+
+    got = export_case("wave", "Flag")
+    check(got.get("ok") and got.get("live") and got.get("code") == ["Flag"],
+          f"a GPU deform code node exports live, its GLSL in the module ({got.get('reason') or got.get('code')})")
+    check({"Flag.amplitude", "Flag.frequency", "Flag.speed"} <= set(got.get("inputs", [])),
+          "its sliders are the module's inputs")
+    check(got.get("gpu", {}).get("available") and got["gpu"].get("code"),
+          "and the GPU form runs it in the vertex shader")
+    stage = agent.code_stage("Flag", template="Bend")
+    check(stage.get("ok"), f"a Bend stage goes after it ({stage.get('error')})")
+    bpy.context.scene.frame_set(13)          # without the host's timers, Blender redraws code on a frame change
+    bpy.context.scene.frame_set(12)
+    got = export_case("wave_bend", "Flag")
+    check(got.get("ok") and got.get("live") and any(i.startswith("Bend.") for i in got.get("inputs", [])),
+          "a chain of code stages exports live, every stage's sliders included")
+
+    sparks = agent.code_node("particles", template=None, name="Sparks")
+    if sparks.get("ok"):
+        got = agent.nodes_to_code(os.path.join(out, "sparks.js"), object="Sparks", page=False)
+        check(got.get("ok") and got.get("live") is False and "web_live" in str(got.get("reason")),
+              f"GPU particles export frozen and say where they run live ({got.get('reason')})")
+    return cases
+
+
+def browser_check(folder, cases):
+    """build() runs the code node with WebGL2, so the check runs in a browser (Playwright)."""
+    node = shutil.which("node")
+    if node is None:
+        print("  note: Node.js is not on PATH, so code nodes were not run in a browser", flush=True)
+        return
+    run = subprocess.run([node, os.path.join(ROOT, "tests", "nodes_to_code_gpu.cjs"), os.path.join(folder, "code"),
+                          *cases], capture_output=True, text=True, timeout=600)
+    lines = run.stdout.strip().splitlines()
+    try:
+        results = json.loads(lines[-1])
+    except (IndexError, ValueError):
+        results = None
+    if results is not None and results.get("skipped"):
+        print(f"  note: {results['skipped']}", flush=True)
+        return
+    check(results is not None, f"a browser ran the code-node modules{'' if results else ': ' + (run.stderr or run.stdout)[-800:]}")
+    for entry in (results or {}).get("cases", []):
+        check(entry["ok"], f"{entry['name']}: {entry['note']}")
+
+
 def main():
     codenodes.register()
     for obj in list(bpy.data.objects):
@@ -354,6 +435,9 @@ def main():
     by_group = agent.nodes_to_code(os.path.join(out, "group.js"), group="CN Terrain", page=False)
     check(by_group.get("ok") and by_group.get("live") and "page" not in by_group, "a node group exports on its own too")
 
+    # ---- CodeNodes code nodes inside a tree ---------------------------------------------------------
+    code_cases = code_nodes(folder)
+
     # ---- the JavaScript side ---------------------------------------------------------------------
     with open(os.path.join(folder, "cases.json"), "w", encoding="utf-8") as f:
         json.dump(listed, f)
@@ -374,6 +458,8 @@ def main():
             check(entry["ok"], f"{entry['name']}: {entry['note']}")
         for entry in (results or {}).get("game", []):
             check(entry["ok"], f"{entry['name']}: {entry['note']}")
+    if code_cases:
+        browser_check(folder, code_cases)
     print(f"NODES TO CODE {folder}")
 
     print(("\nFAIL" if _failed else f"\nALL {_checks} CHECKS PASSED"), flush=True)

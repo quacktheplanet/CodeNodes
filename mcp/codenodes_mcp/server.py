@@ -189,7 +189,9 @@ def nodes_to_code(path: str, object: str = "", group: str = "", modifier: str = 
     only move vertices, gpu (the tree as a vertex shader, sliders as uniforms). The answer
     says "live": true when the whole tree was written as code. If it uses a node that can't
     be written yet, the export is frozen (the mesh Blender built, same module shape) and the
-    answer names the node and lists what is missing.
+    answer names the node and lists what is missing. GPU deform code nodes in the tree are
+    written as their own GLSL ("code" in the answer lists them): build() then runs them with
+    WebGL2, which a browser has. GPU Surfaces and Particles freeze; use web_live for those.
     """
     args = {"path": path, "gpu": gpu, "page": page}
     for key, value in (("object", object), ("group", group), ("modifier", modifier), ("title", title)):

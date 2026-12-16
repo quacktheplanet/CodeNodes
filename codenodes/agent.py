@@ -1171,6 +1171,8 @@ def nodes_to_code(path, object=None, group=None, modifier=None, gpu=True, page=T
 
     A tree that uses a node this can't write yet is still exported, frozen: the same module
     around the mesh Blender built. The answer says so ("live": False) and names the node.
+    GPU deform code nodes (and their stages) are written as their own GLSL ("code" in the
+    answer): build() runs them with WebGL2 and the gpu form puts them in the vertex shader.
     """
     from .gn import tocode
     target = None
