@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased: Code Shapes 0.7
+## Unreleased: Code Shapes 0.8
 
-- The copy of Code Shapes is updated from 0.1.0 to 0.7.0.
+- The copy of Code Shapes is updated from 0.1.0 to 0.8.0.
+- **Web pages show bevels.** A page written by `web.shape_page` now builds `bevel` in the
+  browser instead of leaving it off. Bevels picked by `cap` or an `as` name are still built in
+  Blender only; the page leaves those off and names the line.
 - **New in the language: `color`, `roughness` and `metal`** on a part, each as maths. The add-on
   and Shape to Nodes accept them and build the same geometry; neither gives the object a
   material from them yet (the `materials` gap). A glTF export from the standalone package does.
