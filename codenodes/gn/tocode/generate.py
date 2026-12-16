@@ -143,6 +143,7 @@ def generate(ir, assets=None, values=None, runtime="./codenodes_gn.js", want_gpu
         "",
         f"export const name = {json.dumps(ir['name'])};",
         "export const live = true;",
+        _matrix_line(assets.matrix()),
     ]
     if comp.code:
         lines += ["",
@@ -172,13 +173,13 @@ def generate(ir, assets=None, values=None, runtime="./codenodes_gn.js", want_gpu
         lines += [gpu_js, ""]
     else:
         lines += ["export const gpu = null;", ""]
-    lines += ["export default { name, live, inputs, materials, build, gpu };", ""]
+    lines += ["export default { name, live, matrix, inputs, materials, build, gpu };", ""]
     if comp.code:
         comp.notes.append("build() runs the code node" + ("s " if len(comp.code) > 1 else " ")
                           + ", ".join(f"'{c['name']}'" for c in comp.code)
                           + " on the graphics card (WebGL2): a browser has one; elsewhere hand one in as build(params, { gl })")
     report = {"live": True, "name": ir["name"], "gpu": gpu_report,
-              "code": [c["name"] for c in comp.code],
+              "code": [stage for c in comp.code for stage in c.get("stages", [c["name"]])],
               "inputs": [e["name"] for e in comp.inputs if "default" in e],
               "materials": [m["name"] for m in materials], "notes": comp.notes + _object_notes(comp),
               "embedded": sorted(comp.data), "objects": comp.objects}
@@ -255,7 +256,15 @@ def _gpu(ir, assets, values, main, out_node, sock):
     return "\n".join(js), report
 
 
-def frozen(name, mesh, materials, reason, inputs=(), runtime="./codenodes_gn.js"):
+def _matrix_line(matrix):
+    if matrix is None:
+        return "export const matrix = null;   // exported without an object: no place of its own"
+    return ("// where the object sits in Blender (Z-up, column by column): place(THREE, thing, module)\n"
+            "// in codenodes_three.js puts a three.js object there\n"
+            "export const matrix = [" + ", ".join(f"{v:.6g}" for v in matrix) + "];")
+
+
+def frozen(name, mesh, materials, reason, inputs=(), runtime="./codenodes_gn.js", matrix=None):
     """A module with the same shape as a live one, around geometry Blender already built.
     build() ignores its parameters: the sliders did their work in Blender."""
     lines = [
@@ -267,12 +276,13 @@ def frozen(name, mesh, materials, reason, inputs=(), runtime="./codenodes_gn.js"
         f"export const name = {json.dumps(name)};",
         "export const live = false;",
         f"export const reason = {json.dumps(reason)};",
+        _matrix_line(matrix),
         f"const DATA = {{ result: {_mesh_literal(mesh)} }};",
         f"export const inputs = {json.dumps(list(inputs))};",
         f"export const materials = {json.dumps(list(materials))};",
         "export function build() { return DATA.result(); }",
         "export const gpu = null;",
-        "export default { name, live, reason, inputs, materials, build, gpu };",
+        "export default { name, live, reason, matrix, inputs, materials, build, gpu };",
         "",
     ]
     return "\n".join(lines)

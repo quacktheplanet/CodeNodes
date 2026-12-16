@@ -56,8 +56,11 @@ tree is carried as the mesh it made (`web_shape` rebuilds it live).
 
 A module with a code node runs it on the graphics card: `build()` needs WebGL2, which any
 browser has (in Node.js pass one as `build(params, { gl })`, or check it in a browser). The
-answer's `code` lists such nodes. Its clock is Blender's time at export: `build(params, { time })`
-moves it, and on the GPU form `gpuMesh(...).setTime(seconds)` animates it.
+answer's `code` lists such nodes, every stage of a chain included (`["Flag", "Gust"]`). Its clock
+is Blender's time at export: `build(params, { time })` moves it, and on the GPU form
+`gpuMesh(...).setTime(seconds)` animates it. The colour and value a code node gives each vertex
+are point attributes on the mesh: `g.mesh.attrs` is a `Map`, so read them with
+`g.mesh.attrs.get("color").data` (`Object.keys` shows nothing).
 
 When the user wants a live export, build from the nodes in the first list.
 
@@ -65,11 +68,11 @@ When the user wants a live export, build from the nodes in the first list.
 
 | File | What it gives |
 |---|---|
-| `<name>.js` | `build(params)`, `gpu`, `inputs`, `materials`, `live`, `name` (also the default export) |
+| `<name>.js` | `build(params)`, `gpu`, `inputs`, `materials`, `matrix`, `live`, `name` (also the default export) |
 | `codenodes_gn.js` | the runtime the module imports |
 | `codenodes_game.js` | `colliders`, `lods`, `meshlets`, `visibleMeshlets`, `heightfield`, `gameAsset` |
-| `codenodes_three.js` | `mesh`, `gpuMesh`, `lod`, `instanced`, `meshletMesh`, `colliders`, `colliderHelper` |
-| `codenodes_rapier.js` | `addColliders(RAPIER, world, shapes, { body })` |
+| `codenodes_three.js` | `mesh`, `gpuMesh`, `lod`, `instanced`, `meshletMesh`, `colliders`, `colliderHelper`, `place` |
+| `codenodes_rapier.js` | `addColliders(RAPIER, world, result, { body })`: `result` is all of what `colliders` answered |
 | `index.html` | a three.js page with a slider for each input |
 
 ## Using it in the user's game
@@ -84,22 +87,34 @@ scene.add(cn.mesh(THREE, terrain, { Height: 6 }));              // exact geometr
 const land = cn.gpuMesh(THREE, terrain); land.update({ Height: 6 });   // or the shader form
 scene.add(cn.lod(THREE, terrain));                              // levels of detail
 scene.add(cn.instanced(THREE, forest, { Geometry: terrain.build({ Height: 6 }) }));   // one tree feeding another
-const shapes = cn.colliders(terrain, {}, { level: "heightfield" });    // plain data for any physics engine
+const result = cn.colliders(terrain, {}, { level: "heightfield" });    // { level, shapes, bounds }: plain data
+addColliders(RAPIER, world, result);                            // codenodes_rapier.js: the whole result
 const big = cn.meshletMesh(THREE, terrain);                     // optional; call big.userData.cull(camera) each frame
+cn.place(THREE, land, terrain);                                 // where the object stood in Blender
 ```
 
 - `params` are input names as they read in Blender (`"Canyon Depth"`). Anything left out keeps
   the value it had at export.
 - `build()` answers Blender's own geometry, **Z up** (`g.mesh.positions`, `g.instances`). The
   three.js helpers and everything in `codenodes_game.js` turn it to **Y up** as they hand it
-  over; `{ yUp: false }` keeps Z up.
+  over, so three.js x = Blender x, y = Blender z and **z = −Blender y**; `{ yUp: false }`
+  keeps Z up.
+- The geometry is in the object's own space: the object's location, rotation and scale in
+  Blender are not applied. The module carries them as `matrix` (Blender's, column by column),
+  and `cn.place(THREE, thing, module)` puts a three.js object there.
+- `cn.gpuMesh`'s bounds are the base mesh's, turned Y up and grown by `boundsMargin` (metres,
+  default a quarter of its size), because the shader moves the vertices after. Measure what it
+  draws with `cn.evaluateOnGpu`, not with its bounding box.
 - Materials: `cn.mesh(THREE, forest, {}, { materials: { Leaves: myMaterial } })` uses your own
   three.js material for a name (the last argument of `mesh`, `instanced`, `lod`, `meshletMesh`).
 - `colliders` has two forms. In `codenodes_three.js` it takes a module:
   `cn.colliders(module, params, options)`. In `codenodes_game.js` it takes what `build` answered:
-  `colliders(geometry, options)`.
-- A heightfield is `heights[row * columns + column]`, with (Y up) `x = origin[0] + column *
-  cellSize[0]` and `z = origin[1] + row * cellSize[1]`.
+  `colliders(geometry, options)`. Both answer `{ level, shapes, bounds }`; each shape has
+  `placements`. Hand the whole answer to `addColliders`.
+- A heightfield is the shape `result.shapes[0]`: `heights[row * columns + column]`, with (Y up)
+  `x = origin[0] + column * cellSize[0]` and `z = origin[1] + row * cellSize[1]` (z = −Blender y).
+  It samples the ground on a grid of about 64 cells along the longer side, so it can miss sharp
+  detail by a few centimetres; `{ cellSize: 0.5 }` (metres) or `{ rows, columns }` makes it finer.
 - Collider levels: `box`, `boxes`, `hull`, `hulls`, `mesh`, `exact`, `heightfield`, `auto`.
   Use `heightfield` for ground, `hulls` or `box` for props, `exact` only for static scenery.
   Instances share one shape with a `placements` list.

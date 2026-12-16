@@ -76,7 +76,8 @@ def set_params(name: str, values: dict) -> dict:
 
 @mcp.tool()
 def scene() -> dict:
-    """What is in the scene: objects, their kind, sliders, stats and any errors."""
+    """What is in the scene: objects, their kind, sliders, stats and any errors, and every
+    collection with its objects, the collections inside it and whether it renders."""
     return _call("scene")
 
 
@@ -93,19 +94,40 @@ def set_frame(number: int) -> dict:
 
 
 @mcp.tool()
-def look_at(target: str = "", azimuth: float = 35.0, elevation: float = 22.0,
+def look_at(target: str | list = "", azimuth: float = 35.0, elevation: float = 22.0,
             distance: float | None = None, lens: float = 50.0) -> dict:
-    """Aim the camera at an object (empty target means the origin) and frame it."""
+    """Aim the camera and frame what it looks at. target: an object's name, a list of names
+    (frames them all), a point [x, y, z], or empty for the origin.
+
+    Degrees around the target: azimuth 0 puts the camera at -Y looking along +Y, 90 at +X,
+    180 at +Y, -90 at -X; elevation lifts it. For an exact camera, use place("Camera", ...)."""
     return _call("look_at", target=target or None, azimuth=azimuth, elevation=elevation,
                  distance=distance, lens=lens)
 
 
 @mcp.tool()
-def light(style: str = "studio", strength: float = 1.0) -> dict:
-    """Set up lighting: "studio" (objects), "outdoor" (sun and sky, for landscapes and
-    levels), "dark" (night: one small key light) or "flat". Without it a render comes out
-    black. Lights the scene had already stay on; the answer lists them as other_lights."""
-    return _call("light", style=style, strength=strength)
+def light(style: str = "studio", strength: float = 1.0, sun_elevation: float | None = None,
+          sun_azimuth: float | None = None, sky: list | None = None,
+          horizon: list | None = None) -> dict:
+    """Set up lighting. Without it a render comes out black. style: "studio" (objects),
+    "outdoor" (afternoon sun and pale sky, for landscapes and levels), "dusk" (a low orange
+    sun under a sky fading from orange at the horizon to deep blue), "dark" (night: one
+    small key light) or "flat".
+
+    sun_elevation / sun_azimuth in degrees place the sun: elevation above the horizon (0
+    sunset, 90 noon); azimuth is where it shines FROM: 0 = +Y, 90 = +X, 180 = -Y. With
+    studio, dark or flat they add a sun (dark: a faint moon). sky / horizon: [r, g, b]
+    overhead and at the horizon; either makes the world a gradient.
+
+    Each call replaces the lights earlier light() calls made (named "CN ..."), a moved CN Sun
+    included: place the sun with sun_elevation / sun_azimuth instead. Lights of the scene's
+    own stay on; the answer lists them as other_lights. web_page carries all of it over."""
+    args = {"style": style, "strength": strength}
+    for key, value in (("sun_elevation", sun_elevation), ("sun_azimuth", sun_azimuth),
+                       ("sky", sky), ("horizon", horizon)):
+        if value is not None:
+            args[key] = value
+    return _call("light", **args)
 
 
 @mcp.tool()
@@ -118,6 +140,8 @@ def material(name: str, color: list, roughness: float = 0.5, metallic: float = 0
 
     color is [r, g, b], 0-1. variation (0-1) breaks a flat colour up with soft noise:
     ground, stone and wood look far better with 0.3-0.6. emission [r, g, b] makes it glow.
+    When an object's Geometry Nodes set its material (a Set Material after a code node), that
+    node is changed too, or one is added last; `notes` says so and `warnings` says when it can't.
     """
     return _call("material", name=name, color=color, roughness=roughness, metallic=metallic,
                  emission=emission, emission_strength=emission_strength,
@@ -127,7 +151,7 @@ def material(name: str, color: list, roughness: float = 0.5, metallic: float = 0
 @mcp.tool()
 def web_page(path: str, sliders: list | None = None, objects: list | None = None,
              static: list | None = None, overrides: dict | None = None,
-             title: str = "Level", subtitle: str = "") -> dict:
+             title: str = "Level", subtitle: str = "", lighting: dict | None = None) -> dict:
     """Write the scene as one self-contained web page (three.js, orbit controls) with
     sliders for modifier inputs, e.g. [{"object": "Courtyard", "input": "Doorways",
     "values": [0, 1, 2, 3]}, {"object": "Trail", "input": "Width", "values": [2, 3, 4],
@@ -137,9 +161,18 @@ def web_page(path: str, sliders: list | None = None, objects: list | None = None
     (trees that keep clear of a path) are detected and baked with it; sliders that change
     the same objects are baked as combinations. static: objects to export once anyway.
     overrides: inputs set only for the export, e.g. {"Ground": {"Resolution": 150}}.
+
+    The page is lit like the scene: its sun, its lamps and the sky light() made (a gradient
+    included); the answer's "lighting" says what it used. lighting changes it for the page
+    only: {"sun": {"elevation", "azimuth", "color", "strength"} or null, "sky", "horizon",
+    "ground": [r, g, b], "ambient": number}. Point clouds are drawn as small spheres. A page
+    is at most 14 MB; the error says how far the export got.
     """
-    return _call("web_page", path=path, sliders=sliders or [], objects=objects,
-                 static=static or [], overrides=overrides, title=title, subtitle=subtitle)
+    args = {"path": path, "sliders": sliders or [], "objects": objects, "static": static or [],
+            "overrides": overrides, "title": title, "subtitle": subtitle}
+    if lighting is not None:
+        args["lighting"] = lighting
+    return _call("web_page", **args)
 
 
 @mcp.tool()
@@ -193,8 +226,9 @@ def web_live(path: str, object: str) -> dict:
     """A page that runs an object's GPU code nodes live in the browser (WebGL2): particle chains,
     GPU Surfaces and mesh chains, with every node's sliders as page controls. It is the same code
     that draws in the viewport, so it animates and nothing is baked. Give the object that
-    code_node made and the .html path (or a folder). For a shape use web_shape; for an ordinary
-    Geometry Nodes tree use nodes_to_code."""
+    code_node made and the .html path (or a folder). The page imports codenodes_webgl.js, written
+    beside it (the answer's files): keep them together. For a shape use web_shape; for an
+    ordinary Geometry Nodes tree use nodes_to_code."""
     return _call("web_live", path=path, object=object)
 
 
@@ -389,7 +423,8 @@ def assets(kind: str = "") -> dict:
 
 @mcp.tool()
 def remove(name: str, delete_cache: bool = False) -> dict:
-    """Delete an object that was made here."""
+    """Delete an object that was made here. One code_node made takes its hidden "CN · …" code
+    objects and the node groups only it used along (listed as also_removed)."""
     return _call("remove", name=name, delete_cache=delete_cache)
 
 
@@ -586,6 +621,9 @@ def code_node(kind: str = "mesh", code: str | None = None, template: str | None 
     Update: pass the `object` it returned, with new `code` and/or `values` by input name
     ({"size": 3.0, "Count": 500000, "Emit From": "Plane", "Resolution": 160}; Resolution, Max
     Points and When live on the To Geometry node and are found there).
+    A deform node deforms the object's own mesh unless one is wired in: values={"Mesh": "<object>"}
+    wires that object in. The same `name` again (after an error, say) updates that object
+    instead of making a second one.
     The result names the object, its tree and the node, so nodes_edit and nodes_read can wire
     it into more nodes. Errors in the code come back with the line.
     """

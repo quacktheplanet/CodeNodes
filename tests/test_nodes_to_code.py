@@ -314,6 +314,10 @@ def code_nodes(folder):
     got = export_case("wave_bend", "Flag")
     check(got.get("ok") and got.get("live") and any(i.startswith("Bend.") for i in got.get("inputs", [])),
           "a chain of code stages exports live, every stage's sliders included")
+    check(got.get("code") == ["Flag", "Bend"], f"the answer's code lists every stage of the chain ({got.get('code')})")
+    text = open(os.path.join(out, "wave_bend.js"), encoding="utf-8").read()
+    check("export const matrix = [" in text and "matrix, inputs" in text,
+          "the module carries the object's place in Blender as matrix")
 
     sparks = agent.code_node("particles", template=None, name="Sparks")
     if sparks.get("ok"):
@@ -342,6 +346,62 @@ def browser_check(folder, cases):
     check(results is not None, f"a browser ran the code-node modules{'' if results else ': ' + (run.stderr or run.stdout)[-800:]}")
     for entry in (results or {}).get("cases", []):
         check(entry["ok"], f"{entry['name']}: {entry['note']}")
+
+
+def nested_collections(folder, listed, terrain):
+    """Trees made of a trunk and a crown, each tree its own child collection (trial 2 found them split)."""
+    grove = bpy.data.collections.new("Grove")
+    bpy.context.scene.collection.children.link(grove)
+
+    def put(obj, coll):
+        for c in list(obj.users_collection):
+            c.objects.unlink(obj)
+        coll.objects.link(obj)
+        return obj
+
+    for name, x, offset in (("Oak", 3.0, (3.0, 0.0, 0.0)), ("Pine", -2.0, (0.0, 0.0, 0.0))):
+        tree = bpy.data.collections.new(name)
+        grove.children.link(tree)
+        tree.instance_offset = offset
+        bpy.ops.mesh.primitive_cylinder_add(vertices=6, radius=0.15, depth=1.0, location=(x, 0, 0.5))
+        put(bpy.context.object, tree).name = name + " Trunk"
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=0.6, location=(x, 0, 1.4))
+        put(bpy.context.object, tree).name = name + " Crown"
+    bpy.ops.mesh.primitive_cube_add(size=0.4, location=(0, 2, 0.2))
+    put(bpy.context.object, grove).name = "Grove Rock"
+    grove.instance_offset = (0.5, 0.0, 0.0)
+
+    # every switch of Collection Info, realized, against Blender
+    for separate in (False, True):
+        for reset in (False, True):
+            for space in ("ORIGINAL", "RELATIVE"):
+                name = f"grove_{'sep' if separate else 'whole'}_{'reset' if reset else 'keep'}_{space.lower()}"
+                tree = bpy.data.node_groups.new("T " + name, "GeometryNodeTree")
+                tree.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+                info = tree.nodes.new("GeometryNodeCollectionInfo")
+                info.transform_space = space
+                info.inputs["Collection"].default_value = grove
+                info.inputs["Separate Children"].default_value = separate
+                info.inputs["Reset Children"].default_value = reset
+                real = tree.nodes.new("GeometryNodeRealizeInstances")
+                out = tree.nodes.new("NodeGroupOutput")
+                tree.links.new(info.outputs["Instances"], real.inputs["Geometry"])
+                tree.links.new(real.outputs["Geometry"], out.inputs["Geometry"])
+                obj = bpy.data.objects.new("o " + name, bpy.data.meshes.new("m " + name))
+                obj.location = (1.0, -2.0, 0.5)
+                obj.rotation_euler = (0.0, 0.0, 0.7)
+                bpy.context.scene.collection.objects.link(obj)
+                obj.modifiers.new("gn", "NODES").node_group = tree
+                report = export(obj, folder, name, listed)
+                check(report.get("live"), f"{name}: Collection Info with child collections exports live "
+                                          f"({report.get('reason')})")
+
+    # the scatter capability picking whole trees: each picked instance is a trunk with its crown
+    scatter = agent.nodes_use("scatter", values={
+        "Surface Object": terrain, "Density": 0.04, "Spacing": 2.5, "Seed": 4, "Realize": True,
+        "Instances": "Grove"})
+    report = export(bpy.data.objects[scatter["object"]], folder, "scatter_grove", listed)
+    check(report.get("live"), "a scatter of a collection of tree collections exports live")
 
 
 def main():
@@ -399,6 +459,9 @@ def main():
     check(surface.get("replaceable") and surface.get("input") == "Surface Object"
           and any("as it stood at export" in n and "Surface Object" in n for n in report.get("notes", [])),
           "the report says the terrain it reads is a copy, and names the input that replaces it")
+
+    # ---- nested collections: a child collection is one piece, as in Blender -------------------------
+    nested_collections(folder, listed, terrain["object"])
 
     # ---- a tree with a node that can't be written yet is exported frozen ---------------------------
     g = Graph("T frozen")

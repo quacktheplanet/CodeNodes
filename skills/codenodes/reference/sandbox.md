@@ -39,7 +39,8 @@ python mcp/call.py render '{"samples": 24, "width": 640}' --image look.png
 ```
 
 It prints the tool's answer as JSON. A picture is saved and its path printed; open that file to
-look at it.
+look at it. `--image` paths, like every relative path you give a tool, are taken from the folder
+you run `call.py` in, not from where the files go: pass absolute paths to keep things together.
 
 ## What is different without a window
 
@@ -64,6 +65,7 @@ look at it.
   - `web_page` and `web_shape`: `three@0.147.0` (`build/three.min.js` and files under
     `examples/js/`, which newer versions no longer have); `web_shape` may also ask for
     `manifold-3d@4.0.0`, and both ask Google Fonts for a typeface they work without.
-  - `web_live` pages carry everything they need.
+  - `web_live` pages need no CDN, but they import `codenodes_webgl.js`, which `web_live` writes
+    beside the page (its answer lists both files): copy or serve them together.
 
 Tell the user what you checked and what you could not.

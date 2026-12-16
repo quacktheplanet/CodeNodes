@@ -685,7 +685,11 @@ class Assets:
     def object(self, name, relative=False):
         return None
 
-    def collection(self, name, relative=False):
+    def collection(self, name, relative=False, separate=False, reset=False):
+        return None
+
+    def matrix(self):
+        """The exported object's place in the world, 16 floats column by column, or None."""
         return None
 
     def material(self, name):

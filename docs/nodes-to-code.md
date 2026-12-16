@@ -72,7 +72,11 @@ scene.add(cn.mesh(THREE, terrain, { Height: 6, Seed: 12 }));
 builds again in place.
 
 Blender is Z up and three.js is Y up, so the helpers and the game functions turn everything to
-Y up. Pass `yUp: false` to keep Blender's axes.
+Y up: three.js x, y, z are Blender's x, z and −y. Pass `yUp: false` to keep Blender's axes.
+
+The geometry is in the object's own space. Where the object stood in Blender (its location,
+rotation and scale) is in the module as `matrix`, and `cn.place(THREE, thing, terrain)` puts a
+three.js object there.
 
 **One tree can feed another.** A geometry input takes what another module built:
 
@@ -105,7 +109,9 @@ one of those changes. `cn.patchMaterial(material, terrain.gpu, uniforms)` adds t
 code to a material of your own.
 
 The shader's positions match Blender's to within 0.00001 m on the library terrain. Normals come
-from screen-space derivatives, so GPU meshes are flat shaded. The GPU form has fewer nodes than
+from screen-space derivatives, so GPU meshes are flat shaded. The mesh's bounds are the base
+mesh's, turned Y up and grown by `{ boundsMargin }` (metres; a quarter of its size by default),
+since the shader moves the vertices afterwards: measure what it draws with `cn.evaluateOnGpu`. The GPU form has fewer nodes than
 the JavaScript one (see the list below); a tree it can't cover simply has `gpu: null`.
 
 Collision still needs real numbers on the CPU. Use `build` for those: it is the same tree.
@@ -119,7 +125,8 @@ inputs follows that input instead.
 
 - **`build(params, options)`** runs the code on the graphics card, as Blender does: each vertex
   of the mesh wired into the node goes through `deform()` (WebGL2 transform feedback) and comes
-  back, with the code's `color` and `value` as point attributes. Everything else in the tree
+  back, with the code's `color` and `value` as point attributes (`mesh.attrs` is a `Map`:
+  `g.mesh.attrs.get("color").data`). Everything else in the tree
   stays JavaScript. A browser has WebGL2 already; elsewhere pass a context as
   `build(params, { gl })`. `options.time` and `options.frame` set the clock the code sees: by
   default it is the time Blender was on when you exported (`module.CLOCK`).
@@ -128,7 +135,8 @@ inputs follows that input instead.
   options multiplies the material by the code's colour. The exported page does both.
 
 Positions match Blender's to within 0.0007 m on the Wave and Wave + Bend templates, colour and
-value to 0.0004. The GPU form gives the same numbers as `build`.
+value to 0.0004. The GPU form gives the same numbers as `build`. The export's `code` lists every
+code node it carries, each stage of a chain included.
 
 Not yet: GPU Surfaces (distance functions), GPU Particles and volumes export frozen, with a
 reason that points to `web_live`, which puts them on a page that runs them live. A Code Shape
@@ -141,7 +149,7 @@ level you choose:
 
 ```js
 import { colliders } from "./codenodes_game.js";
-const shapes = colliders(terrain.build({}), { level: "heightfield" });
+const result = colliders(terrain.build({}), { level: "heightfield" });   // { level, bounds, shapes }
 ```
 
 | Level | What you get | Cost |
@@ -172,6 +180,12 @@ The answer is plain data, so any physics engine can take it:
 Options: `ratio` and `minTriangles` for `mesh`, `maxHullVertices`, `cellSize` (or `rows` and
 `columns`) for `heightfield`, `perInstance: false` to wrap instances as one merged mesh.
 
+A heightfield is in three.js's axes, like everything the helpers hand over: height
+`heights[row * columns + column]` at `x = origin[0] + column * cellSize[0]` and
+`z = origin[1] + row * cellSize[1]`, where three.js z is minus Blender's y. By default it samples
+about 64 cells along the longer side (0.94 m on a 60 m terrain, within a few centimetres of
+Blender); pass `cellSize` in metres for a finer one.
+
 For Rapier there is a ready-made adapter:
 
 ```js
@@ -184,7 +198,8 @@ addColliders(RAPIER, world, colliders(terrain.build({})));                      
 addColliders(RAPIER, world, colliders(crate.build({}), { level: "box" }), { body });  // on a body
 ```
 
-To look at what the physics will see: `scene.add(cn.colliderHelper(THREE, shapes))`.
+`addColliders` takes the whole answer of `colliders`, not its `shapes`. To look at what the
+physics will see: `scene.add(cn.colliderHelper(THREE, result))`.
 
 ## Levels of detail
 
@@ -253,7 +268,9 @@ Objects and collections a tree reads are written into the module as meshes, as t
 export. They don't follow their own sliders, and the export's answer lists them under `objects`
 and `notes`. An object that comes in through one of the tree's inputs can be replaced when
 building: `forest.build({ "Surface Object": terrain.build({ Height: 6 }) })`. Their materials
-come along too.
+come along too. A collection keeps Blender's shape: a collection inside it (a tree's trunk and
+crown, say) is one instance, an empty that instances a collection is one too, and Separate
+Children, Reset Children and the Original / Relative switch work as in Blender.
 
 `tocode.coverage(tree)` (in `codenodes.gn.tocode`) lists a tree's node types and which of them
 can't be written, without exporting anything.

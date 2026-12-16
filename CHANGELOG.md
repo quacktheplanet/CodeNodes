@@ -51,6 +51,36 @@
   at least 100; `.mcp.json` starts the server when the repository is opened as a project, not
   only as a plugin; `tests/test_agent.py` runs with the `bpy` module and skips volumes when
   Blender has no OpenVDB.
+- **Found by a second assistant run, with the skill held fixed:**
+  - **A collection inside another exported apart.** Nodes to Code took every object of a
+    collection on its own, so a scatter of trees made of a trunk and a crown put bare trunks and
+    floating crowns in the browser while Blender kept the trees whole. Collection Info now follows
+    Blender's rules: a child collection (or an empty that instances one) is one instance, and
+    Separate Children, Reset Children, instance offsets and Original / Relative match Blender
+    vertex for vertex (checked on all eight switch settings and a scatter).
+  - **Lighting:** `light("dusk")` (a low orange sun under a sky fading from orange to deep blue);
+    `sun_elevation` and `sun_azimuth` place the sun in any style (with `dark`, a moon); `sky` and
+    `horizon` colour the sky as a gradient. The answer lists the lights, the sun and the sky.
+  - **`web_page` lights a page like the scene:** its sun, its lamps and the sky gradient, where
+    it used to fall back to a white sun and daylight whatever the scene had. Its answer says what
+    it used, and `lighting={...}` overrides it for the page. Point clouds, which glTF leaves out,
+    are drawn as small spheres; the palette holds only the materials the page uses; a page that
+    is too big says the limit (14 MB) and how far the export got.
+  - **`material(objects=[...])` on an object whose nodes set the material themselves** (a Set
+    Material after a code node) answered ok and changed nothing. It now changes that node, or
+    adds one last, and says so; it warns when it can't.
+  - **`code_node`:** a new node whose code doesn't compile answered ok; it now says so, names the
+    object it made, and the same `name` again updates that object instead of making a second
+    one. `remove` takes the hidden `CN · …` code objects and unused node groups along.
+  - **Nodes to Code:** `code` lists every stage of a chain (it named the last one); each module
+    carries the object's place in Blender as `matrix`, with `place(THREE, thing, module)` to put a
+    three.js object there; `gpuMesh` bounds are turned Y up and allow for the shader's movement.
+    The docs say what `colliders` answers, that `addColliders` takes all of it, how the
+    heightfield's axes and resolution work, and that `mesh.attrs` is a `Map`.
+  - **Also:** an empty terrain Cliff Material follows Material (steep ground rendered white);
+    `look_at` takes a point or a list of objects, and its azimuth is documented; `scene()` lists
+    collections; `web_live` names the runtime file the page needs; `web_page` sees objects linked a
+    moment before.
 - **New tools `place` and `ground`:** move, turn or scale an object, or stand it on a terrain;
   and the height and normal of a surface under a point.
 - **New tool `save`:** a copy of the scene as a .blend.
@@ -63,7 +93,7 @@
 - **Fixed with Mesa's OpenGL:** a mistake in GLSL code was reported as being in CodeNodes' own
   code, at the column number instead of the line. It now names the line you wrote, as on other
   drivers.
-- New example `examples/nodes_to_code_demo.py`, and new tests: `tests/test_nodes_to_code.py` (66,
+- New example `examples/nodes_to_code_demo.py`, and new tests: `tests/test_nodes_to_code.py` (86,
   with code nodes checked in a browser by `tests/nodes_to_code_gpu.cjs`) and
   `tests/nodes_to_code_rapier.mjs` (7).
 

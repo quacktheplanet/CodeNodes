@@ -86,6 +86,31 @@ def main():
                     if i.item_type == 'SOCKET' and i.name == "Doorways")         # shares the name)
     check(mod_inputs.of(mod)[doors_id] == 1, "the scene is left as it was found")
 
+    # dusk, a lamp and a point cloud: the page carries the lights, the sky and the points
+    agent.light("dusk")
+    lamp = bpy.data.objects.new("Porch Lamp", bpy.data.lights.new("Porch Lamp", 'POINT'))
+    lamp.location = (10, 10, 2)
+    bpy.context.scene.collection.objects.link(lamp)
+    pts = bpy.data.node_groups.new("Sparks", "GeometryNodeTree")
+    pts.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    cloud = pts.nodes.new("GeometryNodePoints")
+    cloud.inputs["Count"].default_value = 50
+    pts.links.new(cloud.outputs["Points"], pts.nodes.new("NodeGroupOutput").inputs[0])
+    sparks = bpy.data.objects.new("Sparks", bpy.data.meshes.new("Sparks"))
+    bpy.context.scene.collection.objects.link(sparks)
+    sparks.modifiers.new("gn", "NODES").node_group = pts
+    agent.material("Old Unused", [1, 0, 0])
+    lit = agent.web_page(out, objects=["Terrain", "Sparks"],
+                         lighting={"sun": {"elevation": 20, "azimuth": 90}, "ambient": 0.5})
+    _, lit_data = page_data(out)
+    view = lit_data["view"]
+    check(lit["ok"] and view["horizon"] != view["sky"] and any(l["type"] == "point" for l in view["lights"])
+          and view["sun"]["direction"][0] > 0.9 and view.get("ambient") == 0.5,
+          f"the page carries the sky gradient, the lamps and a lighting override ({lit.get('lighting')})")
+    check(lit.get("point_clouds") == ["Sparks"] and lit_data["static"]["points"][0]["count"] == 50,
+          "point clouds come along, to be drawn as spheres")
+    check("Old Unused" not in lit_data["palette"], "the palette holds only materials the page uses")
+
     bad = agent.web_page(out, sliders=[{"object": "Courtyard", "input": "Nope", "values": [1, 2]}])
     check(not bad["ok"] and "no input 'Nope'" in bad["error"], "a wrong slider is explained")
     bad = agent.web_page(out.replace(".html", ".exe"))

@@ -1071,28 +1071,37 @@ def collection_info(c):
         return {"Instances": empty_geo()}
     name = coll.const["datablock"]
     relative = c.prop("transform_space") == "RELATIVE"
-    children = c.comp.assets.collection(name, relative)
-    if children is None:
-        c.refuse(f"the collection '{name}' can't be read")
     separate, reset = c.inp("Separate Children", "bool"), c.inp("Reset Children", "bool")
     if not (separate.is_const and reset.is_const):
         c.refuse("a Collection Info whose switches change isn't supported yet")
+    children = c.comp.assets.collection(name, relative, bool(separate.const), bool(reset.const))
+    if children is None:
+        c.refuse(f"the collection '{name}' can't be read")
     if not any(o["object"] == name for o in c.comp.objects):
         c.comp.objects.append({"object": name, "input": coll.param, "replaceable": False, "collection": True})
-    items = []
-    for child in children:
+
+    def item(child):
+        # one instance: an object's mesh, or a child collection kept as one piece (nested instances)
         if child.get("unsupported"):
             c.refuse(f"'{child['name']}' in the collection '{name}' is {child['unsupported']}, "
                      "which can't be brought along yet")
-        if child.get("mesh") is None:
-            continue
-        key = c.comp.embed_mesh(f"object:{child['name']}", child["mesh"])
+        if "children" in child:
+            inner = [i for i in map(item, child["children"]) if i]
+            if not inner:
+                return None
+            geometry = f"gn.collection([{', '.join(inner)}], true, false)"
+        elif child.get("mesh") is None:
+            return None
+        else:
+            geometry = c.comp.embed_mesh(f"object:{child['name']}", child["mesh"])
         matrix = ", ".join(js_literal(const("float", f32(v))) for v in child["matrix"])
-        items.append(f"{{ geometry: {key}, transform: [{matrix}] }}")
+        return f"{{ geometry: {geometry}, transform: [{matrix}] }}"
+
+    items = [i for i in map(item, children) if i]
     if not items:
         return {"Instances": empty_geo()}
-    flags = f"{'true' if separate.const else 'false'}, {'true' if reset.const else 'false'}"
-    return {"Instances": Val("geo", "geo", emit=lambda top: top.decl("geo", f"gn.collection([{', '.join(items)}], {flags})"))}
+    # the reader already applied Separate Children and Reset Children, so the list is final
+    return {"Instances": Val("geo", "geo", emit=lambda top: top.decl("geo", f"gn.collection([{', '.join(items)}], true, false)"))}
 
 
 # ---- geometry: keeping and removing parts ------------------------------------------------------
@@ -1308,7 +1317,8 @@ def code_chain(c):
     if k is None:
         k = len(c.comp.code)
         c.comp.code_keys[where] = k
-        c.comp.code.append({"name": info["source"].replace("CN · ", ""), "glsl": glsl, "entry": entry,
+        stages = [n.replace("CN · ", "") for n in chain.get("names") or [info["source"]]]
+        c.comp.code.append({"name": " → ".join(stages), "stages": stages, "glsl": glsl, "entry": entry,
                             "uniforms": [u for u, _ in sliders], "macros": macros})
         if c.comp.code_prelude is None:
             c.comp.code_prelude = _portable_prelude(chain["prelude"])

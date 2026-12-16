@@ -11,6 +11,7 @@ import traceback
 
 import bpy
 import numpy as np
+from mathutils import Vector
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -147,6 +148,67 @@ def run():
           f"place() moves and turns an object and stands it on another ({put.get('location')})")
     check(not agent.place("Nope", location=[0, 0, 0])["ok"], "place() explains a missing object")
     bpy.data.objects.remove(bpy.data.objects["Floor"], do_unlink=True)
+
+    # --- what the second assistant trial asked for ---------------------------------------------
+    dusk = agent.light("dusk", sun_azimuth=180, sun_elevation=10)
+    sun = bpy.data.objects.get("CN Sun")
+    shines = sun.rotation_euler.to_quaternion() @ Vector((0, 0, -1)) if sun else None
+    check(dusk["ok"] and shines is not None and shines.y > 0.9 and shines.z < 0,
+          f"light('dusk') places the sun by elevation and azimuth (from -Y, shining along +Y: {shines})")
+    sky = agent.sky_colours(bpy.context.scene.world)
+    check(sky and sky["horizon"] != sky["zenith"], f"dusk's sky is a gradient ({sky})")
+    moon = agent.light("dark", sun_elevation=30)
+    check("CN Sun" in moon["lights"] and "CN Key" in moon["lights"], "sun angles add a moon to the dark style")
+    plain = agent.light("flat")
+    flat = agent.sky_colours(bpy.context.scene.world)
+    check(plain["ok"] and all(abs(a - b) < 1e-3 for a, b in zip(flat["horizon"], plain["sky"]["zenith"]))
+          and not any(n.name.startswith("CN Sky") for n in bpy.context.scene.world.node_tree.nodes),
+          "a plain style takes the gradient away again")
+    check(not agent.light("noon")["ok"], "an unknown style is explained")
+
+    point = agent.look_at([1.0, 2.0, 0.5], distance=5, azimuth=0, elevation=0)
+    cam = bpy.context.scene.camera
+    check(point["ok"] and abs(cam.location.x - 1.0) < 1e-4 and abs(cam.location.y - (2.0 - 5)) < 1e-4,
+          f"look_at takes a point, and azimuth 0 is at -Y ({point.get('location')})")
+    both = agent.look_at(["Ring", "Dust"])
+    check(both["ok"], "look_at frames a list of objects")
+    agent.collect("Grove Test", ["Dust"], keep_in_scene=True)
+    listed = {c["name"]: c for c in agent.scene()["collections"]}
+    check("Grove Test" in listed and listed["Grove Test"]["objects"] == ["Dust"],
+          "scene() lists collections and what is in them")
+
+    made = agent.nodes_use("terrain", values={"Size": 20, "Resolution": 20, "Material": "Rock"}) \
+        if agent.material("Rock", [0.4, 0.38, 0.35])["ok"] else {}
+    check(made.get("ok") and any("Cliff Material" in w for w in made.get("warnings", [])),
+          f"an empty Cliff Material follows Material, and says so ({made.get('warnings')})")
+    agent.remove(made["object"])
+
+    first = agent.code_node("deform", code="void deform(inout Vertex v) { v.position += oops; }", name="Banner")
+    again = agent.code_node("deform", template="Wave", name="Banner")
+    banners = [o.name for o in bpy.data.objects if o.name.startswith("Banner")]
+    check(not first["ok"] and "Banner" in first.get("error", "") and again.get("ok")
+          and again.get("object") == "Banner" and banners == ["Banner"],
+          f"a retry with the same name updates the object it made ({banners}, {again.get('error')})")
+    # the trial's flag: To Geometry, then a Set Material of the tree's own
+    banner = bpy.data.objects["Banner"]
+    tree = next(m.node_group for m in banner.modifiers if m.type == 'NODES')
+    out = next(n for n in tree.nodes if n.bl_idname == "NodeGroupOutput")
+    link = next(l for l in tree.links if l.to_node == out)
+    own = tree.nodes.new("GeometryNodeSetMaterial")
+    own.inputs["Material"].default_value = bpy.data.materials["Rock"]
+    source = link.from_socket
+    tree.links.remove(link)
+    tree.links.new(source, own.inputs["Geometry"])
+    tree.links.new(own.outputs["Geometry"], out.inputs[0])
+    painted = agent.material("Banner Red", [0.8, 0.1, 0.1], objects=["Banner"])
+    shows = agent._evaluated_materials(banner)[0]
+    check(painted["ok"] and shows == {"Banner Red"} and painted.get("notes"),
+          f"material() shows on a code-node object whose nodes set their own ({shows}, {painted.get('notes')})")
+    sources = [o.name for o in bpy.data.objects if o.name.startswith("CN · ")]
+    removed = agent.remove("Banner")
+    left = [o.name for o in bpy.data.objects if o.name.startswith("CN · ")]
+    check(removed["ok"] and len(left) < len(sources) and removed.get("also_removed"),
+          f"remove takes a code node's hidden code object along ({removed.get('also_removed')})")
 
     # --- cleaning up ------------------------------------------------------------------------
     gone = agent.remove("Cloud")

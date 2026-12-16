@@ -77,6 +77,10 @@ inside a node tree instead, insert a Transform after it with `nodes_edit`.
 - **deform** (GLSL, GPU Mesh): `void deform(inout Vertex v)` runs on every vertex of the mesh
   wired into the node's Mesh input; Vertex has position, normal, color (vec4), value, index.
   To Geometry gives the same topology with new positions and `color` / `value` attributes.
+  Without a mesh wired in it deforms the object's own mesh. To feed it another one, make that
+  mesh as an object and pass its name: `code_node("deform", template="Wave", name="Flag",
+  values={"Mesh": "Cloth Grid"})` wires it in through an Object Info node (then hide the
+  original). A finer mesh gives a smoother deform.
 
 - **stage** (GLSL, GPU Stage): one step in a chain, added with `code_stage(object, template=...
   or code=...)` after a particles or deform node. It defines `behave(p, dt)` (change velocity;
@@ -106,11 +110,20 @@ geometry until a To Geometry node follows them; `code_node` adds one by default.
 includes live-only GPU nodes too (they're made real just for that frame).
 
 Mistakes come back as `{"ok": false, "error": "line 3: ..."}` with the line in the code
-you wrote. Read it, fix the code, call again. Slider values survive code edits.
+you wrote. Read it, fix the code, call again with the same `name`: that updates the object it made
+rather than making another. Slider values survive code edits (a new template's defaults don't
+replace them: set `values`). `remove(name)` takes the hidden `CN · …` code objects and unused
+node groups with it.
+
+Particles simulate as the timeline plays: at frame 1 nothing has moved yet. Before rendering
+them, go to a later frame (`set_frame(96)`); the readout says how many steps ran.
 
 ## Colour
 
-`material(name, color, ..., objects=[...])` makes a material and puts it on objects; node trees
+`material(name, color, ..., objects=[...])` makes a material and puts it on objects. When an
+object's Geometry Nodes set the material themselves (a Set Material after a code node), it
+changes that node too, or adds one last, and says so in `notes`; `warnings` says when it couldn't.
+A terrain's Cliff Material follows its Material until you give it one. Node trees
 take it by name (`"Material": "Bark"` on a Set Material node, or a material input set with
 `nodes_set_inputs`). The `color`, `roughness` and `metal` lines of the shape language are for
 exported pages and files: in Blender a shape is white until it has a material.
@@ -129,12 +142,19 @@ viewport and on `web_live` pages, not in Cycles.
 
 Always check your work before saying it's done:
 
-1. `light("studio")` for objects or `light("outdoor")` for landscapes. Without light a
-   render is black.
-2. `look_at(object)` to frame it.
+1. `light("studio")` for objects or `light("outdoor")` for landscapes; `light("dusk")` for a low
+   sun under an orange-to-blue sky, `light("dark")` for night. Without light a render is black.
+   `sun_elevation` and `sun_azimuth` (degrees; azimuth is where the sun shines from: 0 = +Y,
+   90 = +X, 180 = −Y) place the sun; `sky` and `horizon` ([r, g, b]) colour the sky as a
+   gradient. Each call replaces the "CN …" lights the last one made, so set the sun through
+   these, not by moving CN Sun.
+2. `look_at(object)` to frame it: also a list of names, or a point `[x, y, z]`. Azimuth 0 puts
+   the camera at −Y looking along +Y, 90 at +X. For an exact shot, `place("Camera", location,
+   rotation)`.
 3. `viewport()` for a quick look, `render()` for a real one. Both return an image. Look at
    it and fix what's wrong: proportions, gaps, floating parts, faceting.
-4. `scene()` lists what exists, each object's kind, sliders, stats and errors. Read it when a
+4. `scene()` lists what exists, each object's kind, sliders, stats and errors, and every
+   collection (its objects, the collections inside it, whether it renders). Read it when a
    render surprises you: a lamp or object you didn't make may be in the scene (Blender's own
    startup file has a cube and a lamp). In the user's Blender, ask before removing their things.
 5. `save(path)` writes the scene as a .blend to keep or hand over.
@@ -158,7 +178,7 @@ Read `nodes_help()` first. The rules that matter:
 | The user wants | Use | What comes out |
 |---|---|---|
 | a picture | `render` | an image, GPU nodes included |
-| a scene to show, with a few sliders | `web_page` | one page; each slider position is built in Blender first. It opens on the current camera and lighting, so set `light` and `look_at` first. Objects without a slider stay put when another object's slider moves |
+| a scene to show, with a few sliders | `web_page` | one page; each slider position is built in Blender first. It opens on the current camera and lighting (sun, lamps and the sky from `light`; its answer's `lighting` says what it used, and `lighting={...}` changes it for the page only), so set `light` and `look_at` first. Point clouds come along as small spheres. A page is at most 14 MB. Objects without a slider stay put when another object's slider moves |
 | the scene itself | `save` | a .blend file |
 | a Code Shape that rebuilds in the browser | `web_shape` | a page that carries the shape language |
 | GPU code nodes running in the browser (particles, surfaces, mesh chains) | `web_live` | a WebGL2 page that runs the nodes' own code, with their sliders |

@@ -2049,11 +2049,13 @@ export function sampler(geometry, domain, type, fields) {
   };
 }
 
-// a collection's objects as instances. children: [{ geometry, transform }]
+// a collection's children as instances. children: [{ geometry, transform }]; a child collection
+// comes as one child whose geometry is itself a collection (Blender keeps it one piece).
+// Reset Children only applies with Separate Children, as in Blender.
 export function collection(children, separate, reset) {
   if (!children.length) return EMPTY;
   const T = new Float32Array(children.length * 16), refIndex = new Int32Array(children.length);
-  children.forEach((ch, i) => { T.set(reset ? M4.identity() : ch.transform, 16 * i); refIndex[i] = i; });
+  children.forEach((ch, i) => { T.set(reset && separate ? M4.identity() : ch.transform, 16 * i); refIndex[i] = i; });
   const all = new Geometry({ instances: new Instances(children.map((ch) => ch.geometry), refIndex, T) });
   if (separate) return all;
   return new Geometry({ instances: new Instances([all], new Int32Array(1), Float32Array.from(M4.identity())) });

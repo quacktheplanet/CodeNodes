@@ -73,9 +73,69 @@ def _export(objects, path):
     names = {p.identifier for p in bpy.ops.export_scene.gltf.get_rna_type().properties}
     if "export_gn_mesh" in names:
         kwargs["export_gn_mesh"] = True
-    bpy.ops.export_scene.gltf(**kwargs)
-    with open(path, "rb") as f:
-        return base64.b64encode(f.read()).decode("ascii")
+    meshes = [o for o in objects if not _points_only(o)]
+    glb = None
+    if meshes:
+        for o in objects:
+            o.select_set(o in meshes)
+        bpy.ops.export_scene.gltf(**kwargs)
+        with open(path, "rb") as f:
+            glb = base64.b64encode(f.read()).decode("ascii")
+    points = _points(objects)
+    if not points:
+        return glb
+    return {"glb": glb, "points": points}
+
+
+MAX_POINTS = 250_000
+
+
+def _points_only(obj):
+    geometry = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).evaluated_geometry()
+    mesh = geometry.mesh
+    return (geometry.pointcloud is not None and len(geometry.pointcloud.points)
+            and (mesh is None or not len(mesh.vertices)) and not len(geometry.instance_references()))
+
+
+def _points(objects):
+    """Point clouds, which glTF leaves out: world positions (Y-up), radii and a material each,
+    drawn by the page as small spheres the way Blender renders them."""
+    import numpy as np
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    out = []
+    for obj in objects:
+        geometry = obj.evaluated_get(depsgraph).evaluated_geometry()
+        cloud = geometry.pointcloud
+        if cloud is None or not len(cloud.points):
+            continue
+        n = len(cloud.points)
+        pos = np.empty(n * 3, np.float32)
+        cloud.attributes["position"].data.foreach_get("vector", pos)
+        radius = np.full(n, 0.05, np.float32)
+        if "radius" in cloud.attributes:
+            cloud.attributes["radius"].data.foreach_get("value", radius)
+        if n > MAX_POINTS:              # an even thinning keeps the look and the page size
+            keep = np.linspace(0, n - 1, MAX_POINTS).astype(np.int64)
+            pos, radius, n = pos.reshape(-1, 3)[keep].ravel(), radius[keep], MAX_POINTS
+        m = np.array(obj.matrix_world, np.float64)
+        p = pos.reshape(-1, 3).astype(np.float64) @ m[:3, :3].T + m[:3, 3]
+        scale = float(np.cbrt(abs(np.linalg.det(m[:3, :3])))) or 1.0
+        p = np.stack([p[:, 0], p[:, 2], -p[:, 1]], axis=1).astype(np.float32)
+        material = next((mat.name for mat in getattr(cloud, "materials", []) if mat), None)
+        if material is None:
+            material = next((slot.material.name for slot in obj.material_slots if slot.material), None)
+        out.append({"object": obj.name, "count": int(n), "material": material,
+                    "positions": base64.b64encode(p.tobytes()).decode("ascii"),
+                    "radii": base64.b64encode((radius * scale).astype(np.float32).tobytes()).decode("ascii")})
+    return out
+
+
+def _size(part):
+    if part is None:
+        return 0
+    if isinstance(part, str):
+        return len(part)
+    return len(part["glb"] or "") + sum(len(p["positions"]) + len(p["radii"]) for p in part["points"])
 
 
 def _to_gltf(v):
@@ -97,9 +157,24 @@ def _palette(objects):
                     value = values[key]
                     if isinstance(value, bpy.types.Material):
                         mats.add(value)
-    for mat in bpy.data.materials:        # instanced assets bring their own
-        if mat.users:
-            mats.add(mat)
+    # what the objects really draw with, instanced assets and point clouds included (a scene's
+    # leftover materials stay out)
+    chosen = set(objects)
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    for inst in depsgraph.object_instances:
+        owner = (inst.parent if inst.is_instance else inst.object)
+        if owner is None or owner.original not in chosen:
+            continue
+        data = getattr(inst.object, "data", None)
+        for mat in getattr(data, "materials", []) or []:
+            if mat:
+                mats.add(mat.original)
+    for obj in objects:
+        geometry = obj.evaluated_get(depsgraph).evaluated_geometry()
+        for comp in (geometry.mesh, geometry.pointcloud):
+            for mat in getattr(comp, "materials", []) if comp is not None else []:
+                if mat:
+                    mats.add(mat.original)
     for mat in mats:
         entry = {"color": list(mat.diffuse_color[:3]), "roughness": 0.6, "metalness": 0.0,
                  "emissive": [0, 0, 0], "emissiveIntensity": 0.0}
@@ -120,7 +195,7 @@ def _palette(objects):
     return palette
 
 
-def _view():
+def _view(lighting_override=None):
     s = bpy.context.scene
     cam = s.camera
     view = {}
@@ -135,30 +210,91 @@ def _view():
         fov = 2 * math.degrees(math.atan(cam.data.sensor_width / (2 * cam.data.lens)))
         view = {"position": _to_gltf(cam.matrix_world.translation), "target": _to_gltf(target),
                 "fov": round(min(fov * 0.66, 75), 2)}
-    sun = next((o for o in s.objects if o.type == 'LIGHT' and o.data.type == 'SUN'), None)
+    lighting(view, s, lighting_override)
+    return view
+
+
+# Blender's watts and three.js's units differ; these keep a page's light close to the render
+SUN_SCALE = 0.75
+
+
+def lighting(view, scene, override=None):
+    """The scene's light rig for the page: its sun, its other lights and its sky.
+
+    override: {"sun": {"elevation", "azimuth", "color", "strength"} or None,
+    "sky": [r, g, b], "horizon": [r, g, b], "ground": [r, g, b], "ambient": number}.
+    Adds view["lighting"], a short account of what the page uses.
+    """
+    from . import agent
+    override = override or {}
+    lights = [o for o in scene.objects if o.type == 'LIGHT' and not o.hide_render]
+    sun = next((o for o in lights if o.data.type == 'SUN'), None)
+    said = []
     if sun is not None:
         towards = sun.matrix_world.to_quaternion() @ Vector((0, 0, 1))
-        view["sun"] = {"direction": _to_gltf(towards), "color": list(sun.data.color),
-                       "strength": round(min(sun.data.energy, 6.0), 3)}
-    sky = [0.42, 0.56, 0.78]
-    if s.world and s.world.node_tree:
-        bg = s.world.node_tree.nodes.get("Background")
-        if bg is not None and not bg.inputs[0].is_linked:
-            sky = list(bg.inputs[0].default_value[:3])
-    view["sky"] = [round(c, 4) for c in sky]
+        view["sun"] = {"direction": _to_gltf(towards), "color": [round(c, 4) for c in sun.data.color],
+                       "strength": round(min(sun.data.energy, 8.0), 3)}
+        said.append(f"the sun '{sun.name}'")
+    view["lights"] = []
+    for obj in lights:
+        if obj.data.type == 'SUN':
+            continue
+        entry = {"type": obj.data.type.lower(), "position": _to_gltf(obj.matrix_world.translation),
+                 "color": [round(c, 4) for c in obj.data.color],
+                 "watts": round(float(obj.data.energy), 3)}
+        if obj.data.type in ('AREA', 'SPOT'):
+            entry["direction"] = _to_gltf(obj.matrix_world.to_quaternion() @ Vector((0, 0, -1)))
+        if obj.data.type == 'SPOT':
+            entry["angle"] = round(float(obj.data.spot_size), 4)
+        view["lights"].append(entry)
+    if view["lights"]:
+        said.append(f"{len(view['lights'])} lamp{'s' if len(view['lights']) != 1 else ''} "
+                    f"({', '.join(o.name for o in lights if o.data.type != 'SUN')})")
+    colours = agent.sky_colours(scene.world)
+    if colours is None:
+        colours = {"zenith": [0.42, 0.56, 0.78], "horizon": [0.42, 0.56, 0.78], "ground": [0.16, 0.14, 0.1],
+                   "strength": 1.0}
+        said.append("a default pale sky (the world isn't a plain colour or a light() sky)")
+    else:
+        said.append("the world's sky" if colours["zenith"] == colours["horizon"] else "the world's sky gradient")
+    k = colours.get("strength", 1.0)
+    for key in ("zenith", "horizon", "ground"):
+        colour = override.get("sky" if key == "zenith" else key, [c * k for c in colours[key]])
+        view["sky" if key == "zenith" else key] = [round(float(c), 4) for c in colour]
+    if "ambient" in override:
+        view["ambient"] = float(override["ambient"])
+    if "sun" in override:
+        sun_override = override["sun"]
+        if sun_override is None:
+            view.pop("sun", None)
+            said = [x for x in said if not x.startswith("the sun")]
+        else:
+            el = math.radians(float(sun_override.get("elevation", 35.0)))
+            az = math.radians(float(sun_override.get("azimuth", 218.0)))
+            towards = Vector((math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), math.sin(el)))
+            base = view.get("sun", {})
+            view["sun"] = {"direction": _to_gltf(towards),
+                           "color": list(sun_override.get("color", base.get("color", [1.0, 0.95, 0.88]))),
+                           "strength": float(sun_override.get("strength", base.get("strength", 4.0)))}
+            said = [x for x in said if not x.startswith("the sun")] + ["a sun from the lighting override"]
+    if "sun" not in view and not view["lights"]:
+        view["sun"] = {"direction": [0.37, 0.93, 0.28], "color": [1.0, 1.0, 1.0], "strength": 4.0}
+        said.append("a default white sun, because the scene has no lights (call light() first)")
+    view["lighting"] = "; ".join(said)
     return view
 
 
 def export_page(path, objects=None, sliders=(), static=(), overrides=None, title="Level",
-                subtitle=""):
+                subtitle="", lighting_override=None):
     """Write the page. sliders: [{"object", "input", "values", "label"?, "unit"?}].
 
     static: objects to leave out of change detection (they are exported once, as they
     are). overrides: {object: {input: value}} used only while exporting — a lower
-    terrain resolution, say, to keep the page small.
+    terrain resolution, say, to keep the page small. lighting_override: see lighting().
     """
     if not str(path).lower().endswith(".html"):
         raise WebError("the page has to be written to a .html file")
+    bpy.context.view_layer.update()       # objects linked a moment ago aren't visible before this
     scene_objs = list(bpy.context.view_layer.objects)
     if objects:
         missing = [n for n in objects if n not in bpy.data.objects]
@@ -242,11 +378,15 @@ def export_page(path, objects=None, sliders=(), static=(), overrides=None, title
 
         moving = set().union(*(c["objects"] for c in clusters)) if clusters else set()
         still = [o for o in chosen if o not in moving]
-        data = {"title": title, "subtitle": subtitle, "view": _view(),
+        data = {"title": title, "subtitle": subtitle, "view": _view(lighting_override),
                 "palette": _palette(chosen), "static": None, "groups": []}
         if still:
             data["static"] = _export(still, os.path.join(folder, "static.glb"))
-        total = len(data["static"] or "")
+        total = _size(data["static"])
+        if total > MAX_BYTES:
+            raise WebError(f"the page would be too big: the objects without sliders alone pass "
+                           f"{MAX_BYTES / 1e6:.0f} MB; use a lower resolution through overrides, or "
+                           "leave objects out with objects=[...]")
         for n, cluster in enumerate(clusters):
             combos = list(itertools.product(*(range(len(s["values"])) for s in cluster["specs"])))
             if len(combos) > MAX_COMBINATIONS:
@@ -261,10 +401,12 @@ def export_page(path, objects=None, sliders=(), static=(), overrides=None, title
                 variants[",".join(map(str, combo))] = _export(
                     sorted(cluster["objects"], key=lambda o: o.name),
                     os.path.join(folder, f"g{n}_{'_'.join(map(str, combo))}.glb"))
-                total += len(variants[",".join(map(str, combo))])
+                total += _size(variants[",".join(map(str, combo))])
                 if total > MAX_BYTES:
-                    raise WebError("the page would be too big; use fewer slider values or a "
-                                   "lower resolution through overrides")
+                    raise WebError(f"the page would be too big: past {MAX_BYTES / 1e6:.0f} MB after "
+                                   f"{len(variants)} of {len(combos)} baked variants of "
+                                   + ", ".join(s["label"] for s in cluster["specs"])
+                                   + "; use fewer slider values, or a lower resolution through overrides")
             for spec in cluster["specs"]:
                 _set(spec["obj"], spec["mod"], spec["ident"], spec["values"][spec["base"]])
             data["groups"].append({
@@ -294,10 +436,22 @@ def export_page(path, objects=None, sliders=(), static=(), overrides=None, title
     with open(partial, "w", encoding="utf-8") as f:
         f.write(html)
     os.replace(partial, target)       # never leave a half-written page behind
-    return {"ok": True, "path": os.path.abspath(path), "bytes": len(html),
-            "static": [o.name for o in still],
+    clouds = []
+    for part in [data["static"]] + [v for g in data["groups"] for v in g["variants"].values()]:
+        if isinstance(part, dict):
+            clouds += [p["object"] for p in part["points"] if p["object"] not in clouds]
+    out = {"ok": True, "path": os.path.abspath(path), "bytes": len(html),
+           "lighting": data["view"]["lighting"], "static": [o.name for o in still],
             "groups": [{"sliders": [s["label"] for s in g["sliders"]], "objects": g["objects"],
                         "variants": len(g["variants"])} for g in data["groups"]]}
+    if clouds:
+        out["point_clouds"] = clouds
+        out["note"] = ("point clouds are drawn as small spheres, like Cycles draws them"
+                       + (f" (thinned to {MAX_POINTS:,} points each)" if any(
+                           p["count"] >= MAX_POINTS for part in [data["static"]]
+                           + [v for g in data["groups"] for v in g["variants"].values()]
+                           if isinstance(part, dict) for p in part["points"]) else ""))
+    return out
 
 
 def _escape(text):
@@ -406,17 +560,46 @@ stage.appendChild(renderer.domElement);
 // three 0.147 treats colours as linear already, which is what Blender hands over
 const lin = (c) => new THREE.Color(c[0], c[1], c[2]);
 const scene = new THREE.Scene();
-const sky = lin(data.view.sky);
-scene.background = sky;
 const view = data.view;
+const sky = lin(view.sky), horizon = lin(view.horizon || view.sky), ground = lin(view.ground || [0.16, 0.14, 0.1]);
+scene.background = horizon;
+let dome = null;
+if (view.horizon && view.horizon.join() !== view.sky.join()) {
+  // the sky gradient light() made: ground colour below the horizon, horizon colour, then the sky
+  dome = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 24), new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    uniforms: { zenith: { value: sky }, horizon: { value: horizon }, ground: { value: ground } },
+    vertexShader: "varying vec3 vDir; void main() { vDir = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; }",
+    fragmentShader: "uniform vec3 zenith, horizon, ground; varying vec3 vDir; void main() { float y = normalize(vDir).y; " +
+      "vec3 c = y < -0.006 ? ground : mix(horizon, zenith, smoothstep(0.0, 0.44, y)); gl_FragColor = vec4(c, 1.0); }",
+  }));
+  dome.frustumCulled = false; dome.renderOrder = -1;
+  dome.onBeforeRender = (r, s, cam) => { dome.position.copy(cam.position); dome.scale.setScalar(cam.far * 0.9); };
+  scene.add(dome);
+}
 const camera = new THREE.PerspectiveCamera(view.fov || 45, 1, 0.1, 2000);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.maxPolarAngle = Math.PI * 0.49;
 
-scene.add(new THREE.HemisphereLight(sky, lin([0.16, 0.14, 0.1]), 1.1));
-const sun = new THREE.DirectionalLight(view.sun ? lin(view.sun.color) : 0xffffff, view.sun ? view.sun.strength * 0.75 : 3);
+// the sky lights the scene from above, the ground from below, as Blender's world does
+scene.add(new THREE.HemisphereLight(sky.clone().lerp(horizon, 0.5), ground, view.ambient ?? 1.1));
+const sun = new THREE.DirectionalLight(view.sun ? lin(view.sun.color) : 0xffffff, view.sun ? view.sun.strength * 0.75 : 0);
 const sunDir = new THREE.Vector3(...(view.sun ? view.sun.direction : [0.4, 1, 0.3])).normalize();
+// lamps: Blender's watts, in the same scale as the sun (watts / 4π for a point, / π along an area light)
+for (const l of view.lights || []) {
+  const colour = lin(l.color);
+  let lamp;
+  if (l.type === "point") lamp = new THREE.PointLight(colour, 0.75 * l.watts / (4 * Math.PI), 0, 2);
+  else {
+    const angle = l.type === "spot" ? Math.min(l.angle / 2, Math.PI / 2 - 0.01) : Math.PI * 0.45;
+    lamp = new THREE.SpotLight(colour, 0.75 * l.watts / (l.type === "spot" ? 4 * Math.PI : Math.PI), 0, angle, 1, 2);
+    lamp.target.position.set(l.position[0] + l.direction[0], l.position[1] + l.direction[1], l.position[2] + l.direction[2]);
+    scene.add(lamp.target);
+  }
+  lamp.position.set(...l.position);
+  scene.add(lamp);
+}
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.bias = -0.0004;
@@ -424,36 +607,64 @@ sun.shadow.normalBias = 0.03;
 scene.add(sun, sun.target);
 
 const materials = {};
+function paletteMaterial(name) {
+  const p = data.palette[name];
+  if (!p) return null;
+  if (!materials[name]) {
+    materials[name] = new THREE.MeshStandardMaterial({
+      color: lin(p.color), roughness: p.roughness, metalness: p.metalness,
+      emissive: lin(p.emissive), emissiveIntensity: p.emissiveIntensity, name });
+  }
+  return materials[name];
+}
 function paint(root) {
   root.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = true; o.receiveShadow = true;
-    const swap = (m) => {
-      const p = data.palette[m.name];
-      if (!p) return m;
-      if (!materials[m.name]) {
-        materials[m.name] = new THREE.MeshStandardMaterial({
-          color: lin(p.color), roughness: p.roughness, metalness: p.metalness,
-          emissive: lin(p.emissive), emissiveIntensity: p.emissiveIntensity, name: m.name });
-      }
-      return materials[m.name];
-    };
+    const swap = (m) => paletteMaterial(m.name) || m;
     o.material = Array.isArray(o.material) ? o.material.map(swap) : swap(o.material);
   });
   return root;
 }
 
 const loader = new GLTFLoader();
-function parse(b64) {
+const bytesOf = (b64) => {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Promise((resolve, reject) => loader.parse(bytes.buffer, "", (g) => resolve(paint(g.scene)), reject));
+  return bytes;
+};
+function parseGlb(b64) {
+  return new Promise((resolve, reject) => loader.parse(bytesOf(b64).buffer, "", (g) => resolve(paint(g.scene)), reject));
+}
+// a point cloud as small spheres, one draw for all of them (Cycles draws points as spheres too)
+const ball = new THREE.IcosahedronGeometry(1, 1);
+function pointCloud(cloud) {
+  const P = new Float32Array(bytesOf(cloud.positions).buffer), R = new Float32Array(bytesOf(cloud.radii).buffer);
+  const material = paletteMaterial(cloud.material) || new THREE.MeshStandardMaterial({ color: 0xcccccc });
+  const mesh = new THREE.InstancedMesh(ball, material, cloud.count);
+  const m = new THREE.Matrix4();
+  for (let i = 0; i < cloud.count; i++) {
+    m.makeScale(R[i], R[i], R[i]).setPosition(P[3 * i], P[3 * i + 1], P[3 * i + 2]);
+    mesh.setMatrixAt(i, m);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.frustumCulled = false;            // three 0.147 bounds an InstancedMesh by its one ball
+  mesh.name = cloud.object;
+  return mesh;
+}
+async function parse(part) {
+  if (typeof part === "string") return parseGlb(part);
+  const group = part.glb ? await parseGlb(part.glb) : new THREE.Group();
+  for (const cloud of part.points) group.add(pointCloud(cloud));
+  return group;
 }
 
 let framed = false;
 function frame() {
+  if (dome) scene.remove(dome);          // the sky is not part of what to frame
   const box = new THREE.Box3().setFromObject(scene);
+  if (dome) scene.add(dome);
   if (box.isEmpty()) return;
   const size = box.getSize(new THREE.Vector3()), centre = box.getCenter(new THREE.Vector3());
   const radius = size.length() / 2;
@@ -462,7 +673,7 @@ function frame() {
   const cam = sun.shadow.camera;
   cam.left = cam.bottom = -radius; cam.right = cam.top = radius;
   cam.near = 0.5; cam.far = radius * 4; cam.updateProjectionMatrix();
-  scene.fog = new THREE.Fog(sky, radius * 1.6, radius * 4);
+  scene.fog = new THREE.Fog(horizon, radius * 1.6, radius * 4);
   if (!framed) { resetView(centre, radius); framed = true; }
 }
 let home = null;

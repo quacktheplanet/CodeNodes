@@ -63,28 +63,84 @@ class BlenderAssets(Assets):
             out["mesh"] = ir.mesh_data(geometry.mesh, matrix if relative else Matrix.Identity(4))
         return out
 
-    def collection(self, name, relative=False):
-        """A collection's objects, in the order Blender instances them (by name)."""
+    def matrix(self):
+        return _flat(self.obj.matrix_world) if self.obj is not None else None
+
+    def collection(self, name, relative=False, separate=False, reset=False):
+        """What Blender's Collection Info gives for a collection, as an instance tree.
+
+        Each item is {name, matrix, mesh} for an object, or {name, matrix, children} for a
+        child collection (or an empty that instances one), whose children are items in the
+        child's own space. The rules follow Blender's node: with Separate Children each direct
+        child, object or collection, is one instance, sorted by name; without it the whole
+        collection is one instance. A child collection stays one piece, as it does in Blender.
+        """
         import bpy
-        from mathutils import Matrix
-        from . import ir
+        from mathutils import Matrix, Vector
         coll = bpy.data.collections.get(name)
         if coll is None:
             return None
-        out = []
-        for obj in sorted(coll.all_objects, key=lambda o: o.name):
-            matrix = obj.matrix_world.copy()
-            if relative and self.obj is not None:
-                matrix = self.obj.matrix_world.inverted() @ matrix
-            entry = {"name": obj.name, "mesh": None,
-                     "matrix": [matrix[r][col] for col in range(4) for r in range(4)]}
-            geometry = self._evaluated(obj).evaluated_geometry()
-            if geometry.curves is not None and len(geometry.curves.curves):
-                entry["unsupported"] = "a curve"
-            elif geometry.mesh is not None and len(geometry.mesh.vertices):
-                entry["mesh"] = ir.mesh_data(geometry.mesh, Matrix.Identity(4))
-            out.append(entry)
-        return out
+        self_inv = (self.obj.matrix_world.inverted() if relative and self.obj is not None
+                    else Matrix.Identity(4))
+        offset = Vector(coll.instance_offset)
+        if separate:
+            items = []
+            for child in coll.children:
+                if reset:
+                    matrix = Matrix.Identity(4)
+                elif relative:
+                    matrix = self_inv @ Matrix.Translation(child.instance_offset)
+                else:
+                    matrix = Matrix.Translation(Vector(child.instance_offset) - offset)
+                items.append(self._collection_item(child, matrix, set()))
+            for obj in coll.objects:
+                if reset:
+                    matrix = Matrix.Identity(4)
+                elif relative:
+                    matrix = self_inv @ obj.matrix_world
+                else:
+                    matrix = Matrix.Translation(-offset) @ obj.matrix_world
+                items.append(self._object_item(obj, matrix, set()))
+            items.sort(key=lambda item: _natural(item["name"]))
+            return items
+        matrix = self_inv @ Matrix.Translation(offset) if relative else Matrix.Identity(4)
+        return [self._collection_item(coll, matrix, set())]
+
+    def _collection_item(self, coll, matrix, seen):
+        """A collection as one instance: its child collections, then its objects (Blender's order)."""
+        from mathutils import Matrix, Vector
+        item = {"name": coll.name, "matrix": _flat(matrix), "children": []}
+        if coll.name in seen:
+            item["unsupported"] = "a collection that instances itself"
+            return item
+        seen = seen | {coll.name}
+        offset = Vector(coll.instance_offset)
+        for child in coll.children:
+            local = Matrix.Translation(Vector(child.instance_offset) - offset)
+            item["children"].append(self._collection_item(child, local, seen))
+        for obj in coll.objects:
+            item["children"].append(self._object_item(obj, Matrix.Translation(-offset) @ obj.matrix_world, seen))
+        return item
+
+    def _object_item(self, obj, matrix, seen):
+        """An object as one instance: its evaluated mesh, or the collection an empty instances."""
+        from mathutils import Matrix, Vector
+        from . import ir
+        if obj.type == "EMPTY":
+            inst = obj.instance_collection if obj.instance_type == "COLLECTION" else None
+            if inst is None:
+                return {"name": obj.name, "matrix": _flat(matrix), "mesh": None}
+            local = matrix @ Matrix.Translation(-Vector(inst.instance_offset))
+            item = self._collection_item(inst, local, seen)
+            item["name"] = obj.name
+            return item
+        entry = {"name": obj.name, "mesh": None, "matrix": _flat(matrix)}
+        geometry = self._evaluated(obj).evaluated_geometry()
+        if geometry.curves is not None and len(geometry.curves.curves):
+            entry["unsupported"] = "a curve"
+        elif geometry.mesh is not None and len(geometry.mesh.vertices):
+            entry["mesh"] = ir.mesh_data(geometry.mesh, Matrix.Identity(4))
+        return entry
 
     def material(self, name):
         import bpy
@@ -282,7 +338,7 @@ def export(target, path, modifier=None, gpu=True, freeze_unsupported=True, runti
             return {"ok": False, "error": reason, "node": exc.node, "node_type": exc.node_type,
                     "missing": coverage(tree)["missing"]}
         mesh, names = realized_mesh(obj)
-        text = frozen(tree.name, mesh, [assets.material(n) for n in names if n], reason)
+        text = frozen(tree.name, mesh, [assets.material(n) for n in names if n], reason, matrix=assets.matrix())
         report.update({"live": False, "reason": reason, "node": exc.node,
                        "node_type": exc.node_type, "gpu": {"available": False, "reason": "the tree is frozen"},
                        "missing": coverage(tree)["missing"],
@@ -304,3 +360,15 @@ def write_page(path, module, title="Nodes to Code", three=THREE_URL):
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
     return path
+
+
+def _flat(matrix):
+    """A 4x4 matrix as 16 floats, column by column (the order three.js and the runtime use)."""
+    return [matrix[r][c] for c in range(4) for r in range(4)]
+
+
+def _natural(name):
+    """Blender's natural, case-blind name order (BLI_strcasecmp_natural): 'Tree 2' before 'Tree 10'."""
+    import re
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part.lower())
+            for part in re.split(r"(\d+)", name) if part]

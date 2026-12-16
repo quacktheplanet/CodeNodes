@@ -16,12 +16,22 @@
 //   const shapes = cn.colliders(terrain);                // collision shapes (see codenodes_game.js)
 //   scene.add(cn.colliderHelper(THREE, shapes));         // ...and a wireframe to look at them
 //   const big = cn.meshletMesh(THREE, terrain);          // meshlets: big.userData.cull(camera) each frame
+//   cn.place(THREE, land, terrain);                      // where the object stood in Blender
 //
 // Blender is Z up and three.js is Y up, so everything here turns the geometry by default
 // (yUp: false keeps Blender's axes).
 
 import * as gn from "./codenodes_gn.js";
 import * as game from "./codenodes_game.js";
+
+// Put a three.js object where the exported object stood in Blender (module.matrix): its
+// location, rotation and scale, turned Y-up. A module exported without an object leaves it be.
+export function place(THREE, thing, module, options = {}) {
+  if (!module || !module.matrix) return thing;
+  const m = new THREE.Matrix4().fromArray(options.yUp === false ? module.matrix : game.turnMatrix(module.matrix));
+  m.decompose(thing.position, thing.quaternion, thing.scale);
+  return thing;
+}
 
 const tris = (source, params, options) => {
   const geometry = source && typeof source.build === 'function' ? source.build(params || {}) : source;
@@ -104,6 +114,8 @@ export function patchMaterial(material, gpu, uniforms, options = {}) {
 // Lighting uses flat shading (normals from the surface itself), since the moved vertices
 // never come back to JavaScript. A tree with code nodes moves with time: call
 // setTime(seconds) each frame (or setTime(seconds, frame)); options.colors shows their colour.
+// The geometry's bounds are the base mesh's, turned Y-up and grown by options.boundsMargin
+// (metres; default a quarter of its size), since the shader moves the vertices after.
 export function gpuMesh(THREE, module, params = {}, options = {}) {
   const gpu = module.gpu;
   if (!gpu) throw new Error(`CodeNodes: "${module.name}" has no GPU form; use mesh() instead`);
@@ -117,6 +129,15 @@ export function gpuMesh(THREE, module, params = {}, options = {}) {
     const idx = [], fo = g.faceOffsets, cv = g.cornerVerts;
     for (let f = 0; f < g.nFaces; f++) for (let k = fo[f] + 2; k < fo[f + 1]; k++) idx.push(cv[fo[f]], cv[k - 1], cv[k]);
     out.setIndex(idx);
+    // bounds as drawn: turned Y-up like the shader turns the vertices, and with room for how far
+    // the shader moves them (options.boundsMargin, in metres; default a quarter of the size)
+    out.computeBoundingBox();
+    const b = out.boundingBox, yUp = options.yUp !== false;
+    const box = yUp ? new THREE.Box3(new THREE.Vector3(b.min.x, b.min.z, -b.max.y), new THREE.Vector3(b.max.x, b.max.z, -b.min.y)) : b.clone();
+    const size = box.getSize(new THREE.Vector3()).length();
+    box.expandByScalar(options.boundsMargin ?? size * 0.25);
+    out.boundingBox = box;
+    out.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
     return out;
   };
   const clock = {};

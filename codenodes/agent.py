@@ -204,7 +204,17 @@ def scene():
     return {"ok": True, "frame": s.frame_current, "range": [s.frame_start, s.frame_end],
             "fps": round(s.render.fps / (s.render.fps_base or 1.0), 3),
             "engine": s.render.engine, "camera": s.camera.name if s.camera else None,
-            "resolution": [s.render.resolution_x, s.render.resolution_y], "objects": objects}
+            "resolution": [s.render.resolution_x, s.render.resolution_y], "objects": objects,
+            "collections": _collections(s)}
+
+
+def _collections(s):
+    """Every collection: its objects, the collections inside it, and whether it is in the scene
+    (one taken out to scatter from isn't, so its originals don't render)."""
+    in_scene = {c.name for c in s.collection.children_recursive}
+    return [{"name": c.name, "objects": [o.name for o in c.objects],
+             "children": [child.name for child in c.children], "in_scene": c.name in in_scene}
+            for c in bpy.data.collections]
 
 
 def frame(number):
@@ -212,11 +222,22 @@ def frame(number):
     return {"ok": True, "frame": bpy.context.scene.frame_current}
 
 
-def look_at(target, distance=None, azimuth=35.0, elevation=22.0, lens=50.0):
-    """Point the camera at an object (or the origin) from a sensible angle.
+def _bounds(obj):
+    """World-space corners of what an object draws (what its modifiers made, if any)."""
+    if any(m.type == 'NODES' for m in obj.modifiers):
+        info = measure(obj)                  # already in world space
+        centre, half = Vector(info["centre"]), Vector(info["size"]) / 2.0
+        return [centre - half, centre + half]
+    return [obj.matrix_world @ Vector(c) for c in obj.bound_box]
 
-    `distance` defaults to whatever frames the object. Angles are degrees:
-    azimuth swings around it, elevation lifts above it.
+
+def look_at(target, distance=None, azimuth=35.0, elevation=22.0, lens=50.0):
+    """Point the camera at something from a sensible angle.
+
+    target: an object's name; a list of names (frames them all); a point [x, y, z]; or None
+    for the origin. `distance` defaults to whatever frames it. Angles are degrees, around
+    the target: azimuth 0 puts the camera at -Y looking along +Y, 90 at +X, 180 at +Y,
+    -90 at -X; elevation lifts it above.
     """
     s = bpy.context.scene
     # Anything moved or rotated a moment ago still has a stale matrix_world until the
@@ -227,18 +248,26 @@ def look_at(target, distance=None, azimuth=35.0, elevation=22.0, lens=50.0):
         cam = bpy.data.objects.new("Camera", bpy.data.cameras.new("Camera"))
         s.collection.objects.link(cam)
         s.camera = cam
-    obj = bpy.data.objects.get(target) if isinstance(target, str) else None
-    if isinstance(target, str) and obj is None:
-        return {"ok": False, "error": f"no object named '{target}'"}
-    if obj is not None and any(m.type == 'NODES' for m in obj.modifiers):
-        # frame what the modifiers made; a curve object's own box is just its curve
-        info = measure(obj)                  # already in world space
-        centre = Vector(info["centre"])
-        radius = (Vector(info["size"]).length / 2.0) or 1.0
-    elif obj is not None:
-        corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
-        centre = sum(corners, Vector((0, 0, 0))) / 8.0
-        radius = max((c - centre).length for c in corners) or 1.0
+    point = None
+    if isinstance(target, (list, tuple)) and len(target) == 3 and all(
+            isinstance(v, (int, float)) for v in target):
+        point, names = Vector(target), []
+    elif isinstance(target, (list, tuple)):
+        names = list(target)
+    elif isinstance(target, str):
+        names = [target]
+    else:
+        names = []
+    missing = [n for n in names if n not in bpy.data.objects]
+    if missing:
+        return {"ok": False, "error": f"no object named {', '.join(repr(n) for n in missing)}"}
+    if names:
+        corners = [c for n in names for c in _bounds(bpy.data.objects[n])]
+        low = Vector([min(c[i] for c in corners) for i in range(3)])
+        high = Vector([max(c[i] for c in corners) for i in range(3)])
+        centre, radius = (low + high) / 2.0, ((high - low).length / 2.0) or 1.0
+    elif point is not None:
+        centre, radius = point, 2.0
     else:
         centre, radius = Vector((0, 0, 0)), 2.0
     cam.data.lens = lens
@@ -254,12 +283,109 @@ def look_at(target, distance=None, azimuth=35.0, elevation=22.0, lens=50.0):
     direction = centre - cam.location
     cam.rotation_euler = direction.to_track_quat('-Z', 'Y').to_euler()
     return {"ok": True, "camera": cam.name, "distance": round(distance, 3),
-            "target": target if isinstance(target, str) else "origin"}
+            "target": target if names else ([round(v, 3) for v in centre] if point is not None else "origin"),
+            "location": [round(v, 3) for v in cam.location]}
 
 
-def light(style="studio", strength=1.0):
-    """A lighting setup that photographs well. Renders come out black without one. Replaces
-    the lights it made before; lights of the scene's own stay, and the answer names them."""
+LIGHT_STYLES = ("studio", "dark", "flat", "outdoor", "dusk")
+_SKY_NODES = ("CN Sky Direction", "CN Sky Split", "CN Sky Height", "CN Sky Ramp")
+
+
+def _colour(value, what):
+    try:
+        rgb = [float(c) for c in value][:3]
+    except (TypeError, ValueError):
+        rgb = []
+    if len(rgb) != 3:
+        raise ValueError(f"{what} should be [r, g, b] with each 0-1")
+    return rgb
+
+
+def _sky_gradient(world, ground, horizon, zenith):
+    """A world that fades from ground colour below the horizon, through the horizon colour,
+    to the zenith colour overhead. Made of nodes named "CN Sky …", so the next call replaces it."""
+    nodes, links = world.node_tree.nodes, world.node_tree.links
+    _clear_sky(world)
+    bg = nodes.get("Background")
+    coords = nodes.new("ShaderNodeTexCoord")
+    split = nodes.new("ShaderNodeSeparateXYZ")
+    height = nodes.new("ShaderNodeMapRange")       # direction z, -1..1, to 0..1
+    ramp = nodes.new("ShaderNodeValToRGB")
+    for node, name in zip((coords, split, height, ramp), _SKY_NODES):
+        node.name = node.label = name
+    height.inputs["From Min"].default_value, height.inputs["From Max"].default_value = -1.0, 1.0
+    stops = ramp.color_ramp.elements
+    stops[0].position, stops[0].color = 0.0, (*ground, 1)
+    stops[1].position, stops[1].color = 0.72, (*zenith, 1)
+    for position, colour in ((0.497, ground), (0.5, horizon)):
+        stop = stops.new(position)
+        stop.color = (*colour, 1)
+    links.new(coords.outputs["Generated"], split.inputs[0])
+    links.new(split.outputs["Z"], height.inputs["Value"])
+    links.new(height.outputs["Result"], ramp.inputs["Fac"])
+    links.new(ramp.outputs["Color"], bg.inputs[0])
+
+
+def _clear_sky(world):
+    nodes = world.node_tree.nodes
+    for name in _SKY_NODES:
+        node = nodes.get(name)
+        if node is not None:
+            nodes.remove(node)
+
+
+def sky_colours(world):
+    """The sky light() made: {"zenith", "horizon", "ground", "strength"}, or None if the
+    world is something else (an image, say)."""
+    if world is None or not world.use_nodes or world.node_tree is None:
+        return None
+    nodes = world.node_tree.nodes
+    bg = nodes.get("Background")
+    if bg is None:
+        return None
+    strength = float(bg.inputs[1].default_value)
+    ramp = nodes.get("CN Sky Ramp")
+    if ramp is not None and bg.inputs[0].is_linked:
+        stops = sorted(ramp.color_ramp.elements, key=lambda e: e.position)
+        return {"ground": list(stops[0].color[:3]), "horizon": list(stops[-2].color[:3]),
+                "zenith": list(stops[-1].color[:3]), "strength": strength}
+    if bg.inputs[0].is_linked:
+        return None
+    colour = list(bg.inputs[0].default_value[:3])
+    return {"ground": colour, "horizon": colour, "zenith": colour, "strength": strength}
+
+
+def light(style="studio", strength=1.0, sun_elevation=None, sun_azimuth=None, sky=None,
+          horizon=None):
+    """A lighting setup that photographs well. Renders come out black without one.
+
+    style: studio (three soft area lights), dark (night: a near-black sky and one small cool
+    key), flat (even grey), outdoor (afternoon sun, pale sky) or dusk (a low orange sun under
+    a sky that fades from orange at the horizon to deep blue overhead).
+
+    sun_elevation / sun_azimuth, in degrees, put the sun where you want it: elevation above
+    the horizon (0 sunset, 90 noon); azimuth is the compass direction it shines FROM, with
+    0 = +Y (north), 90 = +X (east), 180 = -Y (south, behind a camera that looks along +Y).
+    With studio, dark or flat they add a sun (dark: a faint cool moon).
+    sky / horizon: [r, g, b] for the sky overhead and at the horizon; either one makes the
+    world a gradient between them.
+
+    Each call replaces the lights earlier light() calls made (their names start with "CN "),
+    a CN Sun you moved included: give sun_elevation and sun_azimuth instead. Lights the scene
+    had of its own stay, and the answer names them.
+    """
+    if style not in LIGHT_STYLES:
+        return {"ok": False, "error": "style must be " + ", ".join(f"'{x}'" for x in LIGHT_STYLES[:-1])
+                                      + f" or '{LIGHT_STYLES[-1]}'"}
+    try:
+        strength = float(strength)
+        sky = _colour(sky, "sky") if sky is not None else None
+        horizon = _colour(horizon, "horizon") if horizon is not None else None
+        sun_elevation = float(sun_elevation) if sun_elevation is not None else None
+        sun_azimuth = float(sun_azimuth) if sun_azimuth is not None else None
+    except (TypeError, ValueError) as exc:
+        return {"ok": False, "error": str(exc) if "should be" in str(exc)
+                else "strength, sun_elevation and sun_azimuth are numbers"}
     s = bpy.context.scene
     for obj in [o for o in s.objects if o.type == 'LIGHT' and o.name.startswith("CN ")]:
         bpy.data.objects.remove(obj, do_unlink=True)
@@ -268,6 +394,13 @@ def light(style="studio", strength=1.0):
         world = s.world = bpy.data.worlds.new("World")
     world.use_nodes = True
     bg = world.node_tree.nodes.get("Background")
+    if bg is None:
+        bg = world.node_tree.nodes.new("ShaderNodeBackground")
+        bg.name = "Background"
+        out = next((n for n in world.node_tree.nodes if n.type == 'OUTPUT_WORLD'), None) \
+            or world.node_tree.nodes.new("ShaderNodeOutputWorld")
+        world.node_tree.links.new(bg.outputs[0], out.inputs["Surface"])
+    _clear_sky(world)
 
     def add(name, kind, location, energy, size=5.0, colour=(1, 1, 1)):
         data = bpy.data.lights.new(f"CN {name}", kind)
@@ -281,34 +414,68 @@ def light(style="studio", strength=1.0):
         obj.rotation_euler = (-Vector(location)).to_track_quat('-Z', 'Y').to_euler()
         return obj
 
+    def add_sun(energy, colour, elevation, azimuth, angle=1.5):
+        sun = bpy.data.lights.new("CN Sun", 'SUN')
+        sun.energy = energy * strength
+        sun.angle = math.radians(angle)
+        sun.color = colour
+        obj = bpy.data.objects.new("CN Sun", sun)
+        s.collection.objects.link(obj)
+        el, az = math.radians(elevation), math.radians(azimuth)
+        towards = Vector((math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), math.sin(el)))
+        obj.rotation_euler = towards.to_track_quat('Z', 'Y').to_euler()
+        return {"elevation": round(elevation, 2), "azimuth": round(azimuth % 360, 2)}
+
+    # the style's own sky: (ground, horizon, zenith), and its sun, if it has one
+    sun = None
     if style == "studio":
-        bg.inputs[0].default_value = (0.05, 0.05, 0.06, 1)
-        bg.inputs[1].default_value = 1.0
+        ground = horizon_c = zenith = (0.05, 0.05, 0.06)
         add("Key", 'AREA', (4, -5, 4), 900)
         add("Fill", 'AREA', (-5, -3, 1.5), 250, size=6, colour=(0.8, 0.86, 1.0))
         add("Rim", 'AREA', (0, 5, 3.5), 500, colour=(1.0, 0.92, 0.85))
+        extra_sun = (4.0, (1.0, 0.95, 0.88))
     elif style == "dark":
         # night: a near-black sky and one small cool key, so shapes read and the rest falls away
-        bg.inputs[0].default_value = (0.004, 0.004, 0.012, 1)
-        bg.inputs[1].default_value = 1.0
+        ground = horizon_c = zenith = (0.004, 0.004, 0.012)
         add("Key", 'AREA', (4, -4, 3), 300, size=1.5, colour=(0.8, 0.88, 1.0))
+        extra_sun = (0.25, (0.7, 0.8, 1.0))        # a moon
     elif style == "flat":
-        bg.inputs[0].default_value = (0.5, 0.5, 0.52, 1)
-        bg.inputs[1].default_value = 1.0
+        ground = horizon_c = zenith = (0.5, 0.5, 0.52)
+        extra_sun = (4.0, (1.0, 0.95, 0.88))
     elif style == "outdoor":
         # a low afternoon sun and a pale sky: long shadows read terrain and height well
-        bg.inputs[0].default_value = (0.42, 0.56, 0.78, 1)
-        bg.inputs[1].default_value = 0.9
-        sun = bpy.data.lights.new("CN Sun", 'SUN')
-        sun.energy = 4.0 * strength
-        sun.angle = math.radians(1.5)
-        sun.color = (1.0, 0.93, 0.84)
-        obj = bpy.data.objects.new("CN Sun", sun)
-        s.collection.objects.link(obj)
-        obj.rotation_euler = (math.radians(52), 0.0, math.radians(-38))
+        ground = horizon_c = zenith = (0.42 * 0.9, 0.56 * 0.9, 0.78 * 0.9)
+        sun = (4.0, (1.0, 0.93, 0.84), 38.0, 218.0)
+    else:  # dusk
+        ground, horizon_c, zenith = (0.1, 0.06, 0.05), (0.95, 0.42, 0.16), (0.06, 0.06, 0.2)
+        sun = (2.5, (1.0, 0.5, 0.22), 4.0, 250.0, 3.0)
+    if sun is None and (sun_elevation is not None or sun_azimuth is not None):
+        sun = (*extra_sun, 30.0, 218.0)
+    sun_info = None
+    if sun is not None:
+        energy, colour, elevation, azimuth = sun[:4]
+        sun_info = add_sun(energy, colour, sun_elevation if sun_elevation is not None else elevation,
+                           sun_azimuth if sun_azimuth is not None else azimuth, *sun[4:])
+    if sky is not None or horizon is not None:
+        uniform = tuple(ground) == tuple(horizon_c) == tuple(zenith)
+        zenith = sky or zenith
+        if horizon is not None:
+            horizon_c = horizon
+        elif uniform:
+            horizon_c = [min(1.0, c * 1.6 + 0.08) for c in zenith]  # a sky colour alone: lighter at the horizon
+        if uniform:
+            ground = [c * 0.3 for c in horizon_c]
+    bg.inputs[1].default_value = 1.0
+    if len(set(map(tuple, (ground, horizon_c, zenith)))) == 1:
+        bg.inputs[0].default_value = (*zenith, 1)
     else:
-        return {"ok": False, "error": "style must be 'studio', 'dark', 'flat' or 'outdoor'"}
-    out = {"ok": True, "style": style}
+        _sky_gradient(world, ground, horizon_c, zenith)
+    out = {"ok": True, "style": style, "lights": sorted(o.name for o in s.objects
+                                                        if o.type == 'LIGHT' and o.name.startswith("CN "))}
+    if sun_info:
+        out["sun"] = sun_info
+    out["sky"] = {k: [round(c, 3) for c in v] for k, v in
+                  (("zenith", zenith), ("horizon", horizon_c), ("ground", ground))}
     others = [o.name for o in s.objects if o.type == 'LIGHT' and not o.name.startswith("CN ")]
     if others:
         out["other_lights"] = others
@@ -424,7 +591,78 @@ def material(name, color=(0.8, 0.8, 0.8), roughness=0.5, metallic=0.0, emission=
             else:
                 target.data.materials.append(mat)
             assigned.append(target.name)
-    return {"ok": True, "material": mat.name, "on": assigned}
+    out = {"ok": True, "material": mat.name, "on": assigned}
+    notes, warnings = [], []
+    for obj_name in objects or []:
+        _material_shows(bpy.data.objects[obj_name], mat, notes, warnings)
+    if notes:
+        out["notes"] = notes
+    if warnings:
+        out["warnings"] = warnings
+    return out
+
+
+def _evaluated_materials(obj):
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    depsgraph.update()
+    geometry = obj.evaluated_get(depsgraph).evaluated_geometry()
+    names = set()
+    mesh = geometry.mesh
+    if mesh is not None and len(mesh.polygons):
+        # the materials faces really use: a mesh can list one that no face points at
+        import numpy as np
+        index = np.zeros(len(mesh.polygons), np.int32)
+        mesh.polygons.foreach_get("material_index", index)
+        slots = list(mesh.materials)
+        for i in np.unique(index):
+            if 0 <= i < len(slots) and slots[i]:
+                names.add(slots[i].original.name)
+    if geometry.pointcloud is not None:
+        names |= {m.original.name for m in geometry.pointcloud.materials if m}
+    return names, geometry
+
+
+def _material_shows(obj, mat, notes, warnings):
+    """Geometry Nodes can paint over the object's own material (a Set Material after a code node,
+    say). Make the asked-for material the one that shows, or say why it can't."""
+    if not any(m.type == 'NODES' and m.node_group for m in obj.modifiers):
+        return
+    names, geometry = _evaluated_materials(obj)
+    if mat.name in names or not names:
+        return                            # it shows (no materials from the nodes: the slot does)
+    if len(names) > 1:
+        warnings.append(f"'{obj.name}' is drawn with {', '.join(sorted(names))}, which its Geometry Nodes "
+                        "choose: set those through its inputs (nodes_use values) rather than here")
+        return
+    for mod in [m for m in obj.modifiers if m.type == 'NODES' and m.node_group]:
+        tree = mod.node_group
+        setters = [n for n in tree.nodes if n.bl_idname == "GeometryNodeSetMaterial"
+                   and not n.inputs["Material"].is_linked]
+        for node in setters:
+            node.inputs["Material"].default_value = mat
+        if setters:
+            notes.append(f"'{obj.name}': its nodes set the material themselves, so "
+                         f"{', '.join(repr(n.name) for n in setters)} in '{tree.name}' now set '{mat.name}'")
+            continue
+        out = next((n for n in tree.nodes if n.bl_idname == "NodeGroupOutput" and n.is_active_output), None)
+        geo_in = next((i for i in out.inputs if i.type == 'GEOMETRY' and i.is_linked), None) if out else None
+        if geo_in is None:
+            continue
+        link = geo_in.links[0]
+        setter = tree.nodes.new("GeometryNodeSetMaterial")
+        setter.name = setter.label = "CN Material"
+        setter.location = (out.location.x - 200, out.location.y - 160)
+        setter.inputs["Material"].default_value = mat
+        source = link.from_socket
+        tree.links.remove(link)
+        tree.links.new(source, setter.inputs["Geometry"])
+        tree.links.new(setter.outputs["Geometry"], geo_in)
+        notes.append(f"'{obj.name}': its nodes made their own materials, so a Set Material "
+                     f"('CN Material') now goes last in '{tree.name}'")
+    names, _ = _evaluated_materials(obj)
+    if mat.name not in names:
+        warnings.append(f"'{obj.name}' still shows {', '.join(sorted(names))}: its Geometry Nodes choose "
+                        "the material (a linked Set Material, say); change it there with nodes_edit")
 
 
 def render(path=None, samples=48, width=800, engine='CYCLES', denoise=True, aspect=0.66):
@@ -809,6 +1047,7 @@ def nodes_use(capability, object=None, values=None, name=None, refresh=False):
         mod = obj.modifiers.new(tree.name.replace("CN ", ""), 'NODES')
         mod.node_group = tree
     problems = _set_modifier_inputs(obj, mod, values)
+    warnings += _empty_materials(obj, mod)
     result = {"ok": not problems, "object": obj.name, "group": tree.name, "modifier": mod.name,
               "warnings": warnings}
     if problems:
@@ -818,6 +1057,29 @@ def nodes_use(capability, object=None, values=None, name=None, refresh=False):
     except Exception as exc:
         result["made"] = {"error": f"{type(exc).__name__}: {exc}"}
     return result
+
+
+def _empty_materials(obj, mod):
+    """A terrain's empty Cliff Material would leave steep ground without a material (white): it
+    follows Material until it is given one of its own."""
+    values = mod_inputs.of(mod)
+    slots = [(item.name, item.identifier) for item in mod.node_group.interface.items_tree
+             if item.item_type == 'SOCKET' and item.in_out == 'INPUT'
+             and item.socket_type == 'NodeSocketMaterial']
+    chosen = {name: values.get(ident) for name, ident in slots}
+    given = [m for m in chosen.values() if m is not None]
+    if not given:
+        return []
+    out = []
+    for name, ident in slots:
+        if chosen[name] is not None:
+            continue
+        if name == "Cliff Material" and chosen.get("Material") is not None:
+            values[ident] = chosen["Material"]
+            obj.update_tag()
+            out.append(f"Cliff Material was empty, so steep ground would render white: it uses "
+                       f"'{chosen['Material'].name}' too for now; give it a rock material for cliffs")
+    return out
 
 
 def _plain(v):
@@ -854,6 +1116,15 @@ def code_node(kind="mesh", code=None, template=None, name=None, object=None, val
     if kind not in kinds:
         return {"ok": False, "error": f"kind must be one of {', '.join(kinds)}"}
     obj = bpy.data.objects.get(object) if object else None
+    renamed = None
+    if obj is None and name and name in bpy.data.objects:
+        same = bpy.data.objects[name]
+        if any(gn_link.source_of(n.node_tree) is not None
+               and gn_link.source_of(n.node_tree).codenodes.kind == kinds[kind]
+               for _t, n in gn_link.host_code_nodes(same)):
+            obj, object = same, name      # the same name again (a retry, say): update that object
+        else:
+            renamed = name
     found = gn_link.host_code_nodes(obj) if obj is not None else []
     if obj is not None and not found:
         return {"ok": False, "error": f"'{object}' has no code node. Leave object out to make a new "
@@ -883,7 +1154,7 @@ def code_node(kind="mesh", code=None, template=None, name=None, object=None, val
             obj.name = wanted
         src = gn_link.source_of(node.node_tree)
         gn_link.sync()
-        live.rebuild(src)
+        err = live.rebuild(src) or err or ""
     real = next((l.to_node for l in tree.links if l.from_node == node and l.to_node.type == 'GROUP'
                  and gn_link.is_make_real(l.to_node.node_tree)), None)
     if real is None:                             # after a chain of stages it follows the last of them
@@ -961,10 +1232,16 @@ def code_node(kind="mesh", code=None, template=None, name=None, object=None, val
                           "Geometry node after it, to get real geometry")
     if "⚠" in (s.stats or ""):                 # a shape's checks: a part that floats free, a cut that cuts nothing
         result["warning"] = s.stats.split("⚠", 1)[1].strip()
+    if renamed:
+        notes.append(f"an object called '{renamed}' that isn't this kind of code node exists already, "
+                     f"so this one is '{obj.name}'")
     if notes:
         result["note"] = "; ".join(notes + ([result["note"]] if result.get("note") else []))
     if err or problems:
         result["error"] = "; ".join([e for e in (err,) if e] + problems)
+        if not found:
+            result["error"] += (f" (the object '{obj.name}' is made all the same: call again with "
+                                f"name='{obj.name}' to fix its code, or remove it)")
     return result
 
 
@@ -1126,18 +1403,25 @@ def curve(name, points=None, cyclic=False, smooth=True, splines=None):
 
 
 def web_page(path, sliders=None, objects=None, static=None, overrides=None, title="Level",
-             subtitle=""):
+             subtitle="", lighting=None):
     """Write the scene as a self-contained interactive web page (three.js), with sliders
     for modifier inputs: [{"object", "input", "values": [...], "label"?, "unit"?}].
 
     Every slider position is built here first; objects a slider changes indirectly are
     found and baked with it. static lists objects to export once regardless;
     overrides sets inputs only for the export (a lower terrain resolution, say).
+
+    The page lights the scene the way it is lit here: its sun, its other lamps and the sky
+    light() made (a gradient included); the answer's "lighting" says what it used. lighting
+    changes that for the page only: {"sun": {"elevation", "azimuth", "color", "strength"}
+    or null for none, "sky", "horizon", "ground": [r, g, b], "ambient": number}.
+    Point clouds come along as small spheres.
     """
     from . import web
     try:
         return web.export_page(path, objects=objects, sliders=sliders or [], static=static or [],
-                               overrides=overrides, title=title, subtitle=subtitle)
+                               overrides=overrides, title=title, subtitle=subtitle,
+                               lighting_override=lighting)
     except web.WebError as exc:
         return {"ok": False, "error": str(exc)}
     except Exception as exc:
@@ -1215,10 +1499,13 @@ def web_live(path, object):
     if not path.endswith(".html"):
         path = os.path.join(path, "index.html")
     webgl.export_bundles(bundles, path)
-    return {"ok": True, "path": path, "bytes": os.path.getsize(path),
+    runtime = os.path.join(os.path.dirname(path), webgl.RUNTIME_NAME)
+    return {"ok": True, "path": path, "bytes": os.path.getsize(path), "runtime": runtime,
+            "files": [path, runtime],
             "nodes": [{"name": b.get("name"), "kind": b.get("kind"),
                        "sliders": [s.get("label") or s.get("name") for s in b.get("sliders", [])]} for b in bundles],
-            "serve": "serve the folder (python -m http.server) and open the page; it needs WebGL2"}
+            "serve": f"the page imports {webgl.RUNTIME_NAME}, written beside it: keep the two together, "
+                     "serve the folder (python -m http.server) and open the page; it needs WebGL2"}
 
 
 def nodes_to_code(path, object=None, group=None, modifier=None, gpu=True, page=True, title=None):
@@ -1446,11 +1733,39 @@ def code(name):
 
 
 def remove(name, delete_cache=False):
+    """Remove an object. One that code_node made takes its hidden code objects ("CN · …") and
+    the node groups only it used along."""
     obj = bpy.data.objects.get(name)
     if obj is None:
         return {"ok": False, "error": f"no object named '{name}'"}
     if delete_cache:
         cache.detach(obj, remove_files=True, name=name)
+    sources = _code_sources(obj)
+    groups = [m.node_group for m in obj.modifiers if m.type == 'NODES' and m.node_group is not None]
     particles.forget(name)
     bpy.data.objects.remove(obj, do_unlink=True)
-    return {"ok": True, "removed": name}
+    out = {"ok": True, "removed": name}
+    also = []
+    for src in sources:
+        # a code object another object's nodes still run stays
+        if any(src in _code_sources(o) for o in bpy.data.objects if o != src):
+            continue
+        also.append(src.name)
+        particles.forget(src.name)
+        bpy.data.objects.remove(src, do_unlink=True)
+
+    # node groups nothing uses any more (Blender would drop them on save anyway), inner ones too
+    pending, seen = list(groups), set()
+    while pending:
+        tree = pending.pop()
+        if tree is None or tree.name in seen or tree.library is not None:
+            continue
+        seen.add(tree.name)
+        if tree.users > (1 if tree.use_fake_user else 0) or tree.use_fake_user:
+            continue
+        pending += [n.node_tree for n in tree.nodes if n.type == 'GROUP' and n.node_tree is not None]
+        also.append(f"node group '{tree.name}'")
+        bpy.data.node_groups.remove(tree)
+    if also:
+        out["also_removed"] = also
+    return out
