@@ -21,9 +21,13 @@
 - The install check expected more than 100 faces from a lamp shade that is correctly one ring of
   48, and stopped there. It now runs to the end (35 checks).
 
-## Unreleased: Code Shapes 0.10
+## Unreleased: Code Shapes 0.12
 
-- The copy of Code Shapes is updated from 0.1.0 to 0.10.0.
+- The copy of Code Shapes is updated from 0.1.0 to 0.12.0.
+- **Web pages build every bevel.** A page written by `web.shape_page` now picks edges by `cap`
+  and by names given with `as`, which it used to leave off. Square corners come out round, a
+  rim's bevel follows it round bends with true mitres, and inside corners are filled before
+  outside ones are cut. The add-on's own bevels in Blender are unchanged.
 - **`distance()` is faster.** It walks a search tree instead of checking every triangle, with
   the same numbers to the last digit: 10,000 points against 7,568 triangles took 2.1 s and now
   take 0.26 s. Web pages gain more (6.4 s to 0.3 s on a similar case).

@@ -1,17 +1,17 @@
 {
- "commit": "5f1f637a97001feb0ff68f6c09c66a4a269e1193",
+ "commit": "406815cb35371c6bd4553cba037babb6f79f1d30",
  "files": {
   "codenodes/shapes/LICENSE": "5bb82e230d07cbffa38b4ee791040c9c7185b042a7737a8826cc4cfbb5bd0661",
-  "codenodes/shapes/__init__.py": "973e08821bc20357b21efc2e0e3c0650258ec2ac69b74dc7bccfe579973b207d",
+  "codenodes/shapes/__init__.py": "34af4d975da7e3c752d81685cfdbd7c0335d202756932668e8309e4b1db76686",
   "codenodes/shapes/__main__.py": "b056c3b6250221fe638a2fd8c0660836e44e247e34e1c1f3842aa7377db12a55",
-  "codenodes/shapes/bevel.py": "8dded9f0b9a68f937b01cabd93839fc7127edaa6f2edb1367bdc987ea31ccd80",
-  "codenodes/shapes/csg.py": "846317ebeaeec13bd9dbfc35e0ac857d5ce4e2d436ba2e86095ccc5442104203",
+  "codenodes/shapes/bevel.py": "7018ed2a0405fb1b8ddb263fd130cd304d0c285328048cc180ec6febbdfa46cc",
+  "codenodes/shapes/csg.py": "ab68e5a1c7c193c8e5dcf53c90a345758156531e66b88bdf698982624504aeef",
   "codenodes/shapes/export.py": "4a3791cbb6b67457e5e9fd6e00307d8c36befdfa578f7d81a2697dfdbee9c4a7",
   "codenodes/shapes/expr.py": "7b530ae98a5b4fa346abe86fbdaee856b2e78f7948401d4605a1d7dfe4bc19a6",
   "codenodes/shapes/language.py": "bec3702a4523e1aaa20b0b168e401d5fcd2fc0c400feb6a0e8ab8e786a22842a",
   "codenodes/shapes/page.py": "959301f7044dbc6e9365d8dfcb9426193749f35374beffb9241beb2197478fa9",
   "codenodes/shapes/report.py": "4c35650bb3d1fd72daa532ad63c3c59abce9dde7a0735f77777473cfa91739c1",
-  "codenodes/shapes/shapes.js": "d6bbb6558449949d62914896f27b37606c2e8a75d9a86e53bf2a19926491f8fe",
+  "codenodes/shapes/shapes.js": "6df2eb374328765b4f165bbfbb47c9a5532c0f7f5cca72f46ab4e1291420e062",
   "codenodes/shapes/solids.py": "4b77c1cb6ec2041e5491ac7e5d0f463f7b7d38a2ce9aa9a9f939703607c38fae",
   "examples/shapes/cloth.shape": "e7ca69d87fe702075fb4586e00dcbdc8d60c4c9ecee666fe57b12f06aa832255",
   "examples/shapes/column.shape": "5ede7f463297a4a32e493667f9b5c8fb816e5c9db4c37e8275b1683da0231a3e",
@@ -24,8 +24,8 @@
   "examples/shapes/pot.shape": "ffe33e226d6e2313f7a396783d7f660b24e7cffa474540687179a425f4bf3a76",
   "examples/shapes/stone.shape": "cba9dbc27ea24da538acacde7624b02cb46f0ba357752ead7070c7d9cd8909ad",
   "examples/shapes/vase.shape": "9ce296b24ab45d5b53ce8d976490b2bbb4cd366783733761bfba93496df95474",
-  "skills/codenodes/reference/shape-language.md": "44152c0f2abff8142b9d64ef0674c6399f5cbc1f0ac2dd529e1b61f9f725ed8b"
+  "skills/codenodes/reference/shape-language.md": "71e617f6a52730e031889aa255ccdbfdc1dca759fd427f23ebbe04ec106f25aa"
  },
  "from": "https://github.com/quacktheplanet/CodeShapes",
- "version": "0.10.0"
+ "version": "0.12.0"
 }
