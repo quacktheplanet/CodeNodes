@@ -1,11 +1,11 @@
 {
- "commit": "28bbd090ee096c4cf37f1b286085fb835f1687a8",
+ "commit": "9702ed1b61f43069ad4deb69bdd993dc4990834b",
  "files": {
   "codenodes/shapes/LICENSE": "5bb82e230d07cbffa38b4ee791040c9c7185b042a7737a8826cc4cfbb5bd0661",
-  "codenodes/shapes/__init__.py": "31bb62cbdc56b3f37f2bc1551ca4a02f893e4326cd14b6d611b8ee2ea6659107",
-  "codenodes/shapes/__main__.py": "f7816c6ee679af40d9bcb3c60a4a7fc32631a8bcad9b877cdbda66c864f2d111",
+  "codenodes/shapes/__init__.py": "52d9e5d369a5abc8f5a447f9d4426684da380de803d6328962f3a48aebe09b37",
+  "codenodes/shapes/__main__.py": "6dc30aa412774341dd8f68beb20d1efb6ef92d36c0d3fa17f3ccf399d9a56627",
   "codenodes/shapes/csg.py": "1b2748315d093ff97a36fa7f0b1d77cce239be57fc05184c481624d6a5208368",
-  "codenodes/shapes/export.py": "617e0a0417ac1e3051b9e75356ed6c5b79898fe7fe61d7288e1483a411dad25f",
+  "codenodes/shapes/export.py": "9da06179de08bf1c810f85de26a653c78fe1a3fb70605a870d69e2dce5769571",
   "codenodes/shapes/expr.py": "7b530ae98a5b4fa346abe86fbdaee856b2e78f7948401d4605a1d7dfe4bc19a6",
   "codenodes/shapes/language.py": "1e1a1603b2ff7d46b91e11b6cb9483f2e2e4de5045b167a7ad08fb0d10ab5909",
   "codenodes/shapes/page.py": "a2260cb7465238284b7d6139d76643ac55df2b7fc2999ed486d26a8d9da91f02",
@@ -22,8 +22,8 @@
   "examples/shapes/pot.shape": "ffe33e226d6e2313f7a396783d7f660b24e7cffa474540687179a425f4bf3a76",
   "examples/shapes/stone.shape": "9f7359007306dc2e5568a238b11c5e32706b8452ab82ba238246cc7fb276c5f9",
   "examples/shapes/vase.shape": "9ce296b24ab45d5b53ce8d976490b2bbb4cd366783733761bfba93496df95474",
-  "skills/codenodes/reference/shape-language.md": "4ae820b3c7d480942e6be204dd03af76a8ee202cdec4e7ae590135d6ed5d4e90"
+  "skills/codenodes/reference/shape-language.md": "cd2fa8984a9b4fd146db818171de4a1a3147823eb697b79a5af474c03db88933"
  },
  "from": "https://github.com/quacktheplanet/CodeShapes",
- "version": "0.4.0"
+ "version": "0.5.0"
 }

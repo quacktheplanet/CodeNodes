@@ -217,6 +217,207 @@ def _true_scale(points, uvs, tris):
     return math.sqrt(float(fit[0])), math.sqrt(float(fit[1]))
 
 
+def _edge_error(points, flat, tris):
+    """(sum of squared differences between drawn and real edge lengths, sum of squared real
+    lengths): their ratio's square root is the stretch."""
+    a, b = tris[:, [0, 1, 2]].reshape(-1), tris[:, [1, 2, 0]].reshape(-1)
+    real = np.linalg.norm(points[b] - points[a], axis=1)
+    drawn = np.linalg.norm(flat[b] - flat[a], axis=1)
+    return float(((drawn - real) ** 2).sum()), float((real ** 2).sum())
+
+
+def _eased(points, uvs, tris, along, gores, bins=24):
+    """A round surface laid out the way a globe's skin is printed. Its UVs run around it one
+    way and along it the other (`along` says which), and how wide it is changes as you go
+    along: a ball is widest at its middle, a vase at its belly. So each row is drawn at its
+    real width, at its real distance along, and the surface is cut into `gores` strips that
+    each stay close to their own middle line. Returns [(triangle rows, vertices, their
+    triangles, flat UVs)], or None if the surface isn't laid out that way."""
+    al, ar = uvs[:, along], uvs[:, 1 - along]
+    a, b = tris[:, [0, 1, 2]].reshape(-1), tris[:, [1, 2, 0]].reshape(-1)
+    d_al, d_ar = np.abs(al[b] - al[a]), np.abs(ar[b] - ar[a])
+    real = np.linalg.norm(points[b] - points[a], axis=1)
+    lo, hi = float(al.min()), float(al.max())
+    if hi - lo < 1e-9 or float(np.ptp(ar)) < 1e-9:
+        return None
+    middle = (al[a] + al[b]) / 2
+    slot = np.minimum(((middle - lo) / (hi - lo) * bins).astype(int), bins - 1)
+    centres = lo + (np.arange(bins) + 0.5) * (hi - lo) / bins
+
+    def per_slot(pick, ratio):
+        got = np.full(bins, np.nan)
+        for k in range(bins):
+            mine = pick & (slot == k)
+            if mine.any():
+                got[k] = np.median(ratio[mine])
+        known = np.isfinite(got)
+        return np.interp(centres, centres[known], got[known]) if known.sum() >= 2 else None
+
+    around = (d_ar > 3 * d_al) & (d_ar > 1e-12)
+    across = (d_al > 3 * d_ar) & (d_al > 1e-12)
+    width = per_slot(around, real / np.where(around, d_ar, 1.0))       # metres per unit around, by row
+    pace = per_slot(across, real / np.where(across, d_al, 1.0))        # metres per unit along, by row
+    if width is None or pace is None:
+        return None
+    edges = lo + np.arange(bins + 1) * (hi - lo) / bins
+    gone = np.concatenate([[0.0], np.cumsum(pace * (hi - lo) / bins)])
+    y = np.interp(al, edges, gone)
+    w = np.interp(al, centres, width)
+    start, span = float(ar.min()), float(np.ptp(ar))
+    where = ar[tris].mean(axis=1)
+    which = np.minimum(((where - start) / span * gores).astype(int), gores - 1)
+    out = []
+    for g in range(gores):
+        rows = np.nonzero(which == g)[0]
+        if not len(rows):
+            continue
+        verts, local = np.unique(tris[rows], return_inverse=True)
+        centre = start + (g + 0.5) * span / gores
+        flat = np.stack([(ar[verts] - centre) * w[verts], y[verts]], axis=1)
+        out.append((rows, verts, local.reshape(-1, 3), flat))
+    return out
+
+
+def _signed_areas(flat, tris):
+    a, b, c = flat[tris[:, 0]], flat[tris[:, 1]], flat[tris[:, 2]]
+    return (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+
+
+def _overlaps_itself(flat, tris, across=128):
+    """Does any part of this layout lie on top of another part of it? Every triangle is drawn
+    onto a grid; a square inside two of them is an overlap."""
+    lo = flat.min(axis=0)
+    px = (flat - lo) / (float((flat.max(axis=0) - lo).max()) or 1.0) * across
+    grid = np.zeros((across + 1, across + 1), np.int32)
+    for t in tris:
+        a, b, c = px[t]
+        low = np.floor(np.minimum(np.minimum(a, b), c)).astype(int)
+        high = np.ceil(np.maximum(np.maximum(a, b), c)).astype(int) + 1
+        ys, xs = np.mgrid[low[1]:high[1], low[0]:high[0]]
+        qx, qy = xs + 0.5, ys + 0.5
+        e0 = (b[0] - a[0]) * (qy - a[1]) - (b[1] - a[1]) * (qx - a[0])
+        e1 = (c[0] - b[0]) * (qy - b[1]) - (c[1] - b[1]) * (qx - b[0])
+        e2 = (a[0] - c[0]) * (qy - c[1]) - (a[1] - c[1]) * (qx - c[0])
+        m = 1e-6
+        inside = ((e0 > m) & (e1 > m) & (e2 > m)) | ((e0 < -m) & (e1 < -m) & (e2 < -m))
+        grid[low[1]:high[1], low[0]:high[0]][inside[:grid.shape[0] - low[1], :grid.shape[1] - low[0]]] += 1
+    return bool((grid > 1).any())
+
+
+def _relaxed(points, flat, tris, rounds=400):
+    """The layout eased so its edges come closer to their real lengths: each round, every
+    vertex moves to where its neighbours, each holding its edge at its real length, would on
+    average put it. Returns None if that would fold the layout over itself."""
+    pairs = np.unique(np.sort(np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), axis=1), axis=0)
+    i, j = pairs[:, 0], pairs[:, 1]
+    real = np.linalg.norm(points[i] - points[j], axis=1)[:, None]
+    degree = np.bincount(np.concatenate([i, j]), minlength=len(flat)).astype(float)[:, None]
+    if (degree == 0).any():
+        return None
+    x = flat.astype(np.float64).copy()
+    for _ in range(rounds):
+        d = x[i] - x[j]
+        reach = d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-15) * real
+        pull = np.zeros_like(x)
+        np.add.at(pull, i, x[j] + reach)
+        np.add.at(pull, j, x[i] - reach)
+        x = pull / degree
+    before, after = _signed_areas(flat, tris), _signed_areas(x, tris)
+    scale = float(np.abs(before).max()) or 1.0
+    if ((np.sign(before) != np.sign(after)) & (np.abs(before) > 1e-9 * scale)).any():
+        return None
+    return x
+
+
+def _by_direction(points, tris):
+    """A surface that won't lie flat in one piece, cut by which way it faces: every triangle
+    goes with the axis its normal is nearest to (six directions), joined pieces of those are
+    each seen straight on, and then eased. [(triangle rows, vertices, their triangles, flat)]."""
+    p = points[tris]
+    normal = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    axis = np.abs(normal).argmax(axis=1)
+    facing = axis * 2 + (normal[np.arange(len(tris)), axis] < 0)
+    piece = _charts(tris, facing)                    # joined across edges, within one direction
+    # A few triangles on their own (a step in a slope) go with a neighbour, if they face its way.
+    size = np.bincount(piece)
+    beside = {}
+    for t, tri in enumerate(tris):
+        for c in range(3):
+            a, b = int(tri[c]), int(tri[(c + 1) % 3])
+            beside.setdefault((min(a, b), max(a, b)), []).append(t)
+    for pair in beside.values():
+        for t, other in ((pair[0], pair[-1]), (pair[-1], pair[0])):
+            if size[piece[t]] < SMALL_PIECE <= size[piece[other]]:
+                way = int(facing[other])
+                if normal[t, way // 2] * (-1 if way % 2 else 1) > 0:
+                    facing[t] = way
+    piece = _charts(tris, facing)
+    out = []
+    for k in range(int(piece.max()) + 1):
+        rows = np.nonzero(piece == k)[0]
+        verts, local = np.unique(tris[rows], return_inverse=True)
+        local = local.reshape(-1, 3)
+        keep = [c for c in range(3) if c != int(facing[rows[0]]) // 2]
+        flat = points[verts][:, keep]
+        better = _relaxed(points[verts], flat, local)
+        if better is not None and not _overlaps_itself(better, local):
+            flat = better
+        elif _overlaps_itself(flat, local):
+            return None
+        out.append((rows, verts, local, flat))
+    return out
+
+
+EASE_ABOVE = 0.05          # a chart stretched more than this is laid out as a round surface
+EASE_TO = 0.03             # ...cut into as few strips as bring it under this
+GORES = (1, 2, 3, 4, 6, 8, 12)
+MOST_PIECES = 48           # cutting by facing is given up if it would make more pieces than this
+SMALL_PIECE = 8            # ...and pieces with fewer triangles than this join a neighbour
+
+
+def _lay_out(points, uvs, tris):
+    """One chart, flat: [(triangle rows, vertices, their triangles, flat UVs in metres)]. Most
+    charts are one piece, their UVs scaled to their real proportions. One that still stretches
+    (it is round) is eased; see `_eased`."""
+    everything = (np.arange(len(tris)), np.arange(len(points)), tris)
+    scale = _true_scale(points, uvs, tris)
+    if not scale:
+        return [everything + (_flat(points),)]
+    plain = uvs * scale
+    error, weight = _edge_error(points, plain, tris)
+    best, least = [everything + (plain,)], math.sqrt(error / weight) if weight else 0.0
+    if least <= EASE_ABOVE:
+        return best
+    for gores in GORES:
+        for along in (0, 1):
+            pieces = _eased(points, uvs, tris, along, gores)
+            if not pieces:
+                continue
+            error = sum(_edge_error(points[v], f, t)[0] for _r, v, t, f in pieces)
+            stretch = math.sqrt(error / weight)
+            if stretch < least - 1e-9:
+                best, least = pieces, stretch
+        if least <= EASE_TO:
+            break
+    if least > EASE_TO:                              # still stretched: ease each piece's edges
+        eased = []
+        for rows, verts, sub, flat in best:
+            better = _relaxed(points[verts], flat, sub)
+            if better is not None and _overlaps_itself(better, sub):
+                better = None
+            eased.append((rows, verts, sub, flat if better is None else better))
+        error = sum(_edge_error(points[v], f, t)[0] for _r, v, t, f in eased)
+        if math.sqrt(error / weight) < least:
+            best, least = eased, math.sqrt(error / weight)
+    if least > EASE_ABOVE:                           # it won't lie flat in these pieces: cut by facing
+        cut = _by_direction(points, tris)
+        if cut and len(cut) <= MOST_PIECES:
+            error = sum(_edge_error(points[v], f, t)[0] for _r, v, t, f in cut)
+            if math.sqrt(error / weight) < least:
+                best = cut
+    return best
+
+
 def _flat(points):
     """UVs for a chart that has none: its points laid flat on its own best plane, in metres."""
     centred = points - points.mean(axis=0)
@@ -267,17 +468,12 @@ def atlas(points, uvs, tris, owner, margin=0.01):
         mine = np.nonzero(chart == c)[0]
         used, local = np.unique(tris[mine], return_inverse=True)
         local = local.reshape(-1, 3)
-        p, uv = points[used], uvs[used]
-        scale = _true_scale(p, uv, local)
-        flat = uv * scale if scale else _flat(p)
-        a, b = local[:, [0, 1, 2]].reshape(-1), local[:, [1, 2, 0]].reshape(-1)
-        real = np.linalg.norm(p[b] - p[a], axis=1)
-        drawn = np.linalg.norm(flat[b] - flat[a], axis=1)
-        error += float(((drawn - real) ** 2).sum())
-        weight += float((real ** 2).sum())
-        if np.ptp(flat[:, 1]) > np.ptp(flat[:, 0]):             # lay every chart on its side
-            flat = flat[:, ::-1]
-        pieces.append((mine, used, local, flat - flat.min(axis=0)))
+        for rows, verts, sub, flat in _lay_out(points[used], uvs[used], local):
+            e, w = _edge_error(points[used][verts], flat, sub)
+            error, weight = error + e, weight + w
+            if np.ptp(flat[:, 1]) > np.ptp(flat[:, 0]):         # lay every piece on its side
+                flat = flat[:, ::-1]
+            pieces.append((mine[rows], used[verts], sub, flat - flat.min(axis=0)))
     span = math.sqrt(sum(float(np.prod(f.max(axis=0))) for _m, _p, _l, f in pieces)) or 1.0
     cut = []                                      # a strip longer than the square is cut into lengths
     for mine, came, local, flat in pieces:
@@ -354,22 +550,9 @@ def _height(mesh, who, points):
     return total
 
 
-def bake_normal_map(mesh, size=1024, spread=4):
-    """A tangent-space normal map, (size, size, 3) uint8, of what a light mesh (built with
-    displace="map") is too coarse to show of its `displace` commands. The mesh's vertices are
-    already displaced, so the outline is right; the map makes up the difference between the
-    mesh's own shading and the surface the code means. It is drawn in the mesh's `atlas()`
-    layout, for the tangents `tangents()` gives, which is what `gltf_bytes` writes.
-    `spread` texels of each chart's edge colour are painted past the edge, so filtering
-    doesn't pull in the background."""
-    if mesh._parts is None or not any(p.detail for p in mesh._parts):
-        raise ExprError("nothing to bake: build the mesh with displace=\"map\" from a shape that has a `displace`")
-    size = int(size)
-    if not 16 <= size <= 8192:
-        raise ExprError("a normal map is between 16 and 8192 texels across")
-    points, uvs, tris, owner, info = mesh.atlas()
-    normals = smooth_normals(points, tris)
-    tangent = tangents(points, uvs, tris, normals)
+def _texels(uvs, tris, size):
+    """Which texels of a size x size picture each triangle covers: (rows, cols, triangle,
+    weights (n, 3, 1)), the weights being how much of each corner the texel's centre is."""
     rows, cols, which, weights = [], [], [], []
     px = np.stack([uvs[:, 0] * size, (1.0 - uvs[:, 1]) * size], axis=1)
     for k, t in enumerate(tris):
@@ -389,12 +572,121 @@ def bake_normal_map(mesh, size=1024, spread=4):
             rows.append(ys[inside]); cols.append(xs[inside])
             which.append(np.full(int(inside.sum()), k))
             weights.append(np.stack([w0[inside], w1[inside], w2[inside]], axis=1))
+    if not rows:
+        return np.zeros(0, int), np.zeros(0, int), np.zeros(0, int), np.zeros((0, 3, 1))
+    return np.concatenate(rows), np.concatenate(cols), np.concatenate(which), np.concatenate(weights)[:, :, None]
+
+
+def _spread(image, done, texels):
+    """Paint each chart's edge colour `texels` further out, so filtering doesn't pull in the
+    background."""
+    for _ in range(int(texels)):
+        grown, painted = image.copy(), done.copy()
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+            src = np.roll(done, (dy, dx), axis=(0, 1))
+            if dy == 1: src[0, :] = False
+            if dy == -1: src[-1, :] = False
+            if dx == 1: src[:, 0] = False
+            if dx == -1: src[:, -1] = False
+            take = src & ~painted
+            grown[take] = np.roll(image, (dy, dx), axis=(0, 1))[take]
+            painted |= take
+        image, done = grown, painted
+    return image
+
+
+def bake_occlusion(mesh, size=256, rays=32, reach=None, spread=4):
+    """An ambient occlusion map, (size, size, 3) uint8 grey, in the mesh's `atlas()` layout:
+    how open each point of the surface is to its surroundings, white for fully open. From each
+    texel, `rays` rays go out over the half of space the surface faces; the share that reach
+    `reach` metres (a fifth of the shape's size unless given) without meeting the shape is
+    the value. Corners, holes and the places where parts meet come out darker."""
+    size, rays = int(size), int(rays)
+    if not 16 <= size <= 4096 or not 4 <= rays <= 512:
+        raise ExprError("an occlusion map is 16 to 4096 texels across, from 4 to 512 rays a texel")
+    points, uvs, tris, _owner, _info = mesh.atlas()
+    extent = float(np.linalg.norm(np.ptp(points, axis=0))) or 1.0
+    reach = float(reach) if reach else 0.2 * extent
+    rows, cols, which, weights = _texels(uvs, tris, size)
+    image = np.full((size, size, 3), 255, np.uint8)
+    done = np.zeros((size, size), bool)
+    if not len(rows):
+        return image
+    corners = points[tris]
+    a, e1, e2 = corners[:, 0], corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
+    face = np.cross(e1, e2)
+    face /= np.maximum(np.linalg.norm(face, axis=1, keepdims=True), 1e-30)
+    origin = (corners[which] * weights).sum(axis=1) + face[which] * (1e-4 * extent)
+    n = (smooth_normals(points, tris)[which] * weights).sum(axis=1)
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
+    t = np.cross(n, np.where(np.abs(n[:, :1]) < 0.9, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))
+    t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-30)
+    b = np.cross(n, t)
+    # the same spread of directions for every texel (more of them near the normal, so each
+    # counts the same), turned by a different angle at each texel so no pattern shows
+    k = np.arange(rays) + 0.5
+    radius, angle = np.sqrt(k / rays), k * math.pi * (3.0 - math.sqrt(5.0))
+    turn = ((rows * 73856093) ^ (cols * 19349663)) % 1024 / 1024.0 * 2 * math.pi
+    ang = angle[None, :] + turn[:, None]
+    dx, dy, dz = radius * np.cos(ang), radius * np.sin(ang), np.sqrt(1.0 - radius ** 2)[None, :]
+    direction = dx[..., None] * t[:, None, :] + dy[..., None] * b[:, None, :] + dz[..., None] * n[:, None, :]
+    # only the triangles within reach of a texel can shade it: sort the texels into boxes
+    low = points.min(axis=0)
+    cell = reach / 3.0
+    box = np.floor((origin - low) / cell).astype(int)
+    tri_low, tri_high = corners.min(axis=1), corners.max(axis=1)
+    blocked = np.zeros((len(origin), rays), bool)
+    keys, inverse = np.unique(box, axis=0, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    for key_index, key in enumerate(keys):
+        texels = np.nonzero(inverse == key_index)[0]
+        lo_box, hi_box = low + key * cell - reach, low + (key + 1) * cell + reach
+        near = np.nonzero(np.all(tri_high >= lo_box, axis=1) & np.all(tri_low <= hi_box, axis=1))[0]
+        if not len(near):
+            continue
+        A, E1, E2 = a[near].astype(np.float32), e1[near].astype(np.float32), e2[near].astype(np.float32)
+        step = max(1, int(2_000_000 // (rays * len(near))))
+        for start in range(0, len(texels), step):
+            pick = texels[start:start + step]
+            D = direction[pick].astype(np.float32)[:, :, None, :]            # (n, rays, 1, 3)
+            O = origin[pick].astype(np.float32)[:, None, None, :]
+            P = np.cross(D, E2[None, None])
+            det = (E1[None, None] * P).sum(axis=-1)
+            inv = 1.0 / np.where(np.abs(det) > 1e-12, det, 1.0)
+            T = O - A[None, None]
+            u = (T * P).sum(axis=-1) * inv
+            Q = np.cross(T, E1[None, None])
+            v = (D * Q).sum(axis=-1) * inv
+            far = (E2[None, None] * Q).sum(axis=-1) * inv
+            hit = (np.abs(det) > 1e-12) & (u >= 0) & (v >= 0) & (u + v <= 1) & (far > 0) & (far < reach)
+            blocked[pick] = hit.any(axis=-1)
+    open_share = 1.0 - blocked.mean(axis=1)
+    image[rows, cols] = np.clip(np.round(open_share * 255), 0, 255).astype(np.uint8)[:, None]
+    done[rows, cols] = True
+    return _spread(image, done, spread)
+
+
+def bake_normal_map(mesh, size=1024, spread=4):
+    """A tangent-space normal map, (size, size, 3) uint8, of what a light mesh (built with
+    displace="map") is too coarse to show of its `displace` commands. The mesh's vertices are
+    already displaced, so the outline is right; the map makes up the difference between the
+    mesh's own shading and the surface the code means. It is drawn in the mesh's `atlas()`
+    layout, for the tangents `tangents()` gives, which is what `gltf_bytes` writes.
+    `spread` texels of each chart's edge colour are painted past the edge, so filtering
+    doesn't pull in the background."""
+    if mesh._parts is None or not any(p.detail for p in mesh._parts):
+        raise ExprError("nothing to bake: build the mesh with displace=\"map\" from a shape that has a `displace`")
+    size = int(size)
+    if not 16 <= size <= 8192:
+        raise ExprError("a normal map is between 16 and 8192 texels across")
+    points, uvs, tris, owner, info = mesh.atlas()
+    normals = smooth_normals(points, tris)
+    tangent = tangents(points, uvs, tris, normals)
+    rows, cols, which, weights = _texels(uvs, tris, size)
     image = np.zeros((size, size, 3), np.uint8)
     image[:] = (128, 128, 255)
     done = np.zeros((size, size), bool)
-    if rows:
-        rows, cols, which = np.concatenate(rows), np.concatenate(cols), np.concatenate(which)
-        weights = np.concatenate(weights)[:, :, None]
+    if len(rows):
         unit = lambda v: v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-30)
         n = unit((normals[which] * weights).sum(axis=1))
         t = (tangent[which][:, :, :3] * weights).sum(axis=1)
@@ -424,19 +716,7 @@ def bake_normal_map(mesh, size=1024, spread=4):
         bent = unit(bent)
         image[rows, cols] = np.clip(np.round((bent * 0.5 + 0.5) * 255), 0, 255).astype(np.uint8)
         done[rows, cols] = True
-    for _ in range(int(spread)):                                        # grow each chart by a texel
-        grown, painted = image.copy(), done.copy()
-        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
-            src = np.roll(done, (dy, dx), axis=(0, 1))
-            if dy == 1: src[0, :] = False
-            if dy == -1: src[-1, :] = False
-            if dx == 1: src[:, 0] = False
-            if dx == -1: src[:, -1] = False
-            take = src & ~painted
-            grown[take] = np.roll(image, (dy, dx), axis=(0, 1))[take]
-            painted |= take
-        image, done = grown, painted
-    return image
+    return _spread(image, done, spread)
 
 
 def png_bytes(image):
@@ -453,17 +733,18 @@ def png_bytes(image):
 
 
 def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness=0.0, uv="atlas",
-               normal_map=None):
+               normal_map=None, occlusion_map=None):
     """Binary glTF 2.0 (.glb): one mesh, a primitive and a material per part, with positions,
     normals and UVs. Metres, Y up (glTF's convention; shapes are written Z up). `colors` is
     {part name: (r, g, b)}, linear 0-1; other parts get `color`. `uv` is "atlas" (one layout for
     the whole shape: nothing overlaps, everything at one scale; see `atlas`) or "surface" (each
     surface fills the 0 to 1 square, as the commands made them). `normal_map` is a picture from
-    `bake_normal_map`; it is stored in the file and used by every material."""
+    `bake_normal_map` and `occlusion_map` one from `bake_occlusion`; they are stored in the
+    file and used by every material."""
     if uv not in ("atlas", "surface"):
         raise ExprError(f"uv is 'atlas' or 'surface', not {uv!r}")
-    if normal_map is not None and uv != "atlas":
-        raise ExprError("a normal map is drawn in the atlas layout: leave uv as 'atlas'")
+    if (normal_map is not None or occlusion_map is not None) and uv != "atlas":
+        raise ExprError("baked maps are drawn in the atlas layout: leave uv as 'atlas'")
     points, uvs, tris, owner = mesh.atlas()[:4] if uv == "atlas" else mesh.textured()
     normals = smooth_normals(points, tris)
     tangent = tangents(points, uvs, tris, normals) if normal_map is not None else None
@@ -499,6 +780,8 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness
                                                    "roughnessFactor": float(roughness), "metallicFactor": float(metalness)}})
         if normal_map is not None:
             materials[-1]["normalTexture"] = {"index": 0}
+        if occlusion_map is not None:
+            materials[-1]["occlusionTexture"] = {"index": 0 if normal_map is None else 1}
         texcoord = uvs[source].copy()
         texcoord[:, 1] = 1.0 - texcoord[:, 1]                           # glTF's V runs down the image
         primitives.append({"attributes": {
@@ -515,15 +798,19 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness
                 "nodes": [{"mesh": 0, "name": "shape"}], "meshes": [{"name": "shape", "primitives": primitives}],
                 "materials": materials, "accessors": accessors, "bufferViews": views,
                 "buffers": [{"byteLength": offset}]}
-    if normal_map is not None:
-        picture = png_bytes(normal_map)
-        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(picture)})
-        chunks.append(picture + b"\0" * ((-len(picture)) % 4))
-        offset += len(chunks[-1])
-        document["buffers"][0]["byteLength"] = offset
-        document["images"] = [{"bufferView": len(views) - 1, "mimeType": "image/png", "name": "normal"}]
+    pictures = [(name, image) for name, image in (("normal", normal_map), ("occlusion", occlusion_map))
+                if image is not None]
+    if pictures:
+        document["images"], document["textures"] = [], []
         document["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}]
-        document["textures"] = [{"source": 0, "sampler": 0}]
+        for name, image in pictures:
+            picture = png_bytes(image)
+            views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(picture)})
+            chunks.append(picture + b"\0" * ((-len(picture)) % 4))
+            offset += len(chunks[-1])
+            document["images"].append({"bufferView": len(views) - 1, "mimeType": "image/png", "name": name})
+            document["textures"].append({"source": len(document["images"]) - 1, "sampler": 0})
+        document["buffers"][0]["byteLength"] = offset
     text = json.dumps(document, separators=(",", ":")).encode("utf-8")
     text += b" " * ((-len(text)) % 4)
     binary = b"".join(chunks)
@@ -531,7 +818,7 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness
             + struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
 
 
-def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None):
+def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None, occlusion_map=None):
     """Write the mesh to `path`; the ending picks the format (.obj, .stl or .glb). `scale`
     multiplies every coordinate: 1 for OBJ and 1000 for STL unless given (glTF is always
     metres). `colors` is {part name: (r, g, b)} and `uv` is "atlas" or "surface", both for glTF.
@@ -551,6 +838,6 @@ def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None):
         if scale not in (None, 1, 1.0):
             raise ExprError("glTF is always in metres: leave --scale out")
         with open(path, "wb") as fh:
-            fh.write(gltf_bytes(mesh, colors, uv=uv, normal_map=normal_map))
+            fh.write(gltf_bytes(mesh, colors, uv=uv, normal_map=normal_map, occlusion_map=occlusion_map))
         return "metres"
     raise ExprError(f"don't know how to write '{ending or path}': use .obj, .stl or .glb")
