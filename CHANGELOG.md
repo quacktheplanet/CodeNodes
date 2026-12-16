@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased: Code Shapes 0.6
+## Unreleased: Code Shapes 0.7
 
-- The copy of Code Shapes is updated from 0.1.0 to 0.6.0.
+- The copy of Code Shapes is updated from 0.1.0 to 0.7.0.
+- **New in the language: `color`, `roughness` and `metal`** on a part, each as maths. The add-on
+  and Shape to Nodes accept them and build the same geometry; neither gives the object a
+  material from them yet (the `materials` gap). A glTF export from the standalone package does.
 - **Fixed: UVs at a seam.** The last face of a full turn, or of a closed outline, had UVs that ran
   back across the whole surface, which showed as a smeared strip under a texture. A Code Shape's
   UVs change slightly as a result: a closed outline's sides now share v by their real lengths.

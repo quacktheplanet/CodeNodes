@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import os
 
+import numpy as np
+
 from .expr import ExprError
 from .language import parse
 
@@ -50,6 +52,10 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
         parts = shape.build_parts()
     except ExprError as exc:
         raise PageError(f"the shape does not build: {exc}") from None
+    if not examples:                                # one shape: start with the colours it asks for
+        from . import export
+        said = {p.name: export._look_at(p, "color", np.zeros((1, 3))) for p in parts}
+        colors = {**{k: v[0].tolist() for k, v in said.items() if v is not None}, **(colors or {})}
     cutting = any(p.mode != "add" for p in parts)
     notes = []
     if any(p.bevel for p in parts) or shape.finish_options().get("bevel"):
