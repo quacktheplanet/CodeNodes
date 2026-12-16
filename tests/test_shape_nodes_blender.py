@@ -303,6 +303,58 @@ part arc
 """
 
 
+SIGNED = """
+param bump 0.004 0 0.01
+param reach 0.02 0.004 0.05
+def ball(u, v) = (0.05 * sin(v * pi) * cos(u * tau), 0.05 * sin(v * pi) * sin(u * tau), 0.05 - 0.05 * cos(v * pi))
+part block
+  profile
+    move -0.07, -0.02
+    line 0.02, -0.02
+    line 0.02, 0.03
+    line -0.07, 0.03
+    close
+  extrude 0.06
+part rock
+  surface ball around 32 along 16
+  displace bump * clamp(signed_distance(block) / reach, -1, 1) + 0.0005 * distance(block) / reach
+"""
+
+KEEP_SIZE = """
+param rounds 12 0 60
+param soft 1 0 1
+def ball(u, v) = (0.05 * sin(v * pi) * cos(u * tau), 0.05 * sin(v * pi) * sin(u * tau), -0.05 * cos(v * pi))
+def sheet(u, v) = (0.1 + u * 0.1, v * 0.1, 0.01 * sin(u * tau * 3) * sin(v * pi))
+part rock
+  surface ball around 32 along 16
+  displace 0.006 * noise(x * 200, y * 200, z * 200) - 0.003
+  relax rounds keep size
+part rag
+  surface sheet around 16 along 16
+  relax rounds strength soft * clamp(y / 0.1, 0, 1) keep size
+"""
+
+CLOTH_ON_TWO = """
+param stiff 6 0 60
+param gap 0.001 0 0.01
+def ball(u, v) = (0.029 * sin(v * pi) * cos(u * tau), 0.029 * sin(v * pi) * sin(u * tau), 0.059 + 0.029 * cos(v * pi))
+def sheet(u, v) = (0.3 * (u - 0.5), 0.3 * (v - 0.5), 0.2)
+part table
+  profile
+    move -0.08, -0.08
+    line 0.08, -0.08
+    line 0.08, 0.08
+    line -0.08, 0.08
+    close
+  extrude 0.03
+part ball
+  surface ball around 24 along 12
+part cloth
+  surface sheet around 40 along 40
+  drape onto table, ball rounds stiff gap gap
+"""
+
+
 def arrays(me):
     v = np.empty(len(me.vertices) * 3)
     me.vertices.foreach_get("co", v)
@@ -452,6 +504,12 @@ def run():
     same_mesh("relax", RELAX, [{}, {"rounds": 20, "soft": 1}, {"rounds": 0}])
     same_mesh("drape: a cloth over a ball (Raycast, a Repeat Zone of Blur Attribute)", CLOTH,
               [{}, {"stiff": 0, "gap": 0.0}, {"stiff": 80, "gap": 0.01}])
+    same_mesh("signed distance (Proximity, signed by a Raycast)", SIGNED,
+              [{}, {"bump": 0.01, "reach": 0.004}, {"bump": 0.0}])
+    same_mesh("relax keep size (a Repeat Zone of two Blur Attribute steps)", KEEP_SIZE,
+              [{}, {"rounds": 60, "soft": 0.3}, {"rounds": 0}])
+    same_mesh("drape onto two parts (joined, then Raycast)", CLOTH_ON_TWO,
+              [{}, {"stiff": 0, "gap": 0.0}, {"stiff": 60, "gap": 0.01}])
     same_normals("weighted normals on bevelled parts", BEVELS)
     same_mesh("bevels on parts (vertical, concave, top; width on a slider)", BEVELS,
               [{}, {"w": 0.008}, {"w": 0.001}])
