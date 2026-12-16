@@ -1,15 +1,16 @@
 # Changelog
 
-## Unreleased: Code Shapes 0.4
+## Unreleased: Code Shapes 0.5
 
-- The copy of Code Shapes is updated from 0.1.0 to 0.4.0.
+- The copy of Code Shapes is updated from 0.1.0 to 0.5.0.
 - **Fixed: UVs at a seam.** The last face of a full turn, or of a closed outline, had UVs that ran
   back across the whole surface, which showed as a smeared strip under a texture. A Code Shape's
   UVs change slightly as a result: a closed outline's sides now share v by their real lengths.
 - Code Shapes is now under the MIT licence. Its notice is kept with the copy
   (`codenodes/shapes/LICENSE`). CodeNodes itself stays GPL-3.0-or-later.
 - New in the copy, usable from Python (`codenodes.shapes.export`): glTF export, one UV layout for
-  a whole shape, and normal maps baked from a shape's `displace`. Nothing in the add-on's
+  a whole shape (round surfaces included), and normal and ambient occlusion maps baked from a
+  shape's code. Nothing in the add-on's
   interface uses them yet.
 
 ## Unreleased: Code Shapes becomes its own project; a shorter README

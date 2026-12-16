@@ -190,7 +190,7 @@ dropped (they would only add rings); `profile keep` keeps them.
 > **Status:** `bevel` is part of the language, but today only the Blender host
 > ([CodeNodes](https://github.com/quacktheplanet/CodeNodes)) builds it. The Python package and
 > the live page skip `bevel` lines and say so. Use `round` and `chamfer` in profiles where you
-> can: they are built everywhere. Moving bevels into the kernel is on the [roadmap](https://github.com/quacktheplanet/CodeShapes/blob/28bbd090ee096c4cf37f1b286085fb835f1687a8/docs/roadmap.md).
+> can: they are built everywhere. Moving bevels into the kernel is on the [roadmap](https://github.com/quacktheplanet/CodeShapes/blob/9702ed1b61f43069ad4deb69bdd993dc4990834b/docs/roadmap.md).
 
 `bevel` under `finish` runs after the parts are combined. With no names it rounds every sharp
 edge, as it always has. Names narrow it down (several names must all match):
