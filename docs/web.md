@@ -66,9 +66,12 @@ Two things to know:
 - **The browser and Blender build the same mesh.** The JavaScript build is held to the Python
   one by Code Shapes' own tests: the same vertices and the same faces in the same order. Parts
   that cut other parts are cut by [Manifold](https://github.com/elalish/manifold), loaded from
-  the jsdelivr CDN only when a shape has cuts.
-- **Bevels are left off.** Rounds and chamfers are part of the profiles, so they show. Bevels
-  are built by Blender, so the page skips them and says so.
+  the jsdelivr CDN only when a shape has cuts or bevels.
+- **Bevels are built by the page, not by Blender.** The page cuts and fills them with the
+  boolean engine, as the standalone Code Shapes package does. Along an edge the result is the
+  same; where three bevelled edges meet, Blender makes a small rounded patch and the page shows
+  the three cuts crossing. A bevel picked by `cap` or an `as` name is built in Blender only:
+  the page leaves it off and says which line.
 
 ## Showcases
 

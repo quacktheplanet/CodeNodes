@@ -551,8 +551,8 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
 
     values: slider values to start from (what was tuned in Blender), by name.
     colors: {part name: [r, g, b]} (linear, 0-1); other parts get `color`. Parts that cut
-    another part are cut in the browser by Manifold. Rounds and chamfers are part of the
-    profiles, so they show; bevels are Blender's and are left off, and the page says so.
+    another part are cut in the browser by Manifold, and bevels are built there too (by
+    Code Shapes' own method, so corners differ slightly from Blender's bevel).
     examples: more models to pick from on the page, as [(title, subtitle, source), ...].
     """
     from .shapes import page as shape_page_module

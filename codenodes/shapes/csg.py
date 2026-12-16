@@ -97,7 +97,7 @@ def _part_of_tri(mesh, owner, count):
     return part
 
 
-def _bevelled(result, owner, specs, parts, columns):
+def _bevelled(result, owner, specs, parts, columns, notes=None):
     """`result` with each bevel in `specs` applied, in order. `owner` (original id -> part) is
     added to: a bevel's faces belong to the part whose edge it was. `columns` is how many
     numbers each vertex carries (3: a point; 8: point, UV, and where it was before displacing)."""
@@ -110,8 +110,10 @@ def _bevelled(result, owner, specs, parts, columns):
         points, welded = bevel.weld(props[:, :3], tris)
         try:
             made = bevel.bars(points, welded, _part_of_tri(mesh, owner, len(tris)), spec, parts)
-        except ExprError as exc:
-            raise CsgError(f"line {spec.get('line', '?')}: {exc}") from None
+        except bevel.NotBuiltYet as exc:            # leave this one bevel off, and say so
+            if notes is not None:
+                notes.append(("warn", f"line {spec.get('line', '?')}: {exc}; this bevel is left off"))
+            continue
         cut, fill = [], []
         for k, (bar_points, bar_tris, part, convex) in enumerate(made):
             original = _m3.Manifold.reserve_ids(1)
@@ -158,7 +160,7 @@ def combine(parts, finish=None):
         part = parts[i]
         piece, original = _manifold(part)
         owner[original] = i
-        piece = _bevelled(piece, owner, part.bevels, parts, 3)
+        piece = _bevelled(piece, owner, part.bevels, parts, 3, notes)
         if result is None:
             result = piece
             continue
@@ -173,7 +175,7 @@ def combine(parts, finish=None):
                 notes.append(("warn", f"part '{part.name}' cuts nothing: it removes no material"))
         else:
             result = result ^ piece
-    result = _bevelled(result, owner, finish, parts, 3)
+    result = _bevelled(result, owner, finish, parts, 3, notes)
     mesh = result.to_mesh()
     verts = np.asarray(mesh.vert_properties, np.float32)[:, :3]
     tris = np.asarray(mesh.tri_verts, np.int64).reshape(-1, 3)

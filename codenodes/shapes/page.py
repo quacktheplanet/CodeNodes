@@ -20,7 +20,6 @@ from .expr import ExprError
 from .language import parse
 
 MANIFOLD_JS = "https://cdn.jsdelivr.net/npm/manifold-3d@4.0.0/manifold.js"
-BEVEL_NOTE = "Bevels under `finish` are not shown on this page; rounds and chamfers are."
 
 
 class PageError(ExprError):
@@ -38,8 +37,7 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
     values: slider values to start from, by name.
     colors: {part name: [r, g, b]} (linear, 0-1); other parts get `color`. Parts that cut
     another part (subtract, intersect) are cut in the browser by Manifold (the same engine
-    `csg` uses), loaded from `manifold_url`. Rounds and chamfers are part of the profiles, so
-    they show; bevels picked under `finish` are left off, and the page says so.
+    `csg` uses), loaded from `manifold_url`, and bevels are built there the same way.
     examples: more models to pick from on the page, as [(title, subtitle, source), ...]; each
     must build. The page starts on `source`.
 
@@ -56,10 +54,9 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
         from . import export
         said = {p.name: export._look_at(p, "color", np.zeros((1, 3))) for p in parts}
         colors = {**{k: v[0].tolist() for k, v in said.items() if v is not None}, **(colors or {})}
-    cutting = any(p.mode != "add" for p in parts)
+    cutting = any(p.mode != "add" for p in parts) or any(p.bevel for p in parts) \
+        or bool(shape.finish_options().get("bevels"))
     notes = []
-    if any(p.bevel for p in parts) or shape.finish_options().get("bevel"):
-        notes.append(BEVEL_NOTE)
     data = {"title": title, "subtitle": subtitle, "source": source,
             "params": [{"name": n, "default": min(max(float((values or {}).get(n, d)), lo), hi),
                         "min": lo, "max": hi} for n, d, lo, hi in shape.params],
@@ -282,13 +279,14 @@ function home(centre, radius) {
   controls.target.copy(homeView.target); controls.update();
 }
 // booleans: parts that cut are cut in the browser by Manifold (WebAssembly), the same engine
-// the Python side uses, so the page shows the real model rather than its pieces
+// the Python side uses, so the page shows the real model rather than its pieces. Bevels are
+// cut and filled by the same engine.
 let wasm = null, engine = null;
 function loadEngine() {
   if (engine) return;
   status.hidden = false; status.textContent = "Loading the boolean engine…";
   engine = import(data.manifold).then((m) => m.default()).then((w) => { w.setup(); wasm = w; build(); })
-    .catch((e) => { engineFailed = true; build(); status.textContent = "Cuts not shown: the boolean engine didn't load (" + (e.message || e) + ")"; });
+    .catch((e) => { engineFailed = true; build(); status.textContent = "Cuts and bevels not shown: the boolean engine didn't load (" + (e.message || e) + ")"; });
 }
 function showError(message) {
   // a mistake never clears the model: the last good one stays on screen
@@ -301,10 +299,11 @@ function build() {
   let parts, cut = null;
   try {
     parts = shape.buildParts(values);
-    if (parts.some((p) => p.mode !== "add" && !p.solid.empty)) {
+    const bevels = shape.finishBevels(values);
+    if (bevels.length || parts.some((p) => !p.solid.empty && (p.mode !== "add" || (p.bevel && p.bevel.length)))) {
       if (engineFailed) parts = parts.filter((p) => p.mode === "add");   // show what we can
       else if (!wasm) { loadEngine(); return; }  // builds again as soon as the engine is in
-      else cut = CodeShapes.combine(parts, wasm);
+      else cut = CodeShapes.combine(parts, wasm, bevels);
     }
   } catch (e) { showError(e.message); return; }
   errBox.textContent = "";

@@ -25,6 +25,10 @@ from .expr import ExprError
 NOT_YET = ("cap",)          # needs the solid to remember which command made each face
 
 
+class NotBuiltYet(ExprError):
+    """A way of picking edges that only the Blender host builds so far."""
+
+
 def _unit(v):
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-30)
 
@@ -94,9 +98,9 @@ def pick(edges, names, angle, parts):
         elif name in by_name:
             keep &= np.isin(o1, by_name[name]) | np.isin(o2, by_name[name])
         elif name in NOT_YET:
-            raise ExprError(f"bevel {name}: picking edges by `{name}` is only built in Blender so far")
+            raise NotBuiltYet(f"bevel {name}: picking edges by `{name}` is not built yet")
         else:
-            raise ExprError(f"bevel {name}: picking edges by an `as` name is only built in Blender so far")
+            raise NotBuiltYet(f"bevel {name}: picking edges by an `as` name is not built yet")
     return keep
 
 
