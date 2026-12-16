@@ -4,6 +4,7 @@ a cloud sandbox, a build machine, a terminal.
     blender -b --factory-startup --python tools/blender_host.py           # a Blender download (5.2+ for GPU nodes)
     python tools/blender_host.py                                         # or Blender as a module: pip install bpy
     python tools/blender_host.py -- --open scene.blend --save-on-exit out.blend
+    python tools/blender_host.py -- --addon ../solidsuzanne/addons/vgeo   # another add-on from a folder
 
 It starts with an empty scene (a camera, nothing else) unless a file is opened; --keep-startup
 leaves Blender's cube and lamp in. The `save` tool writes the scene to a .blend at any time.
@@ -82,11 +83,28 @@ else:
     import importlib
     server = importlib.import_module(next(m for m in sys.modules if m.endswith("codenodes")) + ".server")
 
+# ---- other add-ons from folders (--addon path/to/package, as often as needed) ----------------------
+addon_lines = []
+for i, arg in enumerate(argv):
+    if arg != "--addon" or i + 1 >= len(argv):
+        continue
+    folder = os.path.abspath(argv[i + 1].rstrip("/\\"))
+    name = os.path.basename(folder)
+    try:
+        sys.path.insert(0, os.path.dirname(folder))
+        package = __import__(name)
+        package.register()
+        addon_lines.append(f"add-on '{name}' loaded from {folder}")
+    except Exception as exc:
+        addon_lines.append(f"add-on '{name}' from {folder} did not load: {type(exc).__name__}: {exc}")
+
 started = server.start()
 if not started.get("running"):
     print(f"CodeNodes host: the link did not start ({started.get('error')})", flush=True)
     sys.exit(1)
 print(f"CodeNodes host: Blender {bpy.app.version_string}, port {started.get('port')}, {gpu_line}", flush=True)
+for line in addon_lines:
+    print(f"CodeNodes host: {line}", flush=True)
 print("CodeNodes host: ready", flush=True)
 
 while not _stop:

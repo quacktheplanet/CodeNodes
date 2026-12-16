@@ -51,6 +51,13 @@
   at least 100; `.mcp.json` starts the server when the repository is opened as a project, not
   only as a plugin; `tests/test_agent.py` runs with the `bpy` module and skips volumes when
   Blender has no OpenVDB.
+- **New tools `virtualize` and `vgeo_web`: virtualized geometry through Solid Suzanne.** An
+  object's geometry (a code node's, a capability's or a plain mesh) is handed to the VGEO add-on,
+  which builds a cluster-LOD hierarchy and a proxy that streams only the detail the view needs, in
+  the viewport and in renders; `web=` also writes the `.vgeow` file, its WebGPU viewer and a page.
+  Without the add-on the answer says where to get it. `tools/blender_host.py --addon <folder>`
+  loads another add-on from a folder, so a sandbox can use VGEO built from source. New test
+  `tests/test_vgeo.py` (15; skipped without the add-on).
 - **Found by a second assistant run, with the skill held fixed:**
   - **A collection inside another exported apart.** Nodes to Code took every object of a
     collection on its own, so a scatter of trees made of a trunk and a crown put bare trunks and

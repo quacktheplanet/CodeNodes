@@ -51,6 +51,22 @@ you run `call.py` in, not from where the files go: pass absolute paths to keep t
 | GPU code nodes | work with a software GPU, slowly. Keep particle counts and mesh resolutions modest |
 | `make("volume", ...)` | needs the `openvdb` module, which the `bpy` package from pip leaves out |
 
+## Virtualized geometry (VGEO)
+
+`virtualize` needs Solid Suzanne's VGEO add-on and its native library, which is released for
+Windows only but builds on Linux (CMake 3.20+, a C++20 compiler; it fetches meshoptimizer from
+GitHub):
+
+```bash
+git clone https://github.com/quacktheplanet/solidsuzanne ../solidsuzanne
+cmake -S ../solidsuzanne -B ../vgeo-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build ../vgeo-build                       # writes addons/vgeo/bin/vgeo_stream.so
+python tools/blender_host.py -- --addon ../solidsuzanne/addons/vgeo > host.log 2>&1 &
+```
+
+The host's first lines say whether the add-on loaded. Its WebGPU page can't be checked in a
+headless browser without WebGPU: check that the files exist and their sizes, and say so.
+
 ## Check what you exported
 
 - **A module from `nodes_to_code`:** `node -e "import('./out/terrain.js').then(m => console.log(m.live, m.build({}).mesh.nVerts))"`

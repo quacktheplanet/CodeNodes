@@ -42,6 +42,7 @@ blender -b --factory-startup --python tests/test_gn.py                  # Geomet
 blender -b --factory-startup --python tests/test_gn_library.py          # every capability (72)
 blender -b --factory-startup --python tests/test_nodes_to_code.py      # Nodes to Code against Blender, node by node (86; uses Node if it is on the PATH, and Playwright for code nodes)
 blender -b --factory-startup --python tests/test_web.py                 # web pages (21)
+blender -b --factory-startup --python tests/test_vgeo.py                # virtualize, with Solid Suzanne's VGEO add-on (15; SKIPPED without it: set VGEO_ADDON)
 blender -b --factory-startup --python tests/test_factory_blender.py     # buildings in Blender (30)
 blender -b --factory-startup --python tests/test_geonodes_library.py    # geonodes/ without the add-on (15)
 blender -b --factory-startup --python tests/test_shape_nodes_blender.py # Shape to Nodes builds the add-on's mesh (86)

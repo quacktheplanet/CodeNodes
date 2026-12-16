@@ -222,6 +222,32 @@ def save(path: str, overwrite: bool = False) -> dict:
 
 
 @mcp.tool()
+def virtualize(object: str, web: str = "", remove_source: bool = False, cluster_size: int = 128,
+               chunks: int = 0, page: bool = True) -> dict:
+    """Virtualized geometry (Solid Suzanne's VGEO add-on): turn a heavy mesh object into a
+    cluster-LOD hierarchy (a .vgeo file) and a proxy that streams only the detail the view needs,
+    so millions of triangles render in EEVEE and Cycles with their materials.
+
+    object: any mesh object, a code node's or a capability's included (what its modifiers make is
+    what goes in). The original is hidden and kept unless remove_source. web: a folder to also
+    write the web version to (a .vgeow file, a WebGPU viewer and a page). cluster_size: triangles
+    per cluster, 32-256. Needs the VGEO add-on installed (Blender 5.1+); the answer says how to
+    get it when it isn't. Worth it from about a million triangles; below that a plain mesh is fine."""
+    args = {"object": object, "remove_source": remove_source, "cluster_size": cluster_size,
+            "chunks": chunks, "page": page}
+    if web:
+        args["web"] = web
+    return _call("virtualize", **args)
+
+
+@mcp.tool()
+def vgeo_web(object: str, path: str, page: bool = True) -> dict:
+    """Write a VGEO proxy (what virtualize made) for the web: its .vgeow file, the WebGPU viewer
+    and a page, in the folder `path`. Serve the folder to open it."""
+    return _call("vgeo_web", object=object, path=path, page=page)
+
+
+@mcp.tool()
 def web_live(path: str, object: str) -> dict:
     """A page that runs an object's GPU code nodes live in the browser (WebGL2): particle chains,
     GPU Surfaces and mesh chains, with every node's sliders as page controls. It is the same code

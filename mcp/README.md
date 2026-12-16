@@ -68,6 +68,8 @@ The skill's [sandbox reference](../skills/codenodes/reference/sandbox.md) has th
 | `nodes_find`, `nodes_describe`, `nodes_list`, `nodes_read`, `nodes_write`, `nodes_apply`, `nodes_edit`, `nodes_explain`, `nodes_check` | read, build, edit and explain any node tree |
 | `web_page` | the scene as an interactive web page with sliders |
 | `save` | a copy of the scene as a `.blend` file |
+| `virtualize` | a heavy mesh as virtualized geometry (Solid Suzanne's VGEO add-on): streamed levels of detail in Blender, and with `web` a WebGPU page |
+| `vgeo_web` | a VGEO proxy written for the web again: its `.vgeow` file, viewer and page |
 | `web_shape` | a Code Shape as a page that rebuilds it live in the browser, at any slider value |
 | `web_live` | an object's GPU code nodes (particles, surfaces, mesh chains) as a page that runs them live in WebGL2 |
 | `nodes_to_code` | a Geometry Nodes tree as JavaScript that builds the same geometry in a browser or game (three.js page, GPU form, colliders, levels of detail, meshlets) |

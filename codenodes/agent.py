@@ -1457,6 +1457,152 @@ def web_shape(path, object=None, source=None, title=None, subtitle="", colors=No
         return {"ok": False, "error": str(exc)}
 
 
+VGEO_HOME = "https://github.com/quacktheplanet/solidsuzanne"
+
+
+def _vgeo():
+    """Solid Suzanne's VGEO add-on, if it is installed: its package, enabled here if need be."""
+    import sys
+    cls = getattr(bpy.types, "VGEO_OT_virtualize", None)
+    if cls is None:
+        import addon_utils
+        for mod in addon_utils.modules():
+            name = mod.__name__
+            if name == "vgeo" or name.endswith(".vgeo"):
+                try:
+                    addon_utils.enable(name, default_set=True)
+                except Exception:
+                    pass
+                break
+        cls = getattr(bpy.types, "VGEO_OT_virtualize", None)
+    if cls is None:
+        return None
+    name = cls.__module__                 # "vgeo", or "bl_ext.<repository>.vgeo" as an extension
+    while name:
+        mod = sys.modules.get(name)
+        if mod is not None and hasattr(mod, "stream"):
+            return mod
+        name = name.rpartition(".")[0]
+    return sys.modules.get(cls.__module__)
+
+
+def virtualize(object, web=None, remove_source=False, cluster_size=128, chunks=0, page=True):
+    """Hand an object to Solid Suzanne's VGEO add-on: its geometry becomes a cluster-LOD
+    hierarchy (a .vgeo file) and a proxy that streams only the detail the view needs, so a
+    mesh of millions of triangles renders in EEVEE and Cycles with its materials.
+
+    object: any mesh object, a code node's or a capability's included (what its modifiers make
+    is what gets virtualized). The original is hidden and kept (remove_source=True deletes it).
+    web: a folder to also write the web version to (a .vgeow file, its WebGPU viewer and a
+    page). cluster_size: triangles per cluster (32-256); chunks: streaming regions (0 automatic).
+    Needs the VGEO add-on (Blender 5.1+) with its native library for this platform.
+    """
+    obj = bpy.data.objects.get(object) if isinstance(object, str) else None
+    if obj is None:
+        return {"ok": False, "error": f"no object called '{object}'"}
+    if obj.type != 'MESH':
+        return {"ok": False, "error": f"'{obj.name}' is a {obj.type.lower()}; VGEO takes mesh objects"}
+    pkg = _vgeo()
+    if pkg is None:
+        return {"ok": False, "error": "the VGEO add-on (Solid Suzanne) isn't installed in this Blender: "
+                                      f"install it from {VGEO_HOME} and enable it, then call again"}
+    if getattr(obj, "vgeo", None) is not None and obj.vgeo.uid:
+        return {"ok": False, "error": f"'{obj.name}' is already a VGEO proxy; give its source "
+                                      "instead, or write it for the web with vgeo_web"}
+    native = getattr(pkg, "native", None)
+    if native is not None and not native.available():
+        try:
+            native.lib()
+        except RuntimeError as exc:
+            return {"ok": False, "error": f"VGEO's native library can't load here: {exc}. It is built per "
+                                          f"platform; see {VGEO_HOME} for building it"}
+    try:
+        cluster_size, chunks = int(cluster_size), int(chunks)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "cluster_size and chunks are whole numbers"}
+    if not 32 <= cluster_size <= 256:
+        return {"ok": False, "error": "cluster_size is 32 to 256 triangles"}
+    if bpy.context.mode != 'OBJECT':
+        bpy.ops.object.mode_set(mode='OBJECT')
+    layer = bpy.context.view_layer
+    layer.update()
+    if obj.name not in layer.objects:
+        return {"ok": False, "error": f"'{obj.name}' isn't in the scene's view layer"}
+    for other in layer.objects:
+        other.select_set(False)
+    obj.hide_set(False)
+    obj.select_set(True)
+    layer.objects.active = obj
+    source_name = obj.name
+    import time
+    started = time.time()
+    try:
+        with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj]):
+            done = bpy.ops.vgeo.virtualize('EXEC_DEFAULT', remove_source=bool(remove_source),
+                                           max_triangles=cluster_size, target_chunks=max(0, chunks))
+    except RuntimeError as exc:
+        return {"ok": False, "error": f"VGEO couldn't virtualize '{source_name}': {str(exc).strip()}"}
+    if 'FINISHED' not in done:
+        return {"ok": False, "error": f"VGEO didn't virtualize '{source_name}' ({', '.join(done)})"}
+    proxy = layer.objects.active
+    v = proxy.vgeo
+    out = {"ok": True, "object": proxy.name, "source": None if remove_source else source_name,
+           "file": bpy.path.abspath(v.path), "bytes": int(v.file_bytes),
+           "triangles": int(v.source_triangles), "seconds": round(time.time() - started, 2)}
+    try:
+        rt = pkg.stream.runtime_for(proxy)
+        if rt.asset is not None:
+            out["levels"] = len(rt.asset.level_errors())
+    except Exception:
+        pass
+    where = ("in the vgeo folder beside the .blend" if v.path.startswith("//") else
+             "in Blender's user data folder, since the .blend isn't saved yet (save first to keep it beside it)")
+    out["note"] = (f"'{proxy.name}' streams its detail from the .vgeo file as the view moves (renders "
+                   f"included); the file is {where}. "
+                   + ("The original is deleted." if remove_source else
+                      f"'{source_name}' is hidden and kept; VGEO's Restore Source brings it back."))
+    if web:
+        made = _vgeo_web(pkg, proxy, web, page)
+        if not made.get("ok"):
+            out["web_error"] = made["error"]
+        else:
+            out["web"] = made
+    return out
+
+
+def _vgeo_web(pkg, proxy, folder, page=True):
+    import importlib
+    folder = bpy.path.abspath(folder)
+    try:
+        webexport = importlib.import_module(pkg.__name__ + ".webexport")
+        made = webexport.export(proxy, folder, bool(page))
+    except (RuntimeError, OSError) as exc:
+        return {"ok": False, "error": f"the web export failed: {exc}"}
+    files = [os.path.join(folder, f) for f in made["files"]]
+    out = {"ok": True, "folder": folder, "asset": os.path.join(folder, made["asset"]),
+           "bytes": int(made["bytes"]), "files": files}
+    if page:
+        out["page"] = next((f for f in files if f.endswith(".html")), None)
+        out["serve"] = ("serve the folder (python -m http.server) and open the page: the viewer needs "
+                        "WebGPU (Chrome or Edge, recent Safari or Firefox) and fetches the finer levels "
+                        "as the view needs them")
+    return out
+
+
+def vgeo_web(object, path, page=True):
+    """Write a VGEO proxy (what virtualize made) for the web again: the .vgeow file, its WebGPU
+    viewer and a page, in the folder `path`."""
+    obj = bpy.data.objects.get(object) if isinstance(object, str) else None
+    if obj is None:
+        return {"ok": False, "error": f"no object called '{object}'"}
+    pkg = _vgeo()
+    if pkg is None:
+        return {"ok": False, "error": f"the VGEO add-on (Solid Suzanne) isn't installed: see {VGEO_HOME}"}
+    if not getattr(obj, "vgeo", None) or not obj.vgeo.uid:
+        return {"ok": False, "error": f"'{obj.name}' isn't a VGEO proxy: virtualize it first"}
+    return _vgeo_web(pkg, obj, path, page)
+
+
 def save(path, overwrite=False):
     """Save a copy of the scene as a .blend, to open or hand over later. The file that is open
     stays the open file. An existing file is only replaced with overwrite=True."""

@@ -183,6 +183,7 @@ Read `nodes_help()` first. The rules that matter:
 | a Code Shape that rebuilds in the browser | `web_shape` | a page that carries the shape language |
 | GPU code nodes running in the browser (particles, surfaces, mesh chains) | `web_live` | a WebGL2 page that runs the nodes' own code, with their sliders |
 | a Geometry Nodes tree as code for their own three.js page or game | `nodes_to_code` | a JavaScript module, its runtime and a page |
+| a very heavy mesh (millions of triangles) that should render in Blender and stream on the web | `virtualize` | a VGEO proxy with streamed levels of detail, and with `web=` a WebGPU page (`vgeo_web` writes it again later) |
 
 `nodes_to_code` is experimental. Its answer says `live: true` when the whole tree became code,
 or `live: false` when it had to freeze the mesh, with the node that stopped it. Terrain and
@@ -193,6 +194,14 @@ in through a tree input can be replaced when building. The files also give colli
 several levels, levels of detail and optional meshlets. GPU deform code nodes (and their stages)
 export live, their GLSL included; GPU Surfaces and Particles freeze, so use `web_live` for those. Read [reference/nodes-to-code.md](reference/nodes-to-code.md) before using it or
 writing code against what it exports.
+
+**Virtualized geometry** comes from Solid Suzanne's VGEO add-on, a separate install (Blender 5.1+).
+`virtualize(object)` turns what an object makes (a code node, a capability, a plain mesh) into a
+cluster-LOD hierarchy saved as a `.vgeo` file, and puts a proxy in its place that streams only
+the detail the view needs, in the viewport and in renders. The original is hidden and kept.
+Use it from about a million triangles; below that a plain mesh is simpler. Save the .blend before
+it, so the `.vgeo` file goes in a `vgeo` folder beside the .blend. Without the add-on the answer
+says where to get it. In a sandbox, see [reference/sandbox.md](reference/sandbox.md).
 
 ## Good habits
 
