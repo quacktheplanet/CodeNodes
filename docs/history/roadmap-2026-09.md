@@ -1,4 +1,8 @@
-# CodeNodes roadmap
+# CodeNodes roadmap, September 2026 (kept for the record)
+
+> **This page is history.** It describes the project as it stood on 27 September 2026, including
+> branches that have long since merged. The current roadmap is [ROADMAP.md](../../ROADMAP.md).
+> It is kept because its lessons-learned and decision notes are still useful.
 
 Last updated 2026-09-27. Anything marked **checked** was run on this machine in Blender 5.0.1 and
 5.1.2 (NVIDIA RTX A4500). Everything else is research or plan.
@@ -327,7 +331,7 @@ open in shape.
 plan in `docs/MODELING_RESEARCH.md`). The aim: *"make me a floor plan for a factory floor, given
 some specs"* becomes the building, the rooms and the equipment inside, checked.
 
-![the example factory](factory_demo.jpg)
+![the example factory](../factory_demo.jpg)
 
 Done, phases 0–7, in `codenodes/factory/`, all tested on 5.0.1 and 5.1.2:
 - **Spec** (`spec.py`): site, spaces (16 types) with areas, SLP closeness A E I O U X, material

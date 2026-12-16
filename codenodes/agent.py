@@ -23,7 +23,7 @@ import bpy
 from mathutils import Vector
 
 from . import api, cache, mod_inputs, particles, sdf_code, shapes, volume
-from .sdf_code import SdfCodeError
+from .sdf_code import CODE_ERRORS
 
 KINDS = ("mesh", "shape", "particles", "volume")
 
@@ -111,7 +111,7 @@ def make(kind, code, name=None, **options):
         return api.code_to_volume(code, name=name or "CodeVolume", **options)
     except TypeError as exc:
         return {"ok": False, "error": f"bad option: {exc}"}
-    except SdfCodeError as exc:
+    except CODE_ERRORS as exc:
         return {"ok": False, "error": str(exc)}
 
 

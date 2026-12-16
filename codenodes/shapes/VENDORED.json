@@ -1,0 +1,28 @@
+{
+ "commit": "32c8e1a53e489c5b312d6833b5723457a9a74a7b",
+ "files": {
+  "codenodes/shapes/__init__.py": "34593c9991632496a0830db77f3225d6be0e637cbb3e63df16966096766329ae",
+  "codenodes/shapes/__main__.py": "57348f6b3c8f6640b4a7ed13a93a939cb55bbd989f1cf06874e826c4126ac92e",
+  "codenodes/shapes/csg.py": "85a71691a970d34f8f11a7404495a9988a590920f4c27db54addcf8941e271c2",
+  "codenodes/shapes/export.py": "c9e6eabdcfa1b5394e77729513b2584776645672fa13b10bf2a7beb1249a9886",
+  "codenodes/shapes/expr.py": "7b530ae98a5b4fa346abe86fbdaee856b2e78f7948401d4605a1d7dfe4bc19a6",
+  "codenodes/shapes/language.py": "44639c51b6dd105e85c85dfd993733d36f4ad6806cca34abcbc20a671a4a831a",
+  "codenodes/shapes/page.py": "a2260cb7465238284b7d6139d76643ac55df2b7fc2999ed486d26a8d9da91f02",
+  "codenodes/shapes/report.py": "4c35650bb3d1fd72daa532ad63c3c59abce9dde7a0735f77777473cfa91739c1",
+  "codenodes/shapes/shapes.js": "d8332113f458859c240019b2464bee23d739d38eb85e481eb15705b6a609271c",
+  "codenodes/shapes/solids.py": "64e85bccd1bff88675e1e9d7c920a0ed84bb11e91c325e0ba07379f447bdfd07",
+  "examples/shapes/cloth.shape": "e7ca69d87fe702075fb4586e00dcbdc8d60c4c9ecee666fe57b12f06aa832255",
+  "examples/shapes/column.shape": "5ede7f463297a4a32e493667f9b5c8fb816e5c9db4c37e8275b1683da0231a3e",
+  "examples/shapes/fitting.shape": "1a50d8d2a026bc05194c0cc8054b7c3ca5afc1a08798a55f8159fdef4b187e87",
+  "examples/shapes/gear.shape": "5f75694e547507108c0c8a18cbe53337a05061a45b4b54eb3dbbe7eeca43fc61",
+  "examples/shapes/housing.shape": "b4fbd0d78af901e473a518699df7c097cd5a3e7524432271d179e1f8ca23e154",
+  "examples/shapes/knob.shape": "bf7acf54cf41edd31f5db044d784522b22b516843df456e1ab8f5e0f1fd17410",
+  "examples/shapes/pebble.shape": "9c8e5b785b274c41f4e5dcc526cdaa15a5010fbef916c559536dbe5186bcafa4",
+  "examples/shapes/pot.shape": "ffe33e226d6e2313f7a396783d7f660b24e7cffa474540687179a425f4bf3a76",
+  "examples/shapes/stone.shape": "9f7359007306dc2e5568a238b11c5e32706b8452ab82ba238246cc7fb276c5f9",
+  "examples/shapes/vase.shape": "9ce296b24ab45d5b53ce8d976490b2bbb4cd366783733761bfba93496df95474",
+  "skills/codenodes/reference/shape-language.md": "0e7b5dd314ffb66e3271ff5727e1e0d0e54ad8b7cf7b0e7748a1a89aecac5151"
+ },
+ "from": "https://github.com/quacktheplanet/CodeShapes",
+ "version": "0.1.0"
+}

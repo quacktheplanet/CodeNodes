@@ -1,4 +1,4 @@
-# Electronics housing: rounded corners and edges, vents and screw holes cut in the browser
+# Electronics housing: rounded corners and edges, vents and screw holes cut out
 param w 0.12 0.08 0.2       # Width
 param d 0.08 0.05 0.12      # Depth
 param h 0.04 0.025 0.06     # Height

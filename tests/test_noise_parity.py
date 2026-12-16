@@ -2,9 +2,9 @@
 
     python tests/test_noise_parity.py          (no Blender needed)
 
-Both packages live in this repository now. codenodes/shapes/expr.py has its own copy of the
-value noise and Voronoi F1 that expressnode/evaluator/noise.py defines as the reference (the
-Code Shape copy also runs in the browser and as Geometry Nodes); this keeps the two equal.
+Code Shapes (copied into codenodes/shapes) has its own value noise and Voronoi F1; ExpressNode's
+expressnode/evaluator/noise.py defines the same two functions as its reference. They have to
+stay equal, so a shape's noise matches a shader's. This is the one place both can be compared.
 """
 import importlib.util
 import os

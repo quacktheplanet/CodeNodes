@@ -18,7 +18,7 @@ import bpy
 from bpy.props import StringProperty
 
 from . import explode, gn_link, gn_sockets, groups
-from .sdf_code import SdfCodeError
+from .sdf_code import CODE_ERRORS, SdfCodeError
 
 WRAPPER = gn_link.WRAPPER
 META = "codenodes_exploded"           # on the group: what Explode needs to put the pieces back
@@ -282,7 +282,7 @@ class CODENODES_OT_explode(bpy.types.Operator):
         tree, node = _tree_and_node(context)
         try:
             w = explode_node(tree, node)
-        except SdfCodeError as exc:
+        except CODE_ERRORS as exc:
             self.report({'WARNING'}, str(exc))
             return {'CANCELLED'}
         tree.nodes.active = w
@@ -314,7 +314,7 @@ class CODENODES_OT_collapse(bpy.types.Operator):
                 return {'CANCELLED'}
         try:
             collapse_node(tree, node)
-        except SdfCodeError as exc:
+        except CODE_ERRORS as exc:
             self.report({'WARNING'}, str(exc))
             return {'CANCELLED'}
         return {'FINISHED'}

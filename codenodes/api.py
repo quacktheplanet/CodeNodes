@@ -41,7 +41,7 @@ def code_to_mesh(source, name="CodeMesh", resolution=96, bounds_min=(-2, -2, -2)
     try:
         from .props import sync_params
         sync_params(s, source)
-    except sdf_code.SdfCodeError:
+    except sdf_code.CODE_ERRORS:
         pass                                  # reported by rebuild below
     for pname, value in (params or {}).items():
         item = next((p for p in s.params if p.name == pname), None)
@@ -191,13 +191,13 @@ def code_to_particles(source, name="CodeParticles", count=20000, params=None, ra
     a cache that renders anywhere.
     """
     from . import live, particles
-    from .sdf_code import SdfCodeError
+    from .sdf_code import CODE_ERRORS
     obj = bpy.data.objects.get(name)
     if obj is not None and obj.type != 'MESH':
         return {"ok": False, "error": f"an object named '{name}' exists and isn't a mesh"}
     try:
         particles.check_source(source)
-    except SdfCodeError as exc:
+    except CODE_ERRORS as exc:
         return {"ok": False, "error": str(exc)}
     particles.forget(name)
     obj = particles.ensure_object(name, radius)
@@ -214,7 +214,7 @@ def code_to_particles(source, name="CodeParticles", count=20000, params=None, ra
     try:
         from .props import sync_params
         sync_params(s, source)
-    except SdfCodeError:
+    except CODE_ERRORS:
         pass
     for pname, value in (params or {}).items():
         item = next((p for p in s.params if p.name == pname), None)
@@ -236,7 +236,7 @@ def code_to_volume(source, name="CodeVolume", resolution=96, bounds_min=(-2, -2,
     natively (no GPU and no add-on needed at render time).
     """
     from . import volume
-    from .sdf_code import SdfCodeError, parse_params
+    from .sdf_code import CODE_ERRORS, parse_params
     try:
         values = {p.name: p.default for p in parse_params(source)}
         values.update(params or {})
@@ -255,7 +255,7 @@ def code_to_volume(source, name="CodeVolume", resolution=96, bounds_min=(-2, -2,
                                          frame_end if frame_end is not None else scene.frame_end,
                                          values=values)
         return {"ok": True, "object": obj.name, "error": None, "sequence": True, **info}
-    except SdfCodeError as exc:
+    except CODE_ERRORS as exc:
         return {"ok": False, "error": str(exc)}
 
 

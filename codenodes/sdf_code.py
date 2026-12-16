@@ -99,6 +99,13 @@ class SdfCodeError(Exception):
     """A problem with the user's code, worded for the user (and for Claude)."""
 
 
+# Code Shapes is its own package (codenodes/shapes is a copy of it), so its errors can't share a
+# base class with ours. Every layer that reports a problem with someone's code catches both.
+from .shapes.expr import ExprError  # noqa: E402
+
+CODE_ERRORS = (SdfCodeError, ExprError)
+
+
 class Param:
     __slots__ = ("name", "default", "min", "max")
 

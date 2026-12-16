@@ -8,7 +8,7 @@ import bpy
 from bpy.props import BoolProperty, IntProperty, StringProperty
 
 from . import cache, live, mod_inputs, particles
-from .sdf_code import SdfCodeError
+from .sdf_code import CODE_ERRORS, SdfCodeError
 
 
 class Job:
@@ -74,7 +74,7 @@ class CODENODES_OT_bake(bpy.types.Operator):
     def execute(self, context):
         try:
             job = _target(context, self.object_name, self.tree, self.node)
-        except SdfCodeError as exc:
+        except CODE_ERRORS as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
         obj, settings, name = job.obj, job.settings, job.name
@@ -85,7 +85,7 @@ class CODENODES_OT_bake(bpy.types.Operator):
         try:
             info = cache.bake(name, job.compute, self.frame_start, self.frame_end,
                               progress=lambda done, n: wm.progress_update(done), writer=job.writer)
-        except SdfCodeError as exc:
+        except CODE_ERRORS as exc:
             self.report({'ERROR'}, str(exc).splitlines()[0])
             return {'CANCELLED'}
         except Exception as exc:

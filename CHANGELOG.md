@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased: Code Shapes becomes its own project; a shorter README
+
+- **Code Shapes moved out.** The language, its mesh kernel, its browser build and their tests now
+  live in the [Code Shapes repository](https://github.com/quacktheplanet/CodeShapes), which needs
+  no Blender. CodeNodes ships a copy pinned to one commit: `codenodes/shapes/`, the examples in
+  `examples/shapes/`, and the language reference in `skills/`. `tools/sync_codeshapes.py` updates
+  the copy and records a checksum of every file; `tests/test_shapes_vendored.py` fails if a copy
+  was edited in place.
+- What stays here is the Blender side: shapes as Blender objects and bevels (`shape_build.py`),
+  Shape to Nodes (`shape_nodes.py`), and their tests.
+- Nothing changes for users of the add-on. For code that imports the add-on:
+  - Code Shapes errors (`ExprError`, `ShapeError`) no longer inherit from `SdfCodeError`. Every
+    place in the add-on that caught `SdfCodeError` now catches `sdf_code.CODE_ERRORS`, which is
+    both, so reporting is the same as before.
+  - `shapes.report.measure_mesh` is now `shape_build.report_mesh`.
+  - The live shape page is made by Code Shapes (`shapes/page.py`); `web.shape_page` passes it on.
+  - A tenth example, `examples/shapes/pot.shape`. `examples/shape_playground.py` moved to Code
+    Shapes as `tools/build_playground.py`.
+- **A shorter README.** It now says what CodeNodes is, shows the three parts, and covers install
+  and a first example in about 160 lines. The rest moved, unchanged, into pages under `docs/`:
+  getting started, a tour of two scenes, the feature list, code objects, Code Shapes in Blender,
+  assistants, web pages, rendering and limits, and tests. `docs/README.md` is the index.
+- `TODO.md` is now `ROADMAP.md`. The September 2026 roadmap moved to `docs/history/`. On Windows
+  and macOS, `docs/ROADMAP.md` and `docs/roadmap.md` were the same file name; that clash is gone.
+- The design proposal (`docs/design.md`) and the normal-map experiment moved to Code Shapes.
+
 ## Unreleased: drape never lets what's under it show through
 
 - `drape` used to keep each cloth *vertex* above the part, so a face between a vertex on the

@@ -21,7 +21,7 @@ What comes out is meant to be light and easy to keep working on by hand:
 * edges remember where they came from (a named profile corner, a cap), so a bevel can
   pick them by name instead of by angle.
 
-Pure numpy — no Blender — so it can be tested on its own.
+Pure numpy, so it can be tested on its own.
 """
 
 from __future__ import annotations
@@ -226,7 +226,7 @@ class Profile:
     def apply_corners(self, steps_for=None):
         """Turn each corner marked `round r` into an arc tangent to both runs, and each
         `chamfer d` into a straight cut, in the profile itself, so the fillet is exact,
-        made of clean quads once swept, and the same in Blender and in the browser.
+        made of clean quads once swept, and the same in every build of the language.
         `steps_for(line, radius, angle)` says how many pieces an arc gets."""
         mods = list(self.mods) + [None] * (len(self.points) - len(self.mods))
         if not any(mods):

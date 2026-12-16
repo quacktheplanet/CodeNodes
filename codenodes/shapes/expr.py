@@ -20,15 +20,10 @@ import math
 
 import numpy as np
 
-from ..sdf_code import SdfCodeError
 
-
-class ExprError(SdfCodeError):
-    """A problem with an expression, worded for whoever wrote it.
-
-    Shares a base with the GLSL-side errors so every layer above — the panel, the API,
-    the MCP server — reports all of them the same way.
-    """
+class ExprError(Exception):
+    """A problem with an expression, worded for whoever wrote it. Every error the package
+    raises about a shape (ShapeError, CsgError) is one of these."""
 
 
 def _clamp(x, lo=0.0, hi=1.0):

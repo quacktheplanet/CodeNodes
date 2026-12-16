@@ -1,13 +1,12 @@
-"""Booleans without Blender: add, subtract and intersect parts with Manifold.
+"""Booleans: add, subtract and intersect parts with Manifold.
 
 Manifold (Apache-2.0, https://github.com/elalish/manifold) is a fast, robust mesh boolean
 library that always returns a closed, consistently wound solid. The same library runs
 in the browser as WebAssembly (`manifold-3d` on npm), so a live shape page cuts its parts
 exactly as this does: the same genus, triangle count, volume and area per part
-(vertices can differ by rounding along straight edges; the surface is the same). Inside Blender,
-`shape_build` still uses Blender's own solver, whose n-gon output is nicer to edit.
+(vertices can differ by rounding along straight edges; the surface is the same).
 
-    from codenodes.shapes import parse, csg
+    from codeshapes import parse, csg
     result = csg.combine(parse(source).build_parts())
     result.genus, result.volume, result.verts, result.tris, result.part_of_tri
 
@@ -89,9 +88,9 @@ def _manifold(part):
 
 def combine(parts):
     """Union the adding parts in order, then apply each subtract / intersect in order (the
-    same order Blender's path uses). Returns a Result; raises CsgError naming a part."""
+    same order every build of the language uses). Returns a Result; raises CsgError naming a part."""
     if _m3 is None:
-        raise CsgError("booleans without Blender need the manifold3d package (pip install manifold3d)")
+        raise CsgError("booleans need the manifold3d package (pip install manifold3d)")
     t0 = time.perf_counter()
     order = [i for i, p in enumerate(parts) if p.mode == "add" and not p.solid.empty] + \
             [i for i, p in enumerate(parts) if p.mode != "add" and not p.solid.empty]
@@ -240,7 +239,7 @@ def _patches(tris):
 
 def obj_text(result, parts, y_up=True):
     """The combined shape as Wavefront OBJ text, one object per part, in faces rather than
-    triangles. Y up by default (what OBJ readers, Blender's included, expect)."""
+    triangles. Y up by default (what OBJ readers expect)."""
     polys, owners = polygons(result)
     v = np.asarray(result.verts, np.float64)
     if y_up:

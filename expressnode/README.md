@@ -125,4 +125,4 @@ migration. With `--puppeteer` it also checks WGSL in a browser. Release checks c
 
 ## Licence
 
-GPL-3.0-or-later, like Blender itself: see [LICENSE](LICENSE).
+GPL-3.0-or-later, like Blender itself: see [LICENSE](../LICENSE).

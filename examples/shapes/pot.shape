@@ -1,0 +1,24 @@
+# Plant pot: a turned wall with a rounded rim and a drain hole
+param height 0.09 0.05 0.16     # Height
+param rim    0.05 0.03 0.08     # Rim radius
+param wall   0.004 0.002 0.008  # Wall thickness
+
+part pot
+  profile
+    move 0, 0
+    line rim * 0.7, 0                round 0.004
+    line rim, height                 round wall * 0.45
+    line rim - wall, height          round wall * 0.45
+    line rim * 0.7 - wall, wall      round 0.003
+    line 0, wall
+    close
+  revolve
+
+part drain subtract
+  profile
+    move 0, -0.01
+    line 0.006, -0.01
+    line 0.006, wall + 0.01
+    line 0, wall + 0.01
+    close
+  revolve

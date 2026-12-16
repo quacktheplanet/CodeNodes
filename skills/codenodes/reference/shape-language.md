@@ -1,7 +1,7 @@
-# The shape language
+# The Code Shapes language
 
-Maths turned into a model that is *constructed* rather than sampled. Declare sliders, describe a 2D
-profile, then spin or push it:
+Every word of the language, with examples. A shape is maths turned into a model that is
+*constructed* rather than sampled. Declare sliders, describe a 2D profile, then spin or push it:
 
 ```
 param height  0.34  0.10 0.80
@@ -17,7 +17,10 @@ part shade
 Every number can be maths, so the whole object is one formula. Because the mesh is built rather
 than marched, **edges land exactly where the maths puts them, corners stay sharp, the quads follow
 the form, and the UVs mean something**: good for lamps, bottles, columns, walls, brackets, housings
-and anything turned or extruded. Add › Mesh › **Code Shape**, or `api.code_to_shape(source)`.
+and anything turned or extruded.
+
+Lengths are metres and Z is up. A `#` starts a comment; the comment after a `param` is that
+slider's label.
 
 | command | what it does |
 |---|---|
@@ -42,9 +45,9 @@ hypot clamp mix smoothstep radians degrees fract step noise voronoi`, plus `pi`,
 inside a `curve`.
 
 `noise(x[, y[, z]])` is smooth value noise in 0..1 and `voronoi(x[, y[, z]])` the distance to the
-nearest cell point; both are the same definitions ExpressNode uses, so a `curve` with
-`0.05 + 0.004 * noise(t * 12)` gives the same knurl, wear or rock face in Blender, in Python and in
-the browser, number for number.
+nearest cell point; both are defined exactly (one integer hash, no library calls), so a `curve` with
+`0.05 + 0.004 * noise(t * 12)` gives the same knurl, wear or rock face in every build of the
+language, number for number.
 
 ## Curves as code
 
@@ -125,15 +128,14 @@ part stone
   relax soften strength 0.5
 ```
 
-- `displace amount [refine k]`: each vertex moves along its normal (angle-weighted, as Blender
-  works them out) by maths of `x, y, z`. Positive is outward. `refine k` (0 to 6) splits every
+- `displace amount [refine k]`: each vertex moves along its normal (the faces around it, weighted
+  by their corner angle) by maths of `x, y, z`. Positive is outward. `refine k` (0 to 6) splits every
   face k times first (simple subdivision: the shape doesn't change), so there is something to move.
 - `distance(name)` in that maths: how far the vertex is from the part called `name`, which must be
   written above (the part as built: before its bevels, before booleans). Not signed: inside
   counts as distance to the surface.
 - `relax n [strength w]`: n rounds (up to 1000) of each vertex moving to
-  (itself + w x its neighbours' sum) / (1 + w x how many), all at once, as Blender's Blur Attribute
-  does. `w` defaults to 1, can be maths of `x, y, z` (worked out before the first round), 0 holds
+  (itself + w x its neighbours' sum) / (1 + w x how many), all at once. `w` defaults to 1, can be maths of `x, y, z` (worked out before the first round), 0 holds
   a vertex still. Shrinks a little as it smooths.
 - `drape onto name [rounds n] [gap g] [floor f]`: a sheet laid over a part written above. Each
   vertex keeps x and y and is held up high enough that none of the cloth faces around it dips
@@ -163,8 +165,8 @@ part plate
 ```
 
 The corner is rounded in the 2D outline before it is spun, pushed or swept, so the fillet is an
-exact arc tangent to both sides, made of clean quads, and identical in Blender and in the
-browser (bevels under `finish` are Blender's and only show there). A round's count comes from
+exact arc tangent to both sides, made of clean quads, and identical in every build of the
+language. A round's count comes from
 `detail` and stays put as sliders move. A round too big for its sides is an error naming the
 line; two rounds that use up a whole side between them make a full round (a slot's ends).
 `extrude … round r` rounds the outline of both ends (`r` at most half the depth; not with
@@ -182,6 +184,11 @@ back the old fixed 48 / 12 / 24). Points lying on a straight line between their 
 dropped (they would only add rings); `profile keep` keeps them.
 
 ## Picking edges to bevel
+
+> **Status:** `bevel` is part of the language, but today only the Blender host
+> ([CodeNodes](https://github.com/quacktheplanet/CodeNodes)) builds it. The Python package and
+> the live page skip `bevel` lines and say so. Use `round` and `chamfer` in profiles where you
+> can: they are built everywhere. Moving bevels into the kernel is on the [roadmap](https://github.com/quacktheplanet/CodeShapes/blob/32c8e1a53e489c5b312d6833b5723457a9a74a7b/docs/roadmap.md).
 
 `bevel` under `finish` runs after the parts are combined. With no names it rounds every sharp
 edge, as it always has. Names narrow it down (several names must all match):
@@ -209,14 +216,10 @@ booleans) can use everything except `cut` and `join`.
 
 ## What comes out
 
-Flat ends are one face each (a quad or an n-gon, never a fan of triangles), and they have UVs.
-Faces a boolean splits but leaves flat are merged back. Normals are face-area weighted by
-default, so big flat faces stay flat next to bevels and holes (`normals smooth` turns it off).
-Named edges are boolean edge attributes `cn_tag_<name>`, and every face carries `cn_part`, so
-they can be selected by hand (Select ▸ By Attribute). A build happens off to the side and only
-replaces the model once it has worked, so a mistake leaves the last good model in place.
+Flat ends are one face each (a quad or an n-gon, never a fan of triangles). Faces a boolean
+splits but leaves flat are merged back. Every face remembers which part it came from.
 
-Every build reports a one-line readout, e.g.
+Every build can report a one-line readout (`codeshapes check file.shape`), e.g.
 
 ```
 V=1,752 F=1,360 (quads 1,300 · ngons 60) closed · genus 7 · 1 piece · 0.00063 m³ · 0.16×0.16×0.136 m
@@ -229,47 +232,28 @@ and parts hidden inside others (they only cost time and geometry).
 `subtract` lets one part cut another (a hole drilled through a block), `sweep` along a `helix`
 makes springs and screw threads (a path that ends where it starts, such as a full turn with no
 pitch, joins into a ring with no end caps), and `loft` blends one profile into another, keeping
-corners and lining the profiles up so it doesn't twist. **Profile as Curve** draws the outlines
-as a real curve object, which is far easier to judge by eye than a column of numbers.
+corners and lining the profiles up so it doesn't twist.
 
-## Booleans anywhere
+## Booleans
 
-`subtract` and `intersect` work without Blender too. In Python, `codenodes.shapes.csg.combine(
-parse(source).build_parts())` cuts the parts with Manifold (`pip install manifold3d`) and reports
-genus, volume and area; `.polygons()` joins the triangles back into the faces they were cut from
-(quads and n-gons, watertight) and `csg.obj_text(result, parts)` writes them as OBJ. The live
-page cuts parts in the browser with the same engine as WebAssembly (`manifold-3d`), so the page
-shows the real model: same genus, triangle count, volume and area as Python.
-
-## In Geometry Nodes
-
-**Shape to Nodes** (the Code Shape panel, `api.shape_to_nodes(name)`, MCP `shape_to_nodes`) turns
-a shape into an ordinary Geometry Nodes modifier: each `param` becomes a modifier input with its
-range, the maths becomes Math nodes, and stock nodes build the mesh every time Blender evaluates
-it, so the file opens, edits, animates and renders without CodeNodes, and the object can be
-instanced and scattered like any other. It is the same mesh the add-on builds (same vertices,
-faces and volume; rounds, arcs, curves, `noise()`/`voronoi()`, part turns, arrays and mirrors
-included): the kernel fixes the topology at the sliders' defaults, as it already does, and the
-nodes compute every position from the sliders. Booleans use Mesh Boolean's exact solver, as the
-add-on does; the add-on also merges flat faces a boolean split, which nodes can't, so the
-node version of a cut shape has some more faces. A plain `finish › bevel` becomes a Bevel
-modifier after the node one. Paths (`sweep`, `helix`), `loft` between profiles, `shell`, bevels
-that pick edges by name, and `repeat` counts that follow a slider have no node version yet;
-converting says which line. `def`, `follow`, `spline`, fixed-count repeats, `surface` (counts on
-sliders included), `displace` (with `refine` and `distance`), `relax`, `drape`, and bevels that pick edges
-with `all`, `sharp`, `vertical`, `horizontal`, `top`, `bottom`, `convex` or `concave` (on a part or
-under `finish`, widths on sliders, as the Mesh Bevel node) convert. Bevels picked by an `as` name,
-a part name, `cap`, `cut` or `join` don't yet. The running list of
-gaps, with how each could be closed, is [docs/shape-nodes-gaps.md](../../../docs/shape-nodes-gaps.md).
+`subtract` and `intersect` are done by [Manifold](https://github.com/elalish/manifold). In
+Python, `export.build(parse(source))` gives the combined mesh (`csg.combine(parts)` is the
+lower-level call: it reports genus, volume and area, and `.polygons()` joins the triangles back
+into the faces they were cut from). The live page cuts parts in the browser with the same engine
+as WebAssembly (`manifold-3d`), so the page shows the real model: same genus, triangle count,
+volume and area as Python.
 
 ## The live page
 
-`web.shape_page(path, source)` writes one HTML file that rebuilds the model as its sliders move.
-**Edit the model** opens the source: it rebuilds as you type, sliders follow the `param` lines
-(keeping values you have set), and a mistake shows its line while the last good model stays on
-screen. **OBJ** downloads what is on screen as quads and n-gons, one object per part, Y up.
+`codeshapes page file.shape` (or `page.shape_page(path, source)` in Python) writes one HTML file
+that rebuilds the model as its sliders move. **Edit the model** opens the source: it rebuilds as
+you type, sliders follow the `param` lines (keeping values you have set), and a mistake shows its
+line while the last good model stays on screen. **OBJ** downloads what is on screen as quads and
+n-gons, one object per part, Y up.
 
-It is a language CodeNodes parses itself, not Python, so a description from anywhere is safe to
-build.
+## Safe to build
 
-For the full list of commands and functions, call the `guide` tool with kind "shape".
+The language is parsed by this package itself, not run as Python: there is no `eval`, no
+imports and no file access, only the words above and a small maths evaluator. A description
+from anywhere is safe to build. Builds are also capped in size, so a mistake can't ask for a
+billion faces.

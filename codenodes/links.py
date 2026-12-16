@@ -166,7 +166,7 @@ def composite(head):
 def check_compile(head):
     """Compose and compile a head's chain on the GPU now. "" or the error (node and line)."""
     from . import deform, gpu_guard, particles
-    from .sdf_code import SdfCodeError
+    from .sdf_code import CODE_ERRORS
     try:
         comp, _values = composite(head)
         if not gpu_guard.allowed():
@@ -176,7 +176,7 @@ def check_compile(head):
         elif ekind(head) == 'DEFORM':
             deform.shader_for(comp.source)
         return ""
-    except SdfCodeError as exc:
+    except CODE_ERRORS as exc:
         return str(exc)
 
 
