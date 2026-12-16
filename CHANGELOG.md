@@ -24,16 +24,27 @@
   meshlet meshes and wireframes of the collision shapes.
 - The Claude skill has a section on getting work out of Blender (renders, pages, Nodes to Code)
   and a reference for `nodes_to_code`: what exports live, what the files give, how to check it.
+- **An object a tree reads can be replaced when building.** A scatter that reads the terrain as
+  an object used to carry a fixed copy of it with nothing to say so. The export now lists such
+  objects, and `build({ "Surface Object": geometry })` puts another geometry in their place. The
+  materials of objects carried along are kept, where they used to be dropped.
+- **Found by running an assistant through the whole loop with only the skill to go on**, and
+  fixed: `material`, `get_code`, `set_params` and `web_shape` take the name `code_node` answers
+  (they wanted the hidden code object's); `nodes_write` and `nodes_apply` make the object when it
+  doesn't exist, and a failed apply is no longer reported as ok; a material, object or collection
+  can be given by name in a node's values; `look_at` no longer frames a large object beyond the
+  camera's reach; `code_node` sets a stage's sliders (`"Wander.strength"`).
+- **New tool `save`:** a copy of the scene as a .blend.
 - **New tool `web_live`:** an object's GPU code nodes as a live WebGL2 page, which was a sidebar
   button only. With it an assistant can reach every export.
 - **Blender with no window for assistants:** `tools/blender_host.py` runs the add-on and its link
   in background Blender or the `bpy` module, so an assistant in a sandbox can build, render and
   export where nobody has Blender open. `mcp/call.py` calls any tool from a shell through the MCP
-  server, for sessions with no MCP connection. New test `tests/test_host.py` (14).
+  server, for sessions with no MCP connection. New test `tests/test_host.py` (25).
 - **Fixed with Mesa's OpenGL:** a mistake in GLSL code was reported as being in CodeNodes' own
   code, at the column number instead of the line. It now names the line you wrote, as on other
   drivers.
-- New example `examples/nodes_to_code_demo.py`, and new tests: `tests/test_nodes_to_code.py` (53)
+- New example `examples/nodes_to_code_demo.py`, and new tests: `tests/test_nodes_to_code.py` (55)
   and `tests/nodes_to_code_rapier.mjs` (7).
 
 ## Unreleased: a bevel fix on Blender 5.0, and test fixes from a run on Windows with a GPU

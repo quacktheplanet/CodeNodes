@@ -314,6 +314,10 @@ def main():
     report = export(bpy.data.objects[scatter["object"]], folder, "scatter", listed)
     check(report.get("live"), "the scatter capability exports live: a collection's objects, kept clear of "
                               "another collection, on the terrain")
+    surface = next((o for o in report.get("objects", []) if o["object"] == terrain["object"]), {})
+    check(surface.get("replaceable") and surface.get("input") == "Surface Object"
+          and any("as it stood at export" in n and "Surface Object" in n for n in report.get("notes", [])),
+          "the report says the terrain it reads is a copy, and names the input that replaces it")
 
     # ---- a tree with a node that can't be written yet is exported frozen ---------------------------
     g = Graph("T frozen")

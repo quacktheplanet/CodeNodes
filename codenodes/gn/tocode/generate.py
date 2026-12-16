@@ -68,12 +68,29 @@ def _inputs_js(comp, own_key):
             row["about"] = e["about"]
         if "fixed" in e:
             row["fixed"] = e["fixed"]["datablock"] if isinstance(e["fixed"], dict) else None
+        if e.get("replaceable"):
+            row["takes"] = "GEOMETRY"             # build({ name: geometry }) stands in for the object
         text = json.dumps(row)
         if e.get("geometry"):
             default = f'DATA[{json.dumps(own_key)}]' if own_key else "() => gn.EMPTY"
             text = text[:-1] + f', "default": {default}' + "}"
         rows.append("  " + text + ",")
     return "[\n" + "\n".join(rows) + "\n]" if rows else "[]"
+
+
+def _object_notes(comp):
+    """Say plainly which other objects are inside the module, and that they are copies."""
+    notes = []
+    for o in comp.objects:
+        what = "collection" if o.get("collection") else "object"
+        text = (f"the {what} '{o['object']}' is written into the module as it stood at export: "
+                "it does not follow its own sliders or later edits")
+        if o["replaceable"]:
+            text += f". build({{ {json.dumps(o['input'])}: geometry }}) puts another geometry in its place"
+        elif o["input"]:
+            text += f" (input '{o['input']}')"
+        notes.append(text)
+    return notes
 
 
 def _output(ir):
@@ -114,7 +131,10 @@ def generate(ir, assets=None, values=None, runtime="./codenodes_gn.js", want_gpu
             gpu_report = {"available": False, "reason": exc.reason}
 
     own_key = _own_geometry(comp, assets)
-    materials = [assets.material(name) for name in comp.materials]
+    names = list(comp.materials)
+    for data in comp.data.values():                    # and those of the objects it carries along
+        names += [m for m in data.get("materials") or [] if m and m not in names]
+    materials = [assets.material(name) for name in names]
     lines = [
         f"// {ir['name']}: a Geometry Nodes tree as code. Written by CodeNodes (Nodes to Code).",
         "// build(params) runs the tree in JavaScript and answers its geometry.",
@@ -146,8 +166,8 @@ def generate(ir, assets=None, values=None, runtime="./codenodes_gn.js", want_gpu
     lines += ["export default { name, live, inputs, materials, build, gpu };", ""]
     report = {"live": True, "name": ir["name"], "gpu": gpu_report,
               "inputs": [e["name"] for e in comp.inputs if "default" in e],
-              "materials": [m["name"] for m in materials], "notes": comp.notes,
-              "embedded": sorted(comp.data)}
+              "materials": [m["name"] for m in materials], "notes": comp.notes + _object_notes(comp),
+              "embedded": sorted(comp.data), "objects": comp.objects}
     return {"js": "\n".join(lines), "report": report}
 
 

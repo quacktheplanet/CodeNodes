@@ -61,7 +61,7 @@ for (const level of ["off", "auto", "box", "boxes", "hull", "hulls", "mesh", "ex
 $("kind").textContent = asset.live ? "A live Geometry Nodes tree: every slider rebuilds it." : "Frozen: this tree uses nodes that can't be written as code yet.";
 
 // ?from=terrain.js feeds another module's geometry into this tree's Geometry input: a chain
-const feed = asset.inputs.find((input) => input.type === "GEOMETRY");
+const feed = asset.inputs.find((input) => input.takes === "GEOMETRY") || asset.inputs.find((input) => input.type === "GEOMETRY");
 const upstream = query.get("from") && feed ? (await import("./" + query.get("from"))).default : null;
 if (upstream) params[feed.name] = upstream.build({});
 

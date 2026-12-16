@@ -224,7 +224,11 @@ These are ports of Blender's own code, down to the random number generators, so 
 every point where Blender puts it. Each node is compared with Blender in
 `tests/test_nodes_to_code.py`.
 
-Objects and collections a tree reads are written into the module as meshes.
+Objects and collections a tree reads are written into the module as meshes, as they stood at
+export. They don't follow their own sliders, and the export's answer lists them under `objects`
+and `notes`. An object that comes in through one of the tree's inputs can be replaced when
+building: `forest.build({ "Surface Object": terrain.build({ Height: 6 }) })`. Their materials
+come along too.
 
 `tocode.coverage(tree)` (in `codenodes.gn.tocode`) lists a tree's node types and which of them
 can't be written, without exporting anything.

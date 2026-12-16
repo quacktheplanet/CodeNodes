@@ -115,8 +115,36 @@ def make(kind, code, name=None, **options):
         return {"ok": False, "error": str(exc)}
 
 
+def _code_sources(obj):
+    """The hidden code objects behind an object's code nodes (what code_node made), head first."""
+    from . import gn_link
+    out = []
+    try:
+        for _tree, node in gn_link.host_code_nodes(obj):
+            src = gn_link.source_of(node.node_tree)
+            if src is not None and src not in out:
+                out.append(src)
+    except Exception:
+        pass
+    return out
+
+
+def _code_object(name, kind=None):
+    """The object whose code `name` means: itself if it is a code object, else the source behind
+    its code node. code_node answers both names, and either should work everywhere."""
+    obj = bpy.data.objects.get(name) if isinstance(name, str) else None
+    if obj is None:
+        return None
+    own = getattr(obj, "codenodes", None)
+    if own is not None and own.text is not None and (kind is None or own.kind == kind):
+        return obj
+    sources = [s for s in _code_sources(obj) if kind is None or s.codenodes.kind == kind]
+    return sources[0] if sources else None
+
+
 def set_params(name, **values):
-    return api.set_params(name, **values)
+    src = _code_object(name)
+    return api.set_params(src.name if src is not None else name, **values)
 
 
 def bake(name, frame_start=None, frame_end=None):
@@ -194,6 +222,8 @@ def look_at(target, distance=None, azimuth=35.0, elevation=22.0, lens=50.0):
     az, el = math.radians(azimuth), math.radians(elevation)
     offset = Vector((math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)))
     cam.location = centre + offset * distance
+    # a big subject is framed from far away: keep all of it inside what the camera draws
+    cam.data.clip_end = max(cam.data.clip_end, (distance + radius) * 2.0)
     direction = centre - cam.location
     cam.rotation_euler = direction.to_track_quat('-Z', 'Y').to_euler()
     return {"ok": True, "camera": cam.name, "distance": round(distance, 3),
@@ -351,11 +381,14 @@ def material(name, color=(0.8, 0.8, 0.8), roughness=0.5, metallic=0.0, emission=
         obj = bpy.data.objects.get(obj_name)
         if obj is None or not hasattr(obj.data, "materials"):
             return {"ok": False, "error": f"no object called '{obj_name}' that can take a material"}
-        if obj.data.materials:
-            obj.data.materials[0] = mat
-        else:
-            obj.data.materials.append(mat)
-        assigned.append(obj.name)
+        # An object made by code_node shows what its hidden code object builds, and takes its
+        # material from there: put it on both, so either name does what was asked.
+        for target in [obj] + [src for src in _code_sources(obj) if hasattr(src.data, "materials")]:
+            if target.data.materials:
+                target.data.materials[0] = mat
+            else:
+                target.data.materials.append(mat)
+            assigned.append(target.name)
     return {"ok": True, "material": mat.name, "on": assigned}
 
 
@@ -567,6 +600,9 @@ def nodes_write(description, name=None, apply_to=None):
               "warnings": warnings}
     if apply_to:
         result["applied"] = nodes_apply(apply_to, tree.name)
+        if not result["applied"].get("ok"):
+            result["ok"] = False
+            result["error"] = f"the tree was built, but not put on '{apply_to}': {result['applied'].get('error')}"
     return result
 
 
@@ -594,15 +630,26 @@ def nodes_apply(object_name, group):
     """Put a node group on an object as a Geometry Nodes modifier."""
     obj = bpy.data.objects.get(object_name)
     tree = bpy.data.node_groups.get(group)
-    if obj is None:
-        return {"ok": False, "error": f"no object called '{object_name}'"}
     if tree is None:
         return {"ok": False, "error": f"no node group called '{group}'"}
+    created = False
+    if obj is None:
+        # a tree that makes its own geometry needs nothing but somewhere to live
+        if not object_name or not isinstance(object_name, str):
+            return {"ok": False, "error": "give the name of an object (one that doesn't exist yet is made)"}
+        obj = bpy.data.objects.new(object_name, bpy.data.meshes.new(object_name))
+        bpy.context.scene.collection.objects.link(obj)
+        created = True
+    elif obj.type not in ('MESH', 'CURVE', 'POINTCLOUD', 'VOLUME', 'CURVES', 'GREASEPENCIL'):
+        return {"ok": False, "error": f"'{object_name}' is a {obj.type.lower()}, which can't carry Geometry Nodes"}
     mod = next((m for m in obj.modifiers if m.type == 'NODES' and m.node_group == tree), None)
     if mod is None:
         mod = obj.modifiers.new(group, 'NODES')
         mod.node_group = tree
-    return {"ok": True, "object": obj.name, "group": tree.name, "modifier": mod.name}
+    out = {"ok": True, "object": obj.name, "group": tree.name, "modifier": mod.name}
+    if created:
+        out["created"] = True
+    return out
 
 
 # ---- buildings: spec -> plan -> building -> equipment -> verify (factory/) ---------------------
@@ -804,13 +851,31 @@ def code_node(kind="mesh", code=None, template=None, name=None, object=None, val
         live.rebuild(src)
     real = next((l.to_node for l in tree.links if l.from_node == node and l.to_node.type == 'GROUP'
                  and gn_link.is_make_real(l.to_node.node_tree)), None)
+    if real is None:                             # after a chain of stages it follows the last of them
+        real = next((n for n in tree.nodes if n.type == 'GROUP' and n.node_tree is not None
+                     and gn_link.is_make_real(n.node_tree)), None)
+    stages = [n for t, n in gn_link.host_code_nodes(obj) if t == tree and n != node]
     problems = []
     for key, value in (values or {}).items():
         sock = node.inputs.get(key)
         if sock is None and real is not None:
             sock = real.inputs.get(key)          # Resolution / Max Points / When live on To Geometry
+        if sock is None:                         # a slider of one of the chain's stages
+            where = key.split(".", 1) if "." in key else None
+            owners = [n for n in stages if n.inputs.get(where[1] if where else key) is not None
+                      and (not where or where[0] in (n.node_tree.name, n.node_tree.name.split("· ")[-1]))]
+            if len(owners) == 1:
+                sock = owners[0].inputs.get(where[1] if where else key)
+            elif len(owners) > 1:
+                names = [n.node_tree.name.split("· ")[-1] for n in owners]
+                problems.append(f"'{key}' is on several stages ({', '.join(names)}): say which, as '{names[0]}.{key}'")
+                continue
         if sock is None:
             have = [s.name for s in node.inputs] + ([s.name for s in real.inputs] if real is not None else [])
+            for n in stages:
+                label = n.node_tree.name.split("· ")[-1]
+                have += [f"{label}.{s.name}" for s in n.inputs if s.name and getattr(s, "default_value", None) is not None
+                         and not s.name.startswith("✎")]
             problems.append(f"no input '{key}' (it has: {', '.join(have)})")
             continue
         try:
@@ -1024,8 +1089,8 @@ def web_shape(path, object=None, source=None, title=None, subtitle="", colors=No
     from . import web
     values = None
     if object:
-        obj = bpy.data.objects.get(object)
-        if obj is None or obj.codenodes.text is None or obj.codenodes.kind != 'SHAPE':
+        obj = _code_object(object, 'SHAPE')
+        if obj is None:
             return {"ok": False, "error": f"'{object}' is not a Code Shape object"}
         source = obj.codenodes.text.as_string()
         values = {p.name: p.value for p in obj.codenodes.params}
@@ -1040,6 +1105,22 @@ def web_shape(path, object=None, source=None, title=None, subtitle="", colors=No
         return web.shape_page(bpy.path.abspath(path), source, **kwargs)
     except web.WebError as exc:
         return {"ok": False, "error": str(exc)}
+
+
+def save(path, overwrite=False):
+    """Save a copy of the scene as a .blend, to open or hand over later. The file that is open
+    stays the open file. An existing file is only replaced with overwrite=True."""
+    path = bpy.path.abspath(path)
+    if not path.lower().endswith(".blend"):
+        path += ".blend"
+    if os.path.exists(path) and not overwrite:
+        return {"ok": False, "error": f"'{path}' exists already; pass overwrite=True to replace it"}
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        bpy.ops.wm.save_as_mainfile(filepath=path, copy=True)
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    return {"ok": True, "path": path, "bytes": os.path.getsize(path), "objects": len(bpy.data.objects)}
 
 
 def web_live(path, object):
@@ -1203,11 +1284,16 @@ def nodes_check(group, on=None):
 
 def code(name):
     """The code currently driving an object, so it can be edited rather than replaced."""
-    obj = bpy.data.objects.get(name)
-    if obj is None or not getattr(obj, "codenodes", None) or obj.codenodes.text is None:
+    obj = _code_object(name)
+    if obj is None:
         return {"ok": False, "error": f"no CodeNodes object named '{name}'"}
-    return {"ok": True, "name": name, "kind": obj.codenodes.kind,
-            "code": obj.codenodes.text.as_string(), "text": obj.codenodes.text.name}
+    out = {"ok": True, "name": obj.name, "kind": obj.codenodes.kind,
+           "code": obj.codenodes.text.as_string(), "text": obj.codenodes.text.name}
+    host = bpy.data.objects.get(name)
+    others = [s.name for s in _code_sources(host) if s != obj] if host is not None and host != obj else []
+    if others:
+        out["also"] = others                 # the object's other code nodes (stages): ask for one by name
+    return out
 
 
 def remove(name, delete_cache=False):

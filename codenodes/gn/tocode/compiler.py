@@ -66,11 +66,12 @@ def euler_to_quat(e):
 
 class Val:
     """What a socket carries. kind: const, single, field or geo."""
-    __slots__ = ("type", "kind", "const", "emit", "deps", "empty", "attr")
+    __slots__ = ("type", "kind", "const", "emit", "deps", "empty", "attr", "param")
 
     def __init__(self, type, kind, const=None, emit=None, deps=frozenset(), empty=False, attr=None):
         self.type, self.kind, self.const, self.emit = type, kind, const, emit
         self.deps, self.empty, self.attr = deps, empty, attr
+        self.param = None         # for a datablock that came in through a tree input: that input's name
 
     @property
     def is_const(self):
@@ -325,6 +326,7 @@ class Compiler:
         self.data = {}            # embedded geometry: name -> mesh data
         self.materials = []       # material names used, in order
         self.notes = []           # things worth telling whoever exported
+        self.objects = []         # other objects written into the module: {object, input, replaceable}
         self.root = Frame(ir)
         self.inputs = self._interface()
         self.busy = set()
@@ -385,6 +387,7 @@ class Compiler:
             val = Val("geo", "geo", deps=deps, emit=lambda scope: access)
         elif kind in ("mat", "obj", "coll", "image"):
             val = const(kind, entry["fixed"])
+            val.param = name
         else:
             raise Unsupported(f"the input '{name}' is a {kind}, which can't be exported yet")
         self.memo[key] = val

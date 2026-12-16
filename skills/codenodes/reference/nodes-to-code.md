@@ -21,9 +21,24 @@ Read the answer before telling the user anything:
 | `live: false` | **frozen**: the module holds the mesh Blender built, and its inputs do nothing. `reason` names the node that stopped it and `missing` lists every node type that can't be written yet |
 | `gpu.available` | the end of the tree is also a vertex shader. `gpu.rebuilds` are the inputs that still rebuild the mesh; `gpu.uses` are plain uniforms |
 | `inputs` | the names `build(params)` takes |
+| `objects`, `notes` | other objects and collections the tree reads. They are **copied into the module as they stood at export** and do not follow their own sliders. `replaceable: true` means `build({ "<input>": geometry })` puts another geometry in that object's place |
+| `materials` | the materials the module knows (name, colour, roughness, metalness) |
 | `page`, `serve` | the page it wrote and how to open it (serve the folder: `python -m http.server`) |
 
 Say plainly when an export is frozen. Don't describe it as live.
+
+**Two trees that depend on each other.** A scatter that reads the terrain through its `Surface
+Object` input is live, but the terrain inside it is a copy. To have the trees follow a terrain
+the game changes, export both and hand one to the other:
+
+```js
+const ground = terrain.build({ Height: 6 });
+const trees = forest.build({ "Surface Object": ground });     // an object input that takes a geometry
+// or, when the scatter is a second modifier on the terrain object (export each with modifier=...):
+const trees2 = forest.build({ Geometry: ground });
+```
+
+Always test an export with a changed input, not only the defaults.
 
 **What exports live today:** the `terrain` and `scatter` capabilities, and trees made of the
 field and maths nodes, mesh primitives (Grid, Cube, Cone, Cylinder, UV Sphere, Circle, Line),
@@ -68,7 +83,16 @@ const big = cn.meshletMesh(THREE, terrain);                     // optional; cal
 
 - `params` are input names as they read in Blender (`"Canyon Depth"`). Anything left out keeps
   the value it had at export.
-- Output is Y up (three.js). `{ yUp: false }` keeps Blender's Z up.
+- `build()` answers Blender's own geometry, **Z up** (`g.mesh.positions`, `g.instances`). The
+  three.js helpers and everything in `codenodes_game.js` turn it to **Y up** as they hand it
+  over; `{ yUp: false }` keeps Z up.
+- Materials: `cn.mesh(THREE, forest, {}, { materials: { Leaves: myMaterial } })` uses your own
+  three.js material for a name (the last argument of `mesh`, `instanced`, `lod`, `meshletMesh`).
+- `colliders` has two forms. In `codenodes_three.js` it takes a module:
+  `cn.colliders(module, params, options)`. In `codenodes_game.js` it takes what `build` answered:
+  `colliders(geometry, options)`.
+- A heightfield is `heights[row * columns + column]`, with (Y up) `x = origin[0] + column *
+  cellSize[0]` and `z = origin[1] + row * cellSize[1]`.
 - Collider levels: `box`, `boxes`, `hull`, `hulls`, `mesh`, `exact`, `heightfield`, `auto`.
   Use `heightfield` for ground, `hulls` or `box` for props, `exact` only for static scenery.
   Instances share one shape with a `placements` list.
@@ -79,8 +103,9 @@ const big = cn.meshletMesh(THREE, terrain);                     // optional; cal
 
 There is no tool here that opens a browser. Check an export with what you have:
 
-- Node: `node -e "import('./web/terrain.js').then(m => console.log(m.live, m.build({}).mesh.nVerts))"`
-  and compare the count with `nodes_check` in Blender.
+- Node: `node -e "import('./web/terrain.js').then(m => { const g = m.build({}); console.log(m.live, g.mesh && g.mesh.nVerts, g.instances && g.instances.count) })"`
+  and compare the counts with `nodes_check` in Blender. Then build again with a changed input
+  and check the result changed the way it should.
 - A browser tool of your own, if you have one: serve the folder and open the page.
   `window.codenodes` on the page holds what it drew.
 - Otherwise tell the user how to serve the folder and what they should see.

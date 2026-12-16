@@ -5,6 +5,9 @@ a cloud sandbox, a build machine, a terminal.
     python tools/blender_host.py                                         # or Blender as a module: pip install bpy
     python tools/blender_host.py -- --open scene.blend --save-on-exit out.blend
 
+It starts with an empty scene (a camera, nothing else) unless a file is opened; --keep-startup
+leaves Blender's cube and lamp in. The `save` tool writes the scene to a .blend at any time.
+
 It loads the add-on from this repo, starts the link the MCP tools connect to, and keeps answering
 until it is stopped (Ctrl+C, or kill). Everything an assistant can do in an open Blender works here;
 `viewport` draws the 3D view offscreen, so it needs the GPU below.
@@ -65,6 +68,11 @@ for name in ("SIGTERM", "SIGINT"):
 # ---- the add-on, from this repo unless it is already installed -----------------------------------
 if _option("--open"):
     bpy.ops.wm.open_mainfile(filepath=os.path.abspath(_option("--open")))
+elif "--keep-startup" not in argv:
+    # Blender's startup file has a cube and a lamp in it. An assistant starting a scene wants
+    # neither: the lamp lights every render on top of the lights it sets.
+    for startup in [o for o in bpy.data.objects if o.type in ('MESH', 'LIGHT')]:
+        bpy.data.objects.remove(startup, do_unlink=True)
 if not hasattr(bpy.types, "CODENODES_PT_main"):
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
     import codenodes

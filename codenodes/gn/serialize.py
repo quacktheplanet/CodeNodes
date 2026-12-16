@@ -491,6 +491,10 @@ def _make_items(node, entry):
                                      f"take {key} = {value!r} — {exc}") from None
 
 
+_DATA_SOCKETS = {"NodeSocketMaterial": "Material", "NodeSocketObject": "Object",
+                 "NodeSocketCollection": "Collection", "NodeSocketImage": "Image"}
+
+
 def _resolve(value):
     """A recorded datablock reference, found again by name (and kind, when known)."""
     if isinstance(value, dict) and "datablock" in value:
@@ -620,6 +624,9 @@ def _apply_values(node, entry, remap, warnings):
             warnings.append(f"node '{node.name}': input '{socket.name}' has no value to set; "
                             "it has to be connected")
             continue
+        named = _DATA_SOCKETS.get(socket.bl_idname)
+        if named and isinstance(value, str):             # a material, object or collection by name
+            value = {"datablock": value, "kind": named}
         resolved = _resolve(value)
         if resolved is None and isinstance(value, dict):
             warnings.append(f"node '{node.name}': input '{socket.name}' wants "

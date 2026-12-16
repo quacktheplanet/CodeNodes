@@ -77,6 +77,24 @@ try:
     check(code == 0 and all(f"\n{name}(" in "\n" + listing for name in ("web_live", "nodes_to_code", "render", "code_node")),
           "the shell lists the tools with their descriptions")
 
+    code, got = call("scene")
+    names = [o.get("name") for o in got.get("objects", [])] if isinstance(got, dict) else []
+    check(code == 0 and "Cube" not in names and "Light" not in names, f"it starts with an empty scene ({names})")
+
+    # a tree written as data, on an object that doesn't exist yet, with a material given by name
+    call("material", {"name": "Bark", "color": [0.3, 0.2, 0.1]})
+    tree = {"name": "Post Tree", "interface": [{"socket": "Geometry", "in_out": "OUTPUT", "type": "NodeSocketGeometry"}],
+            "nodes": [{"name": "cyl", "type": "GeometryNodeMeshCylinder"},
+                      {"name": "mat", "type": "GeometryNodeSetMaterial", "values": {"Material": "Bark"}},
+                      {"name": "out", "type": "NodeGroupOutput"}],
+            "links": [{"from": ["cyl", "Mesh"], "to": ["mat", "Geometry"]},
+                      {"from": ["mat", "Geometry"], "to": ["out", "Geometry"]}]}
+    code, got = call("nodes_write", {"description": tree, "apply_to": "Trunk"})
+    check(code == 0 and got.get("ok") and got.get("applied", {}).get("created"),
+          f"nodes_write puts a tree on a new object, with a material named in a node ({got.get('error') or got.get('warnings')})")
+    code, got = call("nodes_check", {"group": "Post Tree", "on": "Trunk"})
+    check(code == 0 and got.get("ok"), "and it builds")
+
     code, got = call("nodes_use", {"capability": "terrain", "values": {"Resolution": 24}})
     check(code == 0 and got.get("ok"), f"a library capability is built ({got.get('object') if isinstance(got, dict) else got})")
     terrain = got.get("object", "Terrain")
@@ -89,6 +107,25 @@ try:
     check(code == 0 and got.get("ok") and got.get("faces", 0) > 50, "a Code Shape is built")
     code, got = call("web_shape", {"path": os.path.join(work, "post.html"), "object": "Post"})
     check(code == 0 and got.get("ok") and os.path.exists(os.path.join(work, "post.html")), "and written as a live page")
+    # a shape made as a code node has two names (the object and its hidden code object): either works
+    code, got = call("code_node", {"kind": "shape", "code": shape, "name": "Lamp"})
+    check(code == 0 and got.get("ok") and got.get("source") != "Lamp", f"a Code Shape node is made (its code object is {got.get('source')})")
+    source = got.get("source")
+    code, got = call("material", {"name": "Enamel", "color": [0.8, 0.1, 0.1], "objects": ["Lamp"]})
+    check(code == 0 and source in got.get("on", []), f"a material given to the object reaches its code object ({got.get('on')})")
+    code, got = call("get_code", {"name": "Lamp"})
+    check(code == 0 and got.get("ok") and "revolve" in got.get("code", ""), "get_code takes the object's name")
+    code, got = call("web_shape", {"path": os.path.join(work, "lamp.html"), "object": "Lamp"})
+    check(code == 0 and got.get("ok"), "and so does web_shape")
+
+    code, got = call("look_at", {"target": terrain})
+    check(code == 0 and got.get("ok"), f"a big object is framed (from {got.get('distance')} m)")
+    blend = os.path.join(work, "copy.blend")
+    code, got = call("save", {"path": blend})
+    again = call("save", {"path": blend})[1]
+    check(code == 0 and got.get("ok") and os.path.getsize(blend) > 10000 and not again.get("ok") and "overwrite" in again.get("error", ""),
+          "save writes a .blend, and won't replace a file unless told to")
+
     code, got = call("web_live", {"path": os.path.join(work, "post_live.html"), "object": "Post"})
     check(code == 0 and not got.get("ok") and "web_shape" in got.get("error", ""),
           "web_live refuses a shape and names the tool that does it")
@@ -113,6 +150,15 @@ try:
     if has_gpu:
         code, got = call("code_node", {"kind": "particles", "template": "Firefly Swarm", "name": "Flies"})
         check(code == 0 and got.get("ok"), "a GPU particle node is built with a software or real GPU")
+        call("code_stage", {"object": "Flies", "template": "Wander"})
+        code, got = call("code_node", {"object": "Flies", "values": {"no such slider": 1}})
+        offered = str(got.get("error", ""))
+        stage_input = next((part.strip() for part in offered.split(",")
+                            if part.strip().startswith("Wander.") and "Template" not in part), None)
+        check(stage_input is not None, f"a chain's stage sliders are listed with the stage's name ({stage_input})")
+        if stage_input:
+            code, got = call("code_node", {"object": "Flies", "values": {stage_input.rstrip(")"): 0.5}})
+            check(code == 0 and got.get("ok") and "note" not in got, f"and set through code_node ({got.get('error')})")
         page = os.path.join(work, "live", "index.html")
         code, got = call("web_live", {"path": page, "object": "Flies"})
         check(code == 0 and got.get("ok") and got["nodes"][0]["kind"] == "particles" and os.path.exists(page)

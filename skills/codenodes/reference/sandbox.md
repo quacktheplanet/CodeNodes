@@ -13,11 +13,14 @@ python tools/blender_host.py > host.log 2>&1 &
 ```
 
 Wait for `CodeNodes host: ready` in the log (about ten seconds). The line before it says whether
-there is a GPU. Then `status` shows it connected, and every tool works as it does in an open
+there is a GPU; `EGL Error ... EGL_BAD_MATCH` lines above that are harmless. Then `status` shows it connected, and every tool works as it does in an open
 Blender. Stop it with `kill <pid>` when you are done.
 
 - `-- --open scene.blend` starts from a file; `-- --save-on-exit out.blend` saves when stopped.
-- One host is one scene. It keeps everything you make until it stops.
+- One host is one scene. It starts empty (a camera, nothing else) and keeps everything you make
+  until it stops. `save(path)` writes it to a .blend at any time.
+- Running the tools writes `__pycache__` folders beside the code; set `PYTHONDONTWRITEBYTECODE=1`
+  before starting the host if the folder must stay untouched.
 - **GPU code nodes** (kinds `mesh`, `particles`, `deform`, stages) and `viewport` need OpenGL. A
   software one is enough: `apt-get install -y libegl1 libgl1-mesa-dri` on Debian or Ubuntu. Without it,
   shapes, Geometry Nodes, renders and Nodes to Code still work.
@@ -54,8 +57,13 @@ look at it.
   (`python -m http.server`) and open it in a headless browser if you have one (Playwright,
   Puppeteer). Software WebGL is fine. Take a screenshot and look at it. The Nodes to Code page
   sets `window.codenodes` once it has drawn.
-- The `web_page`, `web_shape` and Nodes to Code pages load three.js from cdn.jsdelivr.net. In a
-  sandbox with no route to it, `npm install three` and answer those requests from the local copy
-  in the browser tool (Playwright: `page.route`). The `web_live` page carries everything it needs.
+- Most pages load three.js from cdn.jsdelivr.net, at a version they name. In a sandbox with no
+  route to it, install that exact version and answer the requests from the local copy in the
+  browser tool (Playwright: `page.route`):
+  - Nodes to Code pages: `three@0.180.0` (`build/three.module.js`, which imports `three.core.js`).
+  - `web_page` and `web_shape`: `three@0.147.0` (`build/three.min.js` and files under
+    `examples/js/`, which newer versions no longer have); `web_shape` may also ask for
+    `manifold-3d@4.0.0`, and both ask Google Fonts for a typeface they work without.
+  - `web_live` pages carry everything they need.
 
 Tell the user what you checked and what you could not.

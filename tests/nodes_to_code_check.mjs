@@ -95,6 +95,13 @@ try {
   const seen = new Uint8Array(m.count), above = game.visibleMeshlets(m, { position: [0, 80, 0] }, seen), below = game.visibleMeshlets(m, { position: [0, -80, 0] }, seen);
   say("meshlets", total === tris.indices.length / 3 && big <= 64 && m.indices.length === tris.indices.length && above === m.count && below < m.count / 2,
       `${m.count} meshlets hold every triangle, none over 64 vertices; from below, ${m.count - below} of them are skipped as facing away`);
+  // an object the tree reads can be replaced by another geometry when building
+  const swap = built.scatter.mod, row = swap.inputs.find((i) => i.name === "Surface Object");
+  const flat = gn.meshGrid(60, 60, 30, 30), onFlat = gn.realizeInstances(swap.build({ "Surface Object": flat }));
+  let high = 0;
+  for (let i = 2; i < onFlat.mesh.positions.length; i += 3) high = Math.max(high, Math.abs(onFlat.mesh.positions[i]));
+  say("replacing an object", row && row.takes === "GEOMETRY" && onFlat.mesh.nVerts > 0 && high < 2.5 && onFlat.mesh.nVerts !== scatter.mesh.nVerts,
+      `the scatter read the terrain as an object; handed a flat grid instead, everything sits within ${high.toFixed(2)} m of z = 0`);
   const asset = game.gameAsset(scatter, { meshlets: true, colliders: "boxes" });
   say("gameAsset", asset.triangles.indices.length > 0 && asset.lods.length === 4 && asset.colliders.shapes.length > 10 && asset.meshlets.count > 0, "triangles, levels, shapes and meshlets in one call");
 } catch (e) { say("game", false, String(e.stack || e).split("\n").slice(0, 3).join(" | ")); }

@@ -24,7 +24,7 @@ first). Geometry Nodes: `nodes_help`, `nodes_library`/`nodes_use` for ready-made
 `nodes_find`/`nodes_describe`/`nodes_write`/`nodes_edit` to build or change trees. If Blender
 isn't open, ask the user to open it with the CodeNodes add-on enabled; there is nothing to start.
 Where you can run commands and nobody has Blender open (a sandbox), `tools/blender_host.py` in the
-CodeNodes repo runs one without a window. Out of Blender: `render`, `web_page`, `web_shape`,
+CodeNodes repo runs one without a window. Out of Blender: `render`, `save`, `web_page`, `web_shape`,
 `web_live` (GPU code nodes as a live page) and `nodes_to_code` (a node tree as JavaScript)."""
 
 mcp = MCPServer("codenodes", version="0.1.2", instructions=INSTRUCTIONS)
@@ -157,6 +157,13 @@ def web_shape(path: str, object: str = "", source: str = "", title: str = "", su
         if value:
             args[key] = value
     return _call("web_shape", **args)
+
+
+@mcp.tool()
+def save(path: str, overwrite: bool = False) -> dict:
+    """Save a copy of the scene as a .blend file, to open later or hand to the user. The file
+    open in Blender stays as it is. An existing file is only replaced with overwrite=True."""
+    return _call("save", path=path, overwrite=overwrite)
 
 
 @mcp.tool()

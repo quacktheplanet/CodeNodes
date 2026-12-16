@@ -788,7 +788,19 @@ def object_info(c):
         outs["Geometry"] = empty_geo()
         return outs
     key = c.comp.embed_mesh(f"object:{name}:{'rel' if relative else 'orig'}", data["mesh"])
-    outs["Geometry"] = Val("geo", "geo", emit=lambda top: key)
+    if obj.param:
+        # The object came in through one of the tree's inputs, so build() can be handed another
+        # geometry in its place: the module carries the object as it stood at export, no more.
+        access = f"P[{json.dumps(obj.param)}]"
+        outs["Geometry"] = Val("geo", "geo", deps=frozenset([obj.param]),
+                               emit=lambda top: top.decl("geo", f"({access} != null ? gn.asGeometry({access}) : {key})"))
+        entry = next((e for e in c.comp.inputs if e["name"] == obj.param), None)
+        if entry is not None:
+            entry["replaceable"] = True
+    if not any(o["object"] == name and o["input"] == obj.param for o in c.comp.objects):
+        c.comp.objects.append({"object": name, "input": obj.param, "replaceable": bool(obj.param)})
+    if "Geometry" not in outs:
+        outs["Geometry"] = Val("geo", "geo", emit=lambda top: key)
     return outs
 
 
@@ -1063,6 +1075,8 @@ def collection_info(c):
     separate, reset = c.inp("Separate Children", "bool"), c.inp("Reset Children", "bool")
     if not (separate.is_const and reset.is_const):
         c.refuse("a Collection Info whose switches change isn't supported yet")
+    if not any(o["object"] == name for o in c.comp.objects):
+        c.comp.objects.append({"object": name, "input": coll.param, "replaceable": False, "collection": True})
     items = []
     for child in children:
         if child.get("unsupported"):

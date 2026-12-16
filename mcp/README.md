@@ -66,6 +66,7 @@ The skill's [sandbox reference](../skills/codenodes/reference/sandbox.md) has th
 | `nodes_help`, `nodes_library`, `nodes_use`, `nodes_set_inputs` | ready-made Geometry Nodes capabilities |
 | `nodes_find`, `nodes_describe`, `nodes_list`, `nodes_read`, `nodes_write`, `nodes_apply`, `nodes_edit`, `nodes_explain`, `nodes_check` | read, build, edit and explain any node tree |
 | `web_page` | the scene as an interactive web page with sliders |
+| `save` | a copy of the scene as a `.blend` file |
 | `web_shape` | a Code Shape as a page that rebuilds it live in the browser, at any slider value |
 | `web_live` | an object's GPU code nodes (particles, surfaces, mesh chains) as a page that runs them live in WebGL2 |
 | `nodes_to_code` | a Geometry Nodes tree as JavaScript that builds the same geometry in a browser or game (three.js page, GPU form, colliders, levels of detail, meshlets) |
@@ -102,5 +103,5 @@ independent implementation of that idea.)
 ```bash
 python tests/test_rpc.py                                      # the protocol alone (31 checks)
 blender --factory-startup --python tests/test_server.py       # a real client against Blender (26)
-python tests/test_host.py [blender]                           # Blender with no window, driven from a shell (14)
+python tests/test_host.py [blender]                           # Blender with no window, driven from a shell (25)
 ```

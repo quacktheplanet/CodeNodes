@@ -14,8 +14,10 @@ start: when Blender is open with the add-on enabled, the tools find it by themse
 1. Call `status`. If `connected` is false, ask the user to open Blender with the CodeNodes
    add-on enabled (installing it is in the README). Several open Blenders are listed with
    their ports; `use_blender(port)` switches between them.
-2. Call `guide` once before writing code: it has the helper functions, the rules for each
-   kind of code, and a template for each.
+2. Call `guide` once before writing code: it has the helper functions, and the rules and a
+   template for `mesh`, `shape`, `particles` and `volume`. For `deform` and stages, start from a
+   template by name (`code_node(kind, template=...)`, `code_stage(object, template=...)`); their
+   code is in docs/NODE_REFERENCE.md.
 
 **Working in a sandbox or terminal, with nobody's Blender open?** You can start one yourself,
 with no window, and use every tool. If the `codenodes` tools aren't connected
@@ -39,7 +41,16 @@ Nodes tree holds one code node (plus a To Geometry node after a GPU node, unless
 `make_real=false`), with the code's sliders and the node's settings as inputs on that node. The result names the object, its tree
 (`tree`) and the node group (`node`), so `nodes_read(tree)` and `nodes_edit(tree, ...)`
 can wire it into more nodes (a Transform, a Join, an Instance on Points). Update it with
-`code_node(object=..., code=..., values={...})`.
+`code_node(object=..., code=..., values={...})`. A stage's slider is set the same way, as
+`values={"Wander.strength": 0.5}` (the stage's name, a dot, the slider); a wrong name answers
+with every name there is.
+
+The result also names `source`: the hidden object that holds the code (`CN · Lamp` behind
+`Lamp`). Tools that take an object take either name.
+
+To move or turn what a code node makes, insert a Transform after it with `nodes_edit`. There is
+no tool that asks the height of the ground at a point: read it from `nodes_check`'s sizes, or
+export the terrain with `nodes_to_code` and sample `build()`.
 
 ## The kinds of code
 
@@ -96,6 +107,17 @@ includes live-only GPU nodes too (they're made real just for that frame).
 Mistakes come back as `{"ok": false, "error": "line 3: ..."}` with the line in the code
 you wrote. Read it, fix the code, call again. Slider values survive code edits.
 
+## Colour
+
+`material(name, color, ..., objects=[...])` makes a material and puts it on objects; node trees
+take it by name (`"Material": "Bark"` on a Set Material node, or a material input set with
+`nodes_set_inputs`). The `color`, `roughness` and `metal` lines of the shape language are for
+exported pages and files: in Blender a shape is white until it has a material.
+
+Particles made real are plain points in a render. Give the particle object a material with
+`emission` to make them glow. A stage's `look()` shows in the live viewport and on `web_live`
+pages, not in Cycles.
+
 ## Look at what you made
 
 Always check your work before saying it's done:
@@ -105,7 +127,10 @@ Always check your work before saying it's done:
 2. `look_at(object)` to frame it.
 3. `viewport()` for a quick look, `render()` for a real one. Both return an image. Look at
    it and fix what's wrong: proportions, gaps, floating parts, faceting.
-4. `scene()` lists what exists, each object's kind, sliders, stats and errors.
+4. `scene()` lists what exists, each object's kind, sliders, stats and errors. Read it when a
+   render surprises you: a lamp or object you didn't make may be in the scene (Blender's own
+   startup file has a cube and a lamp). In the user's Blender, ask before removing their things.
+5. `save(path)` writes the scene as a .blend to keep or hand over.
 
 ## Geometry Nodes
 
@@ -126,7 +151,8 @@ Read `nodes_help()` first. The rules that matter:
 | The user wants | Use | What comes out |
 |---|---|---|
 | a picture | `render` | an image, GPU nodes included |
-| a scene to show, with a few sliders | `web_page` | one self-contained page; each slider position is built in Blender first |
+| a scene to show, with a few sliders | `web_page` | one page; each slider position is built in Blender first. It opens on the current camera and lighting, so set `light` and `look_at` first. Objects without a slider stay put when another object's slider moves |
+| the scene itself | `save` | a .blend file |
 | a Code Shape that rebuilds in the browser | `web_shape` | a page that carries the shape language |
 | GPU code nodes running in the browser (particles, surfaces, mesh chains) | `web_live` | a WebGL2 page that runs the nodes' own code, with their sliders |
 | a Geometry Nodes tree as code for their own three.js page or game | `nodes_to_code` | a JavaScript module, its runtime and a page |
@@ -134,8 +160,10 @@ Read `nodes_help()` first. The rules that matter:
 `nodes_to_code` is experimental. Its answer says `live: true` when the whole tree became code,
 or `live: false` when it had to freeze the mesh, with the node that stopped it. Terrain and
 scatter export live; trees with curve nodes (walls, rooms, roofs, stairs, water, paths) export
-frozen. The files also give collision shapes at several levels, levels of detail and optional
-meshlets. Read [reference/nodes-to-code.md](reference/nodes-to-code.md) before using it or
+frozen. An object or collection the tree reads is copied into the module as it stood (the
+answer's `objects` and `notes` say so), so it won't follow its own sliders; an object that comes
+in through a tree input can be replaced when building. The files also give collision shapes at
+several levels, levels of detail and optional meshlets. Read [reference/nodes-to-code.md](reference/nodes-to-code.md) before using it or
 writing code against what it exports.
 
 ## Good habits
