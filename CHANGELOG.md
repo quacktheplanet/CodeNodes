@@ -6,6 +6,8 @@
 - **Fixed: UVs at a seam.** The last face of a full turn, or of a closed outline, had UVs that ran
   back across the whole surface, which showed as a smeared strip under a texture. A Code Shape's
   UVs change slightly as a result: a closed outline's sides now share v by their real lengths.
+- Code Shapes is now under the MIT licence. Its notice is kept with the copy
+  (`codenodes/shapes/LICENSE`). CodeNodes itself stays GPL-3.0-or-later.
 - New in the copy, usable from Python (`codenodes.shapes.export`): glTF export, one UV layout for
   a whole shape, and normal maps baked from a shape's `displace`. Nothing in the add-on's
   interface uses them yet.
