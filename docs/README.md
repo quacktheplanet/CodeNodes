@@ -28,6 +28,7 @@ Start with the [README](../README.md): what CodeNodes is, how to install it, and
 |---|---|
 | [../ROADMAP.md](../ROADMAP.md) | Where things stand, what is next, how to contribute |
 | [testing.md](testing.md) | Running the test suites |
+| [internals.md](internals.md) | How code nodes are built on top of Blender, and why rendering takes turns |
 | [shape-nodes-gaps.md](shape-nodes-gaps.md) | What Shape to Nodes can't convert yet, and how each gap could be closed |
 | [../CHANGELOG.md](../CHANGELOG.md) | Release notes |
 

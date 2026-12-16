@@ -1,51 +1,53 @@
-# GPU nodes
+# GPU code nodes
 
-Code that runs on the graphics card, sitting in your Geometry Nodes tree like any other node.
+A code node is a node you write. It sits in a Geometry Nodes tree like any other node, but its
+behaviour is a few lines of code that run on the graphics card. The code also declares the node's
+inputs and outputs, so the sockets follow what you type.
 
-Each code node is a node you write. The code says which inputs and outputs the node has. Wire code
-nodes together (split streams, merge them, feed one function to many nodes) and CodeNodes compiles
-every path into one GPU program, so splitting an effect into small nodes costs no speed.
+You can wire code nodes together: split a particle stream, merge two, or feed one function to
+many nodes. CodeNodes compiles every path through the graph into a single GPU program, so
+breaking an effect into small nodes costs no speed.
 
-Every node, with its complete code and every socket, is in [NODE_REFERENCE.md](NODE_REFERENCE.md).
+**One rule to remember:** code nodes run and draw on the GPU, live in the viewport. To get
+ordinary Blender geometry, add a **To Geometry** node where you want it. Nothing adds one for
+you.
 
-**The principle: code runs on the GPU by default, and one node makes it geometry.** Every code node
-runs and displays on the GPU, live in the viewport: particles, raymarched surfaces, mesh code. No
-code node has a "display as mesh" option. The only way to get real Blender geometry is the
-**To Geometry** node. Its header says what it outputs: **To Points** after particles, **To Mesh**
-after a surface or mesh chain. Nothing adds one for you, not the Add menu and not the templates.
-You put it where you want geometry.
+New here? Start with [getting-started.md](getting-started.md). Every starter node, with its
+complete code, is in [NODE_REFERENCE.md](NODE_REFERENCE.md).
 
-## What you see
+## The nodes
 
-**Shift A › CodeNodes** in the Geometry Nodes editor offers:
+**Shift A › CodeNodes** in the Geometry Nodes editor offers these. 3D View › Add › Mesh makes
+the same nodes on a new object.
 
 | Node | What it does | Starters |
 |---|---|---|
-| **To Geometry** | Turns the GPU node or chain before it into real geometry | — |
-| **Join Particles** | Merges two particle streams: the stages after it apply to both | — |
-| **GPU Cache** | Bakes the GPU simulation passing through it and plays it back | — |
 | **GPU Particles** | A particle source you write: `spawn(p)`, and optionally `update(p, dt)` | Galaxy, Flow, Attractor, Swirl, Fountain, Firefly Swarm, Spark Ball, Points from Function, Belt, Ring, Nebula |
+| **GPU Stage** | One step in a chain: what particles do, how they look, a warp, a mesh deform, or functions for other nodes | listed below |
 | **GPU Surface (SDF)** | A shape from a distance function (`float sdf(vec3 p)`), raymarched | Castle, Planet, Saturn, Sun, Donut, Rounded Box, Gyroid Ball, Blob |
 | **GPU Mesh** | Code run on every vertex of the mesh wired into it (`void deform(inout Vertex v)`) | Wave, Noise Displace, Mesa, Planet Terrain, Twist |
-| **GPU Stage** | One step in a chain: what particles do, how they look, a warp, a mesh deform, or functions for other nodes | see below |
-| **Code Shape** | A model built from a parametric description; real geometry straight away | Desk Lamp, Vase |
+| **Join Particles** | Merges two particle streams; the stages after it apply to both | — |
+| **GPU Cache** | Bakes the simulation passing through it and plays it back | — |
+| **To Geometry** | Turns the GPU node or chain before it into real geometry | — |
+| **Code Shape** | A model written as text; real geometry straight away (see [code-shapes.md](code-shapes.md)) | Desk Lamp, Vase |
 
-The GPU Stage starters, by section:
-- **Particle stages** (what particles do): Wander, Rise, Gravity, Vortex, Drag, Blink, Push by Field,
-  Collide with Shape, Gravity to Bodies, Collide with Bodies
-- **Particle looks** (how they're drawn live): Glow Look, Firefly Look, Streak Look (trails),
+The GPU Stage starters, by menu section:
+
+- **Particle stages** (what particles do): Wander, Rise, Gravity, Vortex, Drag, Blink, Push by
+  Field, Collide with Shape, Gravity to Bodies, Collide with Bodies
+- **Particle looks** (how they are drawn live): Glow Look, Firefly Look, Streak Look (trails),
   Material Look (a Blender material, lit by the scene), Star Colours (a `temp` attribute and its
   blackbody colour)
-- **Warps** (particles and meshes alike): Bend, Taper, Follow Body (carries things along with a moving
-  body)
-- **Mesh stages**: Ripple, Sway by Field, Colour by Height
-- **Functions** for other nodes: Wind Field, Orbits and Figure Eights (the same four outputs, so either
-  can replace the other)
-- **Lighting**: Scene Lights
+- **Warps** (for particles and meshes alike): Bend, Taper, Follow Body (carries things along with
+  a moving body)
+- **Mesh stages:** Ripple, Sway by Field, Colour by Height
+- **Functions** for other nodes: Wind Field, Orbits, and Figure Eights (the last two have the
+  same four outputs, so either can replace the other)
+- **Lighting:** Scene Lights
 
-3D View › Add › Mesh makes the same nodes on a new object.
+## Writing a node
 
-## Writing a node: its sockets come from its code
+A node's sockets come from comment lines at the top of its code.
 
 ```glsl
 // Push by Field: a force from a function wired into 'field'
@@ -62,50 +64,76 @@ void behave(inout Particle p, float dt) {
 vec3 force(vec3 q) { return -q * amount; }
 ```
 
-That node gets these inputs: a Particles stream, `field` (a function socket), `amount`, `steps`,
-`tint`. It gets these outputs: the Particles stream, `heat` (a field), and `force` (a function
-socket). The sockets change as soon as you edit the code. `// @param name default min max` still
-works: it means `@in float`.
+That node gets five inputs (a Particles stream, `field`, `amount`, `steps` and `tint`) and three
+outputs (the Particles stream, `heat` and `force`). The sockets change as soon as you edit the
+code.
 
-**Which streams a node has** follows from the functions it defines:
+### Declarations
 
-| The code defines | The node | What it's for |
+| Line | Meaning |
+|---|---|
+| `@in float name default [min max]` | a slider |
+| `@in int name default [min max]` | a whole number |
+| `@in color name r g b` | a colour socket; inside the code it is a `vec3` |
+| `@in func RET name(ARGS) [= value]` | a function input. Wire another node's function output into it, then call it by name. With nothing wired in, it returns zero, or the value after `=`. |
+| `@in material name` | a Material socket. Its values arrive as `name_base`, `name_roughness`, `name_metallic`, `name_emit` and `name_alpha`. |
+| `@out func name` | one of your functions becomes an output socket |
+| `@out attr name [default]` | a per-particle value. Every later node can read and write `p.name`. It is also a field output on the node, and To Geometry writes it as an attribute. Up to four per chain. |
+| `@shape point\|glow\|firefly` | how a look node draws each particle |
+
+`// @param name default min max` also works; it means `@in float`.
+
+End a declaration with a sentence in quotes and it becomes that socket's tooltip. The code's
+first comment line is the node's description:
+
+```glsl
+// Wander: lazy curl-noise drifting, like insects on a summer evening.
+// @in float calm 0.92 0.0 0.999  "How smoothly they turn: higher = lazier, smoother paths"
+```
+
+![A socket's tooltip](tooltip.png)
+
+### Which functions make which node
+
+What a node does follows from the functions its code defines.
+
+| The code defines | The node has | What it is for |
 |---|---|---|
 | `void spawn(inout Particle p)` | Particles out | a source: where particles are born |
 | `void update(inout Particle p, float dt)` | (on a source) | the source moves its own particles; optional |
-| `void born(inout Particle p)` | Particles in and out | runs once when a particle is (re)born, e.g. to set an attribute |
-| `void behave(inout Particle p, float dt)` | Particles in and out | every step: change the velocity; the chain moves the particle |
-| `vec4 look(Particle p)` | Particles in and out | how it's drawn live: colour and alpha |
+| `void born(inout Particle p)` | Particles in and out | runs once when a particle is born or reborn, for example to set an attribute |
+| `void behave(inout Particle p, float dt)` | Particles in and out | runs every step: change the velocity, and the chain moves the particle |
+| `vec4 look(Particle p)` | Particles in and out | how it is drawn live: colour and alpha |
 | `vec3 warp(vec3 q)` | Particles **and** Mesh in and out | where things are *shown*: bends particles and meshes alike |
-| `void deform(inout Vertex v)` | Mesh in and out | change each vertex of a mesh |
-| `float sdf(vec3 p)` | an `sdf` function output | a GPU Surface; wire it into Collide with Shape |
+| `void deform(inout Vertex v)` | Mesh in and out | changes each vertex of a mesh |
+| `float sdf(vec3 p)` | an `sdf` function output | a GPU Surface; can be wired into Collide with Shape |
 
-**Functions can take anything**: ints, several arguments, or none. Orbits declares
-`vec3 planetPos(int i, float t)`, `float planetRadius(int i)` and `int planetCount()`, and a node that
-wants them writes `// @in func vec3 bodyPos(int i, float t)`. A function wired into another node is
-included in that node's program once, with its own name prefix, however many nodes use it.
+A `Particle` carries `position`, `velocity`, `age`, `life` and a per-particle `seed`.
 
-**Time:** `uTime` is the simulation's time in seconds; while the viewport previews a paused scene it
-runs ahead of the timeline. `uSceneTime` is the timeline's time: it stays on the timeline's frame
-during the preview. Use it for anything that must line up with real geometry. In the Galaxy scene the
-planets are real meshes placed at `planetPos(i, uSceneTime)`, and the asteroids' gravity uses the same
-time, so while you preview a paused scene the asteroids keep moving round planets that stay put.
+### Functions as inputs and outputs
 
-**Declarations:**
-- `@in float|int name default [min max]`: a slider or whole number.
-- `@in color name r g b`: a colour socket (inside the code it's a `vec3`).
-- `@in func RET name(ARGS) [= value]`: a function input. Wire another node's function output into
-  it, then call it by name. With nothing wired in it returns zero, or the value after `=`.
-- `@out func name`: one of your functions becomes an output socket.
-- `@out attr name [default]`: a per-particle value. Up to four per chain. Every later node can read
-  and write `p.name`. It's also a field output on the node, and To Geometry writes it as an
-  attribute, so ordinary nodes can use it after conversion.
-- `@shape point|glow|firefly`: how a Look node draws each particle.
+A function can take whole numbers, several arguments, or none. The Orbits node declares
+`vec3 planetPos(int i, float t)`, `float planetRadius(int i)` and `int planetCount()`. A node
+that wants one of them writes `// @in func vec3 bodyPos(int i, float t)` and calls `bodyPos`.
 
-**Names don't clash.** Each node's functions, constants and sliders get a per-node prefix, so two
-nodes can both have a slider called `strength` or a helper called `hash()`. Attributes are the
-exception: they're shared across the chain by name, on purpose. Compile errors name the node and the
-line in the code you wrote (`node 'Wander', line 4: undefined variable "gravty"`).
+One function output can feed any number of nodes. Each compiled program includes it once.
+
+### Time
+
+- `uTime` is the simulation's time in seconds. While the viewport previews a paused scene, it
+  runs ahead of the timeline.
+- `uSceneTime` is the timeline's time. Use it for anything that must line up with real geometry,
+  such as particles orbiting a planet that is a real mesh.
+
+### Names and errors
+
+Each node's functions, constants and sliders are private to it, so two nodes can both have a
+slider called `strength` or a helper called `hash()`. Attributes are the exception: they are
+shared along the chain by name, on purpose.
+
+A compile error names the node and the line in the code you wrote, for example
+`node 'Wander', line 4: undefined variable "gravty"`. A mistake is a message on the node, never
+a crash.
 
 ## Chains and graphs
 
@@ -119,283 +147,196 @@ line in the code you wrote (`node 'Wander', line 4: undefined variable "gravty"`
 [Swirl] ──────┘
 ```
 
-- **Particles** travel on Particles sockets (a Bundle socket, shown in its own colour). Per step, the
-  source's `update` runs, then every stage's `behave` in the order they're wired; if the source has no
-  `update`, the chain then moves each particle by its velocity. `born` runs after `spawn`. The last
-  `look` decides how particles are drawn. Every `warp` runs in order where particles are shown and
-  made real, never where they're simulated: straighten a Bend and the swirl is exactly as before.
-- **Meshes** travel on ordinary Geometry sockets. A GPU Mesh node (or a stage with `deform` or `warp`
-  wired straight to ordinary geometry) heads a mesh chain; each later stage's `deform` and `warp` run
-  in order.
-- **Functions** travel on Closure sockets. One function output can feed any number of nodes, in any
-  chains of the same tree; each program includes it once, with its own prefix.
+Three kinds of thing travel between code nodes, each on its own kind of socket:
+
+- **Particles** travel on Particles sockets. Each step, the source's `update` runs, then every
+  stage's `behave` in the order they are wired. If the source has no `update`, the chain then
+  moves each particle by its velocity. The last `look` decides how particles are drawn.
+- **Meshes** travel on ordinary Geometry sockets. A GPU Mesh node heads a mesh chain; each later
+  stage's `deform` and `warp` run in order.
+- **Functions** travel on Closure sockets.
+
+Attributes come out as float fields. Blender won't wire a Particles output into a geometry
+input, so particles reach the rest of your tree only through To Geometry.
+
+A **warp** changes where things are shown and converted, never where they are simulated.
+Straighten a Bend node and the motion underneath is exactly as it was.
+
+![The same Bend node on a galaxy of particles and on a mesh column](bend.jpg)
+
+### Splitting and merging
+
+- **Splitting.** Wire one Particles output into several nodes and the stream splits. Branches
+  that differ only in looks and warps share one simulation: the particles are stepped once and
+  drawn once per branch. A branch with its own behaviour after the split runs its own copy of
+  the simulation, which starts identical and then diverges.
+- **Merging.** Join Particles takes two streams. Every node after it acts on both, they are
+  drawn together, and a To Geometry after it outputs both.
+- **To Geometry partway along** outputs the stream as it is at that point. The rest of the chain
+  still draws live.
 
 ![Heads and trails from one simulation, grass swayed by the same wind, and two merged streams](graph_live.jpg)
 
 ![The graph behind it, in labelled frames](graph_nodes.jpg)
 
-**How a graph is evaluated.** CodeNodes turns the graph into *pipelines*: every path from a source to
-where a stream ends (a node nothing continues from, drawn live, or a node wired into To Geometry, made
-real there). Each pipeline is one GPU program.
+For a larger graph, where one node's functions drive planets, asteroids and a ring at once, see
+the Galaxy in [tour.md](tour.md).
 
-- **Branches.** An output wired into several stages splits the stream: each branch goes its own way.
-  Branches that differ only in looks and warps **share one simulation** (the same source and born /
-  behave stages, functions and attributes): the particles are stepped once and drawn once per
-  branch. A branch with its own behaviour after the split runs its own copy of the simulation, which
-  starts identical and then diverges. The first path keeps the source node's own object; each extra
-  branch gets a hidden object in the CodeNodes Sources collection (named `source › last stage`).
-- **Merging.** Join Particles takes two streams. Everything wired after it runs on both (each source
-  keeps its own simulation), they're drawn together, and a To Geometry after it outputs both.
-- **To Geometry partway along.** It outputs the stream as it is at that point; the rest of the chain
-  still draws live.
-- **Colours on the sockets:** Particles (bundle), Mesh or Geometry (geometry), functions (closure),
-  attributes (float field). Blender won't wire a Particles output into a geometry input, so particles
-  reach the rest of your tree only through To Geometry.
+## Working on a node
 
-## A bigger graph: the Galaxy
-
-The Galaxy scene (see the README, and `examples/galaxy_scene.py`) is built to show four things a single
-chain can't:
-
-| Idea | In the Solar System tree |
-|---|---|
-| **Reuse**: one node, several times, different inputs | three Planet Terrain + Colour by Height chains: a rocky, an ocean and an ice planet |
-| **Sharing**: one output, many consumers | Orbits' `planetPos`, `planetRadius`, `planetMass`, `planetCount` feed Points from Function, Gravity to Bodies, Collide with Bodies and Follow Body |
-| **Mixing**: GPU code and native nodes interleaved | Ico Sphere → Planet Terrain → Colour by Height → To Mesh → Set Material → Geometry to Instance → Instance on Points, on points placed by Points from Function |
-| **Interaction**: systems affecting each other | the asteroid belt is pulled by the planets and bounces off them; the ring follows its planet |
-
-Switch Orbits' Template to Figure Eights and the planets, the asteroids' gravity and collisions, and
-the ring all follow the new paths (tests/test_galaxy.py checks each of these).
-
-![The Galaxy's node tree, in labelled frames](galaxy_nodes.jpg)
-
-## Everything on the node
-
-**Every socket has a tooltip.** Hover over it in the node editor. A code's own sliders take theirs from
-the sentence in quotes at the end of their line, and the node's description is the code's first comment
-line:
-
-```glsl
-// Wander: lazy curl-noise drifting, like insects on a summer evening.
-// @in float calm 0.92 0.0 0.999  "How smoothly they turn: higher = lazier, smoother paths"
-```
-
-![A socket's tooltip](tooltip.png)
-
-- **✎ Edit Code** (the first input) works as a button. Switch it on and the code opens in a pop-up
-  Text Editor window; the toggle switches itself back off. Double-clicking a code node, or pressing
-  Ctrl+E in the Node Editor, does the same. The node recompiles as you type.
-- **Template** is a dropdown. Picking another loads that starter. If you had edited the code, your
-  version is kept in a backup text named "… (before *template*)".
+- **✎ Edit Code** is the first input. Switch it on and the code opens in a Text Editor window;
+  the toggle switches itself back off. Double-clicking the node, or pressing Ctrl E in the Node
+  Editor, does the same. The node recompiles as you type.
+- **Template** is a dropdown that loads another starter. If you had edited the code, your
+  version is kept in a text block named "… (before *template*)".
 - **The code's own inputs** are sockets you can type into or wire up.
-- **Settings** are inputs too, in closed panels: Count and Emit From on sources; Look (colour mode,
-  colours, Glow, point size, brightness); Simulation (substeps, pre-warm, stagger); Bounds for surfaces.
-- **The header** shows the status: `Galaxy · live · 1.0M`, `Wander · in chain`, `Castle · real`, or
-  `⚠` and the error.
-- **Tab into the node** and one frame shows the code, another the full status or error.
+- **Settings** are inputs too, in closed panels: Count and Emit From on sources; Look (colour
+  mode, colours, glow, point size, brightness); Simulation (substeps, pre-warm, stagger); Bounds
+  for surfaces.
+- **The header** shows the status: `Galaxy · live · 1.0M`, `Wander · in chain`, `Castle · real`,
+  or `⚠` and the error.
+- **Tab into the node** to see its code in one frame and its full status or error in another.
 
-**To Geometry's inputs:**
-- **Particles** (after a particle chain) or **Geometry** (after a surface or mesh chain): the input
-  follows what's wired into it.
-- **When**, a dropdown:
-  - Automatic: every frame for particles and code that reads the time; when something changes
-    otherwise
-  - Every Frame
-  - When Changed
-  - Only for Render: stays live in the viewport, and is converted for renders (F12, Ctrl+F12)
-- **Resolution** for surfaces, or **Max Points** for particles.
-- **Keep Velocity** and **Keep Age** pick which particle attributes to write. The chain's own
-  attributes (`brightness`, `phase`, …) are always written.
+The Node Editor sidebar (N) holds only what Blender can't put on a node: an Edit Code button, an
+Add To Geometry button, and the full error text.
 
-Its header says what it outputs and what that costs, for example `To Points · 5 ms` or
-`To Mesh · 210 ms`. It used to be called Make Real; older files are renamed when they open.
+## To Geometry
 
-## Paused, but still moving
+To Geometry turns what comes before it into real geometry. Its header says what it outputs and
+what that costs, for example `To Points · 5 ms` or `To Mesh · 210 ms`.
 
-Behaviour nodes (Wander, Rise, Vortex, Drag, …) change how particles *move*, so with the timeline
-stopped their sliders would show nothing. While playback is paused, the viewport keeps its own clock
-running: live particle chains (and surfaces or mesh code set to Animate) keep simulating, so a slider
-you drag shows its effect straight away. Dragging Wander's strength from 0.5 to 4 took the particles'
-median speed from 0.53 to 2.0 m/s within 0.6 s (tests/test_live_preview.py).
+| Input | What it does |
+|---|---|
+| **Particles** or **Geometry** | what to convert; the input follows what is wired into it |
+| **When** | *Automatic* (every frame for particles and for code that reads the time; otherwise when something changes), *Every Frame*, *When Changed*, or *Only for Render* (stays live in the viewport and is converted for F12 and Ctrl F12) |
+| **Resolution** / **Max Points** | the mesh resolution for a surface, or a cap on the number of points |
+| **Keep Velocity**, **Keep Age** | which particle attributes to write. The chain's own attributes are always written. |
 
-- The scene frame doesn't change. The preview runs its own copy of each simulation, so renders,
-  To Geometry and the GPU Cache always use the real frame.
-- Playing the timeline takes over from the preview; changing the frame restarts the preview there.
-- It stops when nothing is drawing (Blender minimised) and while rendering.
-- Switch it off in Preferences › Add-ons › CodeNodes › "Keep simulating in the viewport while paused".
+Particles come out as points with `velocity`, `speed`, `age`, `life` and the chain's attributes.
+A mesh chain comes out with the same topology, new positions, and `color` and `value`
+attributes. A surface comes out as a watertight mesh.
 
-## Live, and converted
+In a shader, read **`speed`**, not `velocity`: Blender reserves `velocity` for motion blur, and a
+shader can't read it back.
+
+## Live versus converted
 
 | | A GPU chain on its own | With To Geometry after it |
 |---|---|---|
-| Shown by | Drawn straight from GPU memory into the 3D viewport, depth-tested against your objects: points, glowing sprites, or fireflies with flapping wings | Real points (`velocity`, `speed`, `age`, `life`, and the chain's attributes) or a real mesh (with `color` and `value` from GPU Mesh) |
-| Speed | 1M particles at about 190 fps; the five-node firefly chain at about 150; a bent galaxy at about 140 (RTX A4500) | What copying into Blender costs: 2,500 fireflies in about 5 ms; the Castle at resolution 192 in about 210 ms |
-| Selectable, visible to later nodes, Blender's F12 | No: a viewport picture | Yes, like after Realize Instances |
+| What you get | A picture drawn from GPU memory into the 3D viewport, depth-tested against your objects | Real points or a real mesh |
+| Speed (NVIDIA RTX A4500) | 1 million particles at about 190 fps; the firefly chain at about 150 | The cost of copying into Blender: 2,500 fireflies in about 5 ms; the Castle at resolution 192 in about 210 ms |
+| Selectable, visible to later nodes | No | Yes |
 
-**Where live surfaces meet meshes:** a surface is marched at Live Resolution and scaled up, with its
-depth read unfiltered, so it meets Blender's own objects without a dark fringe (left: before 0.4.1,
-right: now).
+## While the timeline is paused
 
-![The castle's gate before and after](archway_before_after.jpg)
+Behaviour nodes change how particles *move*, so with the timeline stopped their sliders would
+show nothing. To avoid that, the viewport keeps its own clock running while playback is paused:
+live particle chains keep simulating, and a slider you drag shows its effect straight away.
 
-**Where a mesh chain gets its mesh:** Blender can't hand a node's incoming geometry to Python. So
-CodeNodes keeps a hidden "tap": an object whose Geometry Nodes are a trimmed copy of your tree,
-ending at the chain's Mesh input. It's kept in step with your tree automatically.
-
-**The helpers are out of the way:** the objects behind code nodes (and taps) live in the "CodeNodes
-Sources" collection, which is excluded from the view layer. Object Info still reads them.
+- The scene frame doesn't change. Renders, To Geometry and the GPU Cache always use the real
+  frame.
+- Playing the timeline takes over from the preview. Changing the frame restarts the preview
+  there.
+- The preview stops while rendering and when nothing is being drawn.
+- To switch it off: Preferences › Add-ons › CodeNodes › "Keep simulating in the viewport while
+  paused".
 
 ## Rendering
 
-The GPU must never run while Blender's renderer works: that crashes Blender. So:
+**Press F12.** When a scene has GPU code nodes, F12, Ctrl F12 and Render › Render Image / Render
+Animation include them. For each frame, CodeNodes steps the GPU chains to that frame, converts
+them, and then lets Blender render. Chains without a To Geometry are converted just for the
+render and then go back to live. No bake is needed.
 
-1. **F12, Ctrl+F12 and Render › Render Image / Render Animation**, when the scene has GPU code nodes.
-   For each frame, on Blender's main thread:
-   1. Step every GPU chain to that frame.
-   2. Convert it. Chains without To Geometry (or set to Only for Render) are converted just for the
-      render, then go back to live.
-   3. Render that one frame and wait for it.
+- A still lands in the Render window. An animation is written to the output path in its format,
+  movies included.
+- A scene without GPU nodes gets Blender's own render, unchanged.
+- The Rendered viewport (EEVEE or Cycles) keeps drawing the live GPU nodes.
+- To switch this off: Preferences › Add-ons › CodeNodes › "F12 and Render menu include GPU
+  nodes".
 
-   The GPU and the renderer take turns, so no bake is needed. A still lands in the Render window. An
-   animation is written to the output path in the output format; a movie format is written by
-   rendering the frames, then encoding them with Blender's own movie writer. The tests press the real
-   keys (tests/test_render_f12.py) and count GPU work during rendering: it stays at 0.
-   - How: CodeNodes adds F12 and Ctrl+F12 to the Screen key map and takes the Render menu's first two
-     items, calling `codenodes.render_auto`. A scene without GPU nodes, or the preference "F12 and Render
-     menu include GPU nodes" switched off, gets Blender's own render.
-   - Why not a render handler: Blender runs render_init, and frame_change_pre during an animation render,
-     on the render job's thread, where GPU work crashes.
-   - Not covered: `bpy.ops.render.render()` called directly by a script in a window. It renders what is
-     real (To Geometry results, bakes). Use `bpy.ops.codenodes.render()` in a script.
-2. **The Rendered viewport** (EEVEE or Cycles) keeps drawing the live GPU nodes over the render.
-   CodeNodes refuses all GPU work while any final render runs.
+**The live glow is not lighting.** It is a viewport drawing. A render shows what your nodes
+build from the converted points. The demo scene, for example, places a small firefly model on
+each point and lights it from the `brightness` attribute.
 
-The live glow is a viewport drawing, so a render gets what your nodes build from the converted
-points. The demo places a small firefly model on each point, flaps its wings from `phase` and the
-time, lights its abdomen from `brightness`, and adds bloom in the compositor.
+**From a script,** call `bpy.ops.codenodes.render()` (or `render(animation=True)`).
+`bpy.ops.render.render()` renders only what is already real.
 
-**Command-line and farm renders** (`blender -b scene.blend -a`, or `-f N`) need **Blender 5.2 or later**,
-whose `gpu.init()` gives background mode the GPU, and CodeNodes enabled in that Blender. Nothing else to
-do: when the render starts, CodeNodes steps every frame of the range on the GPU, makes it real and keeps it
-as a mesh, then swaps each frame's meshes in as Blender renders it. (It has to be done up front: once the
-first frame has rendered, Python can't use the GPU again until the render ends; measured on 5.2.2.) A
-script can also call `bpy.ops.codenodes.render(animation=True)`, which takes turns frame by frame as F12
-does. tests/test_cli_render.py renders a scene both ways in separate `blender -b` processes and checks the
-frames are identical. Before 5.2, background Blender has no GPU for add-ons: bake first, and the farm
-renders the bake.
+**From the command line or on a render farm** (`blender -b scene.blend -a`), GPU nodes are
+included on Blender 5.2 and newer, with CodeNodes enabled in that Blender. On 5.0 and 5.1,
+background Blender has no GPU: bake first, and the farm renders the bake.
 
 ## Baking
 
-- **Blender's Bake node after To Geometry** works like on any geometry: bake a range (Animation
-  mode), scrub it, render it with F12, with the code nodes switched off or the add-on gone. CodeNodes
-  converts each frame before Blender evaluates it (a frame_change_pre handler), which is what the
-  Bake node captures. In a script, refresh the object (`obj.update_tag()`) after baking; Blender's UI
-  does that itself.
-- **GPU Cache** bakes a live simulation itself, before any To Geometry:
-  - **Mode**: Live (simulate on the GPU every frame) or Cached (play the baked frames).
-  - **Start / End**: the frames to bake. Outside them, the nearest baked frame shows.
+- **Blender's own Bake node** works after To Geometry as it does on any geometry: bake a range,
+  scrub it, and render it, with the code nodes switched off or the add-on removed.
+- **GPU Cache** bakes a live particle simulation before any To Geometry.
+  - **Mode:** *Live* simulates every frame; *Cached* plays the baked frames.
+  - **Start / End:** the frames to bake. Outside them, the nearest baked frame shows.
   - **⟳ Bake Now** and **✕ Clear** are toggles that act as buttons.
-  - The header says what's there: `Cached 1–48 · 13.0 MB`.
-  - What's cached is the simulation of every pipeline passing through the node (its source and
-    born/behave stages); looks and warps after it stay live, so you can restyle a cached simulation.
-  - Cached frames play back when scrubbing, feed To Geometry and Render with CodeNodes, and are stored
-    next to the .blend in `codenodes_cache/<source>/` (until the file is saved, in Blender's temp folder).
-  - The format is per frame: position, velocity, age, life and each attribute as 16-bit floats,
-    zlib-compressed. Measured: 20,000 particles × 48 frames = 13.0 MB (14.25 bytes per particle per
-    frame), baked in under a second; positions within 1 mm of the live simulation.
+  - The header says what is there, for example `Cached 1–48 · 13.0 MB`.
+  - Only the simulation is cached. Looks and warps after the cache stay live, so you can restyle
+    a cached simulation.
+  - Frames are stored next to the .blend, in `codenodes_cache/`. As a guide to size, 20,000
+    particles over 48 frames take about 13 MB.
 
-## Lighting
+For code that becomes an object directly, see **Bake to Disk** in
+[rendering.md](rendering.md).
 
-- **Scene Lights** (Add › CodeNodes › Lighting) turns the scene's lamps (sun, point, spot, area, up to
-  8, brightest first) and world colour into a function, `light(p, n, v, albedo, roughness, metallic)`:
-  Lambert diffuse and GGX specular, the main lobes of Principled BSDF, with each lamp's size widening
-  its highlight as EEVEE's soft lamps do. The light data are hidden inputs CodeNodes keeps in step with
-  the scene (move a lamp and the light moves; nothing recompiles), in the space of the object whose
-  tree holds the node. Its inputs: intensity and world.
-- **Material Look** takes a Blender material (a Material socket) and brings in its Principled BSDF
-  values: base colour, roughness, metallic, emission (colour × strength), alpha. Wire Scene Lights'
-  `light` into it and particles are shaded by the scene's lamps; wire its `material` output into a GPU
-  Surface.
-- **GPU Surfaces** have **Lights** and **Material** inputs. With Scene Lights and a Material Look wired
-  in, the raymarched surface is lit by the scene's lamps with that material (soft self-shadows for the
-  two brightest lamps) instead of its built-in sun and sky. Side by side with the same surface made
-  real and lit by EEVEE, the two look close:
+## Lighting and materials
 
-  ![A GPU Surface lit by Scene Lights with a Material Look (left) and the same surface made real in EEVEE (right)](lit_compare.jpg)
-- **Any node can declare** `// @in material mat` (a Material socket; its values arrive as `mat_base`,
-  `mat_roughness`, `mat_metallic`, `mat_emit`, `mat_alpha`) and `// @in hidden name` (a value the
-  add-on fills in, with no socket).
+- **Scene Lights** (Shift A › CodeNodes › Lighting) turns the scene's lamps and world colour
+  into a function that other code nodes can call. It reads up to eight lamps (sun, point, spot
+  and area), brightest first. Move a lamp and the light moves.
+- **Material Look** takes a Blender material and brings in its Principled BSDF values: base
+  colour, roughness, metallic, emission and alpha. Wire Scene Lights into it and particles are
+  shaded by the scene's lamps.
+- **GPU Surfaces** have **Lights** and **Material** inputs. With Scene Lights and a Material
+  Look wired in, the raymarched surface is lit by the scene's lamps, with soft self-shadows for
+  the two brightest. Without them, a surface lights itself with a sun, sky and soft shadows.
 
-## Feeding it from Geometry Nodes
+![A GPU Surface lit by Scene Lights with a Material Look (left) and the same surface converted and lit by EEVEE (right)](lit_compare.jpg)
 
-- **Values:** a typed value, a Value or Integer node, a reroute, or the modifier's own input.
-  A value computed by other nodes (Math, Scene Time, ...) is evaluated onto one point by a hidden helper
-  object and read back each sync; renders refresh it for every frame. A field is read at the origin.
-- **Geometry for particles:** the source's **Emit From** object input. CodeNodes reads that object's
-  evaluated geometry (points, or a surface sampled evenly by area), including what its own Geometry
-  Nodes make, and re-reads it when the object changes. Use `emitPoint(seed)` and `emitNormal(seed)`
-  in `spawn`.
-- **Geometry for mesh chains:** anything wired into the first node's Mesh input, through the tap.
+## Feeding a code node from Geometry Nodes
 
-## Starter library: proposals to choose from
+- **Values.** Type a value, or wire in a Value or Integer node, a reroute, or the modifier's own
+  input. A value computed by other nodes (Math, Scene Time and so on) works too. A field is read
+  at the origin.
+- **Geometry for particles.** Set the source's **Emit From** input to an object. CodeNodes reads
+  that object's evaluated geometry, including what its own Geometry Nodes make, and re-reads it
+  when the object changes. In `spawn`, call `emitPoint(seed)` and `emitNormal(seed)`.
+- **Geometry for mesh chains.** Wire anything into the first node's Mesh input.
 
-Only the starters the demos need are built (since 0.4 also Streak Look, Material Look, Sway by Field
-and Scene Lights). Here are proposals for the rest, particles and meshes separately, for you to pick
-from:
+## Make Native
 
-**Particles**
-- Sources: Emit from Curve, Burst (all at once, on a trigger frame), Grid, Inside Volume
-  (fill an SDF), From Points (one particle per point of a Geometry Nodes point cloud)
-- Behaviours: Attract to Point, Orbit, Flock (align, cohere, separate, via a spatial hash), Turbulence
-  (fBm), Collide with Ground, Stick to Surface, Age-based Colour, Size over Life, Kill Outside Bounds,
-  Follow Curve, Springs to Rest Position (for jiggly "made of particles" objects)
-- Looks: Trails (fading history, beyond Streak Look's motion streak), Sparks, Smoke Puff (soft,
-  growing, fading), Dust Motes (depth-of-field-like softness), Colour Ramp by Speed
-- Effects on the whole system: Bloom Strength, Density Tint, Fade by Distance
+**Make Native** replaces a GPU Surface node with real Geometry Nodes that do the same maths, so
+the file no longer needs CodeNodes at all. It needs
+[ExpressNode](../expressnode/README.md), which is in this repository.
 
-**Meshes**
-- Deformers: Wave, Noise Displace, Twist, Bend, Taper, Inflate, Melt (gravity sag), Explode (pieces fly
-  by face), Shrinkwrap to SDF, Lattice-like Cage
-- Colour and data: Curvature, Ambient Occlusion (GPU), Height Gradient, Distance to Point, Vertex Noise
-  Colour
-- Fields for other nodes: Wind, Vortex Field, SDF Primitives (sphere, box, capsule) as function outputs
+## Limits
+
+- **Live results are a picture until converted.** They aren't selectable and later nodes can't
+  see them.
+- **A converted branch runs its own simulation.** Live branches share one simulation, but a
+  branch that To Geometry converts steps its own copy.
+- **Join Particles is for particles.** Merge meshes with an ordinary Join Geometry after To
+  Geometry.
+- **GPU Cache caches particle simulations only.** Bake surfaces and mesh chains with Blender's
+  Bake node after To Geometry.
+- **Up to four per-particle attributes per chain.**
+- **Glow can clip to white** in the Solid viewport where very many glowing particles pile up.
+  Lower the brightness, or use fewer, larger particles.
+- **No shadows between GPU nodes and Blender objects,** in either direction.
+- **Scene Lights reads lamp basics only.** Lamp textures, IES profiles, light linking and
+  material nodes beyond the Principled BSDF's own values are ignored. Particles lit by a
+  Material Look are shaded as small spheres facing the camera.
+- **A modifier stacked before the Geometry Nodes modifier isn't seen** by a mesh chain.
+- **Tested hardware:** NVIDIA GPUs, on Windows (OpenGL) and Linux (OpenGL and Vulkan). AMD,
+  Intel and macOS haven't been tried.
 
 ## Blender versions
 
-Blender 5.0.1, 5.1.2 and 5.2.2 all have what this needs: compute shaders, image load/store, Menu, Bundle
-and Closure sockets, and frames that show text. The same tests run on all three.
+CodeNodes needs Blender 5.0 or newer. The same tests run on 5.0, 5.1 and 5.2. From 5.2,
+background Blender has a GPU, so command-line renders include GPU nodes.
 
-5.2 changed two things CodeNodes deals with:
-- **Modifier inputs** moved from ID properties (`mod["Socket_2"]`) to RNA
-  (`mod.properties.inputs.Socket_2.value`). `codenodes/mod_inputs.py` takes the old keys on every version.
-- **Typed nodes** (Compare, Random Value, Switch...) show only the current type's sockets, named without
-  the type, so `B_INT` is now `B`. Saved node descriptions still load: a missing typed identifier falls
-  back to the plain one.
-
-5.2 also gives background mode the GPU (`gpu.init()`), so most GPU test suites and command-line renders
-run without a window (`tests/headless.py`, `tools/testing/run_all_linux.sh`).
-
-## Limits, honestly
-
-- **Live results are an overlay until converted:** not selectable, not in a direct `bpy.ops.render.render()`, not
-  visible to later nodes.
-- **Branches made real run their own simulation:** live branches share their head's simulation, but
-  a branch that To Geometry converts steps its own copy (the same particles, computed again).
-- **Join Particles** is for particles; meshes merge with an ordinary Join Geometry after To Mesh.
-- **GPU Cache** caches particle simulations; surfaces and mesh chains bake with Blender's Bake node
-  after To Geometry.
-- **Additive glow isn't tone-mapped** in the Solid viewport: where very many glowing particles pile
-  up (a galaxy's core, a fold in a bent galaxy) it can clip to white. Lower Brightness, or use fewer,
-  larger particles.
-- **Attributes:** up to four per-particle attributes per chain.
-- **Glow isn't lighting:** the live glow and halo are drawn, not lit. They don't light your objects,
-  and a render gets the look you build from the converted points.
-- **Lighting between GPU nodes and Blender objects:** no shadows either way. A GPU Surface without
-  Scene Lights lights itself (a sun from the scene's first Sun lamp, sky, soft shadows, ambient
-  occlusion, fog). Scene Lights reads lamps in the space of the first object using the tree; lamp
-  textures, IES, light linking and material nodes beyond the Principled BSDF's own values are ignored.
-  Particles lit by a Material Look are shaded as small spheres facing the camera.
-- **Taps and modifiers:** a mesh chain follows your tree through its tap, so a modifier stacked
-  before the Geometry Nodes modifier isn't seen.
-- **Tested hardware:** NVIDIA with OpenGL only. AMD, Intel, macOS and the Vulkan backend are untested.
-  The shaders keep push constants within the 128 bytes Vulkan guarantees.
+How code nodes are built on top of Blender is described in [internals.md](internals.md).

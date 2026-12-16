@@ -1,18 +1,27 @@
 # Web pages
 
-Three ways to put CodeNodes work on a web page: GPU code nodes running live in the browser, a
-Geometry Nodes scene with baked sliders, and Code Shapes that rebuild in the browser.
+CodeNodes can put three kinds of work on a web page. Each uses a different method, because each
+kind of work can do a different amount in a browser.
+
+| What you have | What the page does | Method |
+|---|---|---|
+| GPU code nodes | runs the same code live in the browser | the code is compiled for WebGL2 |
+| A Geometry Nodes scene | switches between versions as sliders move | every slider position is built in Blender first |
+| A Code Shape | rebuilds the model as sliders move, at any value | the page carries the language itself |
 
 ## GPU code nodes, live in the browser
 
-Select an object with GPU particle chains, GPU Surfaces or mesh chains and click **Export Live Web Page** in the sidebar: you get a
-page that runs those chains in the browser (WebGL2), the same code that runs in your viewport, with each
-node's sliders as page controls. Serve the folder (`python -m http.server`) and open it.
+1. Select an object with GPU particle chains, GPU Surfaces or mesh chains.
+2. In the sidebar, click **Export Live Web Page**.
+3. Serve the folder it wrote (`python -m http.server`) and open it.
+
+The page runs the same code that runs in your viewport, with each node's sliders as page
+controls. It needs a browser with WebGL2.
 
 ## A Geometry Nodes scene, with sliders
 
-`agent.web_page` writes a scene as one self-contained page (three.js, orbit controls) with a slider
-for any modifier input, and it runs headless:
+`agent.web_page` writes a scene as one self-contained page, with orbit controls and a slider for
+any modifier input you choose. It works in background Blender.
 
 ```python
 agent.web_page("level.html", title="Canyon Crossing", sliders=[
@@ -21,39 +30,49 @@ agent.web_page("level.html", title="Canyon Crossing", sliders=[
 ```
 
 Geometry Nodes can't run in a browser, so every slider position is built in Blender first and
-exported as glTF. Each slider is tried at every value to find what it *really* changes, and sliders
-that change the same objects are baked as combinations, so the page never shows a mix that couldn't
-exist. [`examples/web_demo.py`](../examples/web_demo.py) turns the level above into a 5.8 MB page with
-four sliders, and [`examples/web_simple.py`](../examples/web_simple.py) makes a small one.
+exported as glTF. Two things keep the page honest:
+
+- Each slider is tried at every value to find which objects it *really* changes.
+- Sliders that change the same objects are baked as combinations, so the page never shows a mix
+  that couldn't exist in Blender.
+
+Examples: [`examples/web_demo.py`](../examples/web_demo.py) turns a whole level into a 5.8 MB
+page with four sliders. [`examples/web_simple.py`](../examples/web_simple.py) makes a small one.
 
 ## Code Shapes, rebuilt in the browser
 
-A shape is written in the small [Code Shapes](code-shapes.md) language, so the browser
-can build it itself: `agent.web_shape` (MCP `web_shape`) writes a page carrying the shape's text and
-a JavaScript copy of the builder, and every slider rebuilds the mesh as it moves, at any value.
-Nothing is baked, and the page is about 110 KB. The lamp rebuilds in 5–10 ms. **Edit the model**
-opens the source on the page itself: it rebuilds as you type, the sliders follow the `param` lines,
-and a mistake shows its line while the last good model stays up. **OBJ** downloads what is on
-screen as quads and n-gons.
+A [Code Shape](code-shapes.md) is written in a small language, and that language also runs in
+JavaScript. So the page can build the model itself.
 
 ```python
 agent.make("shape", TEMPLATE, name="Lamp")
 agent.web_shape("lamp.html", object="Lamp", colors={"shade": [0.9, 0.55, 0.2]})
 ```
 
+`agent.web_shape` (the MCP tool `web_shape`) writes a page that carries the shape's text and the
+JavaScript build of the language. Nothing is baked. Every slider rebuilds the mesh as it moves,
+at any value. The page is about 150 KB, and the lamp rebuilds in 5 to 10 ms.
+
 ![The lamp template as a live page](shape_page.jpg)
 
-The JavaScript build of the language comes with Code Shapes, and its tests hold it to the Python:
-every command, at several slider values, gives the same vertices to float32 precision and the same
-faces in the same order. Parts that cut other parts (`subtract`, `intersect`)
-are cut in the browser by [Manifold](https://github.com/elalish/manifold) compiled to WebAssembly
-(`manifold-3d`, about 600 KB, loaded from jsdelivr only when a shape has cuts), the same engine
-the Python build uses, and the two give the same genus, triangle count, volume and area. Rounds and chamfers are in the profiles, so they show; bevels picked under
-`finish` are Blender's and are left off.
+On the page:
+
+- **Edit the model** opens the source. The model rebuilds as you type, and the sliders follow
+  the `param` lines. A mistake shows its line while the last good model stays on screen.
+- **OBJ** downloads what is on screen, as quads and n-gons.
+
+Two things to know:
+
+- **The browser and Blender build the same mesh.** The JavaScript build is held to the Python
+  one by Code Shapes' own tests: the same vertices and the same faces in the same order. Parts
+  that cut other parts are cut by [Manifold](https://github.com/elalish/manifold), loaded from
+  the jsdelivr CDN only when a shape has cuts.
+- **Bevels are left off.** Rounds and chamfers are part of the profiles, so they show. Bevels
+  are built by Blender, so the page skips them and says so.
 
 ## Showcases
 
-The `web/` folder has a few standalone graphics showcases (a raymarched citadel, a procedural planet,
-a million-particle simulation, a raster flythrough, a mesh editor) made alongside CodeNodes; open
-them in a browser with WebGL2. Two of them load three.js from a CDN, so they need an internet
-connection.
+The [`web/`](../web/) folder has a few standalone graphics pages made alongside CodeNodes: a
+raymarched citadel, a procedural planet, a million-particle simulation, a raster flythrough and
+a mesh editor. Open them in a browser with WebGL2. Two of them load three.js from a CDN, so they
+need an internet connection.

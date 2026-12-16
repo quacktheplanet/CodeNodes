@@ -1,7 +1,9 @@
 # CodeNodes roadmap
 
-What's done, what's next, and how to help. For the full design see `docs/GPU_NODES.md`; for every
-node see `docs/NODE_REFERENCE.md`; for history see `CHANGELOG.md`.
+What works today, what is planned next, and how to help.
+
+- Every feature and its status: [docs/features.md](docs/features.md)
+- Release notes: [CHANGELOG.md](CHANGELOG.md)
 
 ## Where things stand (0.6.0)
 
@@ -81,10 +83,28 @@ First check whether layer and frame information survives Grease Pencil to Curves
 
 ### Node trees on the web
 - Compile ordinary Geometry Nodes trees to GPU code for the browser, alongside code nodes. A spike
-  compiled a 63-node terrain tree to GLSL that matched Blender exactly; see `docs/FEASIBILITY.md`.
+  compiled a 63-node terrain tree to GLSL that matched Blender exactly; see
+  [docs/FEASIBILITY.md](docs/FEASIBILITY.md).
 
 ### Starter library
-Proposals for particle and mesh starter nodes are listed in `docs/GPU_NODES.md`. Pick the first set.
+Only the starter nodes the demo scenes need are built so far. Candidates for the next set:
+
+**Particles**
+- **Sources:** Emit from Curve, Burst (all at once, on a trigger frame), Grid, Inside Volume (fill
+  a distance function), From Points (one particle per point of a point cloud)
+- **Behaviours:** Attract to Point, Orbit, Flock, Turbulence, Collide with Ground, Stick to Surface,
+  Age-based Colour, Size over Life, Kill Outside Bounds, Follow Curve, Springs to Rest Position
+- **Looks:** Trails (a fading history), Sparks, Smoke Puff, Dust Motes, Colour Ramp by Speed
+
+**Meshes**
+- **Deformers:** Inflate, Melt, Explode (pieces fly by face), Shrinkwrap to a distance function
+- **Colour and data:** Curvature, Ambient Occlusion, Height Gradient, Distance to Point
+- **Fields for other nodes:** Vortex Field, distance-function primitives as function outputs
+
+### Code Shapes
+The Code Shapes language is developed in its own repository, with its own roadmap. What is left
+on the Blender side is listed in [docs/code-shapes.md](docs/code-shapes.md#known-limits-in-blender)
+and [docs/shape-nodes-gaps.md](docs/shape-nodes-gaps.md).
 
 ### Known rough edges
 - **Galaxy demo:**
@@ -96,7 +116,8 @@ Proposals for particle and mesh starter nodes are listed in `docs/GPU_NODES.md`.
 - **Outliner clutter:** helper collections ("CodeNodes Sources" and others) still show greyed out.
 - **✎ Edit Code** is a toggle acting as a button, because Blender allows no real buttons on group
   nodes.
-- **A first-open review** of the whole add-on, judged as a new Blender user would see it.
+- **A first-open review** of the whole add-on, judged as a new Blender user would see it, is
+  still to be done.
 
 ## Contributing and testing
 
@@ -104,7 +125,7 @@ Proposals for particle and mesh starter nodes are listed in `docs/GPU_NODES.md`.
   edit, and things live in normal Blender places.
 - **GPU first:** code runs on the GPU by default, and To Geometry is the one node that makes it real.
 - **Settings belong on nodes,** not in the sidebar.
-- **Tests:** run them on Blender 5.0, 5.1 and 5.2 (see README › Tests).
+- **Tests:** run them on Blender 5.0, 5.1 and 5.2 (see [docs/testing.md](docs/testing.md)).
   - **Windows:** `tools/testing/run_all_cn.ps1` runs windowed suites on a hidden desktop, so no test
     window appears.
   - **Linux:** `tools/testing/run_all_linux.sh` runs everything headless. With

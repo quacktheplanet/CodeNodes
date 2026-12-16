@@ -1,130 +1,123 @@
 # Getting started
 
-Install CodeNodes first (see [Install](../README.md#install)). This page walks through a first
-particle effect, then lists one thing to try for each feature.
+This page takes you from a fresh install to a rendered particle effect, then points to one thing
+to try for each of the other features. It assumes you know your way around Blender's Geometry
+Nodes editor. You don't need to know any shader code yet.
 
-## Your first five minutes
+Install CodeNodes first: see [Install](../README.md#install).
 
-After installing (see [Install](../README.md#install)), open the demo (build it with `examples/gpu_demo.py`, see
-[Quick start](getting-started.md#quick-start)), or start fresh:
+## Your first effect: fireflies
 
-1. Select a mesh (a plane works), open the **Geometry Nodes** editor, and add
-   **Shift A › CodeNodes › GPU Particles › Firefly Swarm**. Set its **Emit From** to the plane.
-2. Add **Shift A › CodeNodes › Particle Stages › Wander**, **Rise** and **Blink**, and **Particle Looks › Firefly Look**. Wire each one's
-   **Particles** output into the next one's **Particles** input. Fireflies appear in the 3D viewport:
-   glowing, blinking, wings flapping, drawn straight from the GPU. The source's header says
-   `Firefly Swarm · live · 2.5k`, and each stage says `in chain`.
-3. Everything you can change is **on the nodes**: each node's sliders come from its code (`strength`,
-   `climb`, `rate`, `size`, `flap`…), with the Template dropdown and settings panels beside them.
-   **Hover over any socket** for a sentence saying what it does. The timeline doesn't need to play:
-   with it paused the viewport keeps simulating, so dragging Wander's `strength` changes the motion
-   straight away.
-4. Switch on **✎ Edit Code**, a node's first input. Its code pops up in a Text Editor window, and the
-   toggle switches itself back off. Double-clicking the node or pressing Ctrl+E does the same. Change
-   the code and the fireflies follow as you type. A new `// @in float gust 1 0 5` line becomes a new
-   input on the node; a new `// @out attr heat` line becomes a new output. End a line with a sentence
-   in quotes (`// @in float gust 1 0 5  "How strong the gusts are"`) and that's its tooltip.
-5. **Shift A › CodeNodes › To Geometry** after the last node turns the chain into real points (its
-   header reads **To Points**),
-   carrying `velocity`, `age` and each attribute the chain declares (Blink's `brightness` and
-   `phase`). Wire them into Instance on Points, Set Material or anything else. Set its **When** to
-   *Only for Render* to keep the live look in the viewport.
-6. **F12** (or Render › Render Image) renders with the GPU nodes included; **Ctrl+F12** renders the
-   animation, to the output path in its format (movies too).
-7. Code nodes form a **graph**: wire Blink's **Particles** output into both Firefly Look and
-   **Streak Look**, and you get glowing heads *and* trails from one simulation. **Join Particles**
-   merges two streams; one **Wind Field** can push the fireflies and sway a grass mesh at once.
-8. **Scene Lights** lights code nodes with your lamps and world; **Material Look** brings in a
-   Blender material. **GPU Cache** bakes a simulation (⟳ Bake Now) and plays it back.
+You will build a chain of five small nodes. The first one creates particles; each node after it
+changes how they move or look.
 
-Every node, with its code and every socket, is in [docs/NODE_REFERENCE.md](NODE_REFERENCE.md);
-how graphs, baking and lighting work is in [docs/GPU_NODES.md](GPU_NODES.md).
+![The Geometry Nodes workspace with a firefly chain drawn live in the viewport](gpu_workspace.jpg)
 
-**The kinds of code node** (all in Shift A › CodeNodes, and in 3D View › Add › Mesh):
+### 1. Add a particle source
 
-| Node | You write | Starters |
-|---|---|---|
-| **GPU Particles** | a source: `spawn(p)`, optionally `update(p, dt)` and `look(p)` | Galaxy, Flow, Attractor (from Myriad), Swirl, Fountain, Firefly Swarm, Spark Ball |
-| **GPU Stage** | one step in a chain: `behave(p, dt)`, `born(p)`, `look(p)`, `warp(q)`, `deform(v)`, or functions for other nodes | Wander, Rise, Gravity, Vortex, Drag, Blink, Push by Field, Collide with Shape, Glow Look, Firefly Look, Streak Look, Material Look, Bend, Taper, Ripple, Sway by Field, Wind Field, Scene Lights |
-| **Join Particles** / **GPU Cache** | nothing: flow nodes that merge two particle streams, or bake and play back a simulation | — |
-| **GPU Surface (SDF)** | `float sdf(vec3 p)`, the distance to the surface; optional `vec3 color(vec3 p)` | Castle (from Aerie), Planet (Tellus-style), Saturn, Donut, Rounded Box, Gyroid Ball, Blob |
-| **GPU Mesh** | `void deform(inout Vertex v)`, run on every vertex of the mesh wired into it | Wave, Noise Displace, Mesa, Twist |
-| **Code Shape** | a small shape language (profiles, revolve, extrude, sweep); real geometry straight away | Desk Lamp, Vase |
+1. Select a mesh. A plane works well.
+2. Open the **Geometry Nodes** editor and create a new node tree for it.
+3. Press **Shift A** and choose **CodeNodes › GPU Particles › Firefly Swarm**.
+4. On the new node, set **Emit From** to your plane.
 
-![The demo in the Geometry Nodes workspace: the firefly chain drawn live, and the render side that places a firefly on each point](gpu_workspace.jpg)
+### 2. Add behaviours and a look
 
-**A node's sockets come from its code:**
+1. Press **Shift A** and add **CodeNodes › Particle Stages › Wander**, then **Rise**, then
+   **Blink**.
+2. Add **CodeNodes › Particle Looks › Firefly Look**.
+3. Wire each node's **Particles** output into the next node's **Particles** input, in that order.
 
-```glsl
-// @in  float amount 1.0 0 10      a slider           // @in  int   steps 2 1 8     a whole number
-// @in  color tint 1 0.6 0.2       a colour           // @in  func  vec3 field(vec3 p)   a function input
-// @out attr  heat 0.0             a per-particle value, readable by later nodes (and a field output)
-// @out func  force                one of your functions, as an output socket
-```
+Fireflies appear in the 3D viewport: glowing, blinking, with flapping wings. They are drawn
+straight from the graphics card. The first node's header reads `Firefly Swarm · live · 2.5k`, and
+each node after it reads `in chain`.
 
-Particles travel on **Particles** sockets, meshes on Geometry sockets, functions on **Closure**
-sockets, and attributes come out as float fields. Each node's names get their own prefix, so nodes
-never clash. Compile errors name the node and the line you wrote. A **Bend** node works on particles
-and meshes alike, and never changes the simulation: straighten it and the swirl is exactly as before.
-[docs/GPU_NODES.md](GPU_NODES.md) has the full syntax, how chains combine, the numbers, the limits,
-and proposals for the rest of the starter library.
+### 3. Change something
 
-![The same Bend node on a galaxy of particles and on a mesh column](bend.jpg)
+Everything you can change is on the nodes. Each node's sliders come from its code.
 
-**Live, and converted.** A GPU chain on its own draws straight from GPU memory into the viewport:
-- a million particles at about 190 fps
-- the six-node firefly chain at about 150
-- all depth-tested against your objects
+- Drag **Wander**'s `strength` slider. The motion changes straight away, even with the timeline
+  paused, because the viewport keeps simulating while you work.
+- Hover over any socket for a sentence that says what it does.
 
-That's a viewport picture: it isn't selectable, and later nodes can't see it. **To Geometry** turns
-it into geometry.
+### 4. Edit the code
 
-**Rendering: just press F12.** Running GPU code while Blender renders crashes Blender, so when a
-scene has GPU code nodes, F12, Ctrl+F12 and Render › Render Image / Render Animation take turns, for
-each frame:
-1. step the GPU chains to that frame
-2. convert them (live-only chains just for the render)
-3. render that frame, then move on
+1. Switch on **✎ Edit Code**, the first input on a node. The node's code opens in a Text Editor
+   window. Double-clicking the node, or pressing **Ctrl E**, does the same.
+2. Change the code. The fireflies follow as you type.
+3. Add this line near the top:
 
-No bake is needed. Stills land in the Render window, animations are written to the output path in its
-format (a movie is written from the rendered frames with Blender's own movie writer), and a scene
-without GPU nodes gets Blender's own render. The Rendered viewport keeps drawing the live GPU nodes. A
-preference (CodeNodes › "F12 and Render menu include GPU nodes") switches it off. **Command-line and
-farm renders** (`blender -b file.blend -a`) include GPU nodes on Blender 5.2 and newer, where background
-Blender has a GPU; on 5.0 and 5.1, bake first.
+   ```glsl
+   // @in float gust 1 0 5  "How strong the gusts are"
+   ```
 
-**Tab into a code node** to see its code in a frame, and its full status or error in another. The
-Node Editor sidebar (N) only has what Blender can't put on a node: an Edit Code button, an Add To
-Geometry button, and the full error text.
+   The node grows a new slider called `gust`, with a default of 1, a range of 0 to 5, and that
+   sentence as its tooltip. You can now use `gust` in the code below it.
 
-**How a code node works under the hood.** Blender doesn't let add-ons define new nodes inside
-Geometry Nodes, so a code node is an ordinary **Group node**, and its sockets are the group's inputs
-and outputs. Each node you add (or duplicate with Shift D) gets its own code. Values that come in
-through a link are followed back to a Value or Integer node, a reroute, or the modifier's own input.
-A value computed by other nodes (Math, Scene Time, ...) is evaluated by a hidden helper and read
-back, so it works too, frame by frame (a field is read at the origin).
-**Make Native** replaces a GPU Surface node with real Geometry Nodes that do the same maths (needs
-[ExpressNode](../expressnode/README.md), which is in this repository), so the file no longer needs CodeNodes at all.
+A line that starts with `// @out attr` adds an output in the same way. The full syntax is in
+[GPU_NODES.md](GPU_NODES.md#writing-a-node).
 
-**The separate CodeNodes node editor** (Sidebar › **New Node Graph**, or switch any Node Editor's
-type to *CodeNodes*) combines several distance functions into one GPU program with Combine (union,
-subtract, blend), Transform and Offset nodes. The starter graph makes a small Saturn.
+If the code has a mistake, the node's header shows `⚠` and the error, with the line number in
+the code you wrote. Nothing crashes; fix the line and carry on.
 
-## Quick start
+### 5. Turn it into geometry
+
+What you see so far is a live picture. Other nodes can't use it, and you can't select it. One
+node turns it into ordinary Blender geometry.
+
+1. Press **Shift A** and add **CodeNodes › To Geometry** after the last node. Its header changes
+   to **To Points**.
+2. Wire its output into **Instance on Points**, **Set Material**, or anything else. The points
+   carry `velocity` and `age`, plus each attribute the chain declares (Blink's `brightness` and
+   `phase`).
+3. To keep the fast live picture in the viewport and convert only when rendering, set the
+   node's **When** input to *Only for Render*.
+
+### 6. Render
+
+Press **F12** to render a frame, or **Ctrl F12** to render the animation. The GPU nodes are
+included, and no baking is needed. Animations are written to the scene's output path in its
+format, movies included.
+
+## Going further with the same scene
+
+- **Two looks from one simulation.** Wire Blink's **Particles** output into both **Firefly Look**
+  and **Streak Look**. You get glowing heads and trails, and the particles are only simulated
+  once.
+- **Merge two streams.** **Join Particles** takes two particle chains; every node after it acts
+  on both.
+- **One wind for everything.** A **Wind Field** node can push the fireflies and sway a grass
+  mesh at the same time.
+- **Use your scene's lights and materials.** **Scene Lights** lights code nodes with your lamps
+  and world. **Material Look** brings in a Blender material.
+- **Bake a simulation.** **GPU Cache** records a simulation (⟳ Bake Now) and plays it back.
+
+[tour.md](tour.md) walks through two finished scenes that use all of these.
+
+## Try the other features
 
 | To try | Do this |
 |---|---|
-| GPU Particles | Geometry Nodes › Shift A › CodeNodes › **GPU Particles › Galaxy** (or Flow, Attractor…), wired to the output; play the timeline. |
-| GPU Surface | Shift A › CodeNodes › **GPU Surface › Castle**; add **To Geometry** after it for a real mesh. |
-| GPU Mesh | Wire any mesh into Shift A › CodeNodes › **GPU Mesh › Wave**, then **To Geometry** for the modified mesh. |
-| The demo scene | `blender --factory-startup --window-geometry 0 0 1600 960 --python examples/gpu_demo.py -- out` builds `out/codenodes_demo_v3.blend` (a Fireflies scene and a Bend scene) and renders it. |
-| Code → Shape | Add › Mesh › **Code Shape**. Sliders appear on the node for every `param` line. |
-| Code → Volume | From the Python console: `from bl_ext.user_default.codenodes import api, volume` then `api.code_to_volume(volume.TEMPLATE, name="Smoke")`. |
-| Node editor | Open a Node Editor and switch its type to **CodeNodes** (or Sidebar › CodeNodes › **New Node Graph**). |
-| Geometry Nodes capabilities | From a clone of this repo: `blender -b --factory-startup --python examples/village_demo.py -- out` builds and renders the village above into `out/`. |
-| Web page with sliders | `blender -b --factory-startup --python examples/web_simple.py -- courtyard.html`, then open the page in a browser. |
-| The library without the add-on | Open anything in [`geonodes/`](../geonodes/) in plain Blender (see its README). |
+| A different particle system | Geometry Nodes › Shift A › CodeNodes › **GPU Particles › Galaxy** (or Flow, Attractor…), wired to the output; play the timeline. |
+| A surface from a distance function | Shift A › CodeNodes › **GPU Surface › Castle**. Add **To Geometry** after it for a real mesh. |
+| Code on every vertex of a mesh | Wire any mesh into Shift A › CodeNodes › **GPU Mesh › Wave**, then **To Geometry** for the modified mesh. |
+| A model written as text | Add › Mesh › **Code Shape**. Sliders appear on the node for every `param` line. See [code-shapes.md](code-shapes.md). |
+| Smoke or cloud from a density | From the Python console: `from bl_ext.user_default.codenodes import api, volume`, then `api.code_to_volume(volume.TEMPLATE, name="Smoke")`. See [code-objects.md](code-objects.md). |
+| The CodeNodes node editor | Open a Node Editor and switch its type to **CodeNodes**, or use Sidebar › CodeNodes › **New Node Graph**. |
+| The library without the add-on | Open anything in [`geonodes/`](../geonodes/) in plain Blender. See its README. |
 
-The examples run straight from a clone (they load CodeNodes from the repo, no install needed) and
-are listed in [examples/README.md](../examples/README.md). Everything below goes into
-each feature in more detail.
+## Run the example scenes
+
+The scripts in [`examples/`](../examples/README.md) build complete scenes. They run straight from
+a clone of the repository, with nothing to install.
+
+| Scene | Command |
+|---|---|
+| The demo (fireflies and a castle) | `blender --factory-startup --window-geometry 0 0 1600 960 --python examples/gpu_demo.py -- out` builds `out/codenodes_demo_v3.blend` and renders it. It needs a window. |
+| A village from Geometry Nodes capabilities | `blender -b --factory-startup --python examples/village_demo.py -- out` |
+| A web page with sliders | `blender -b --factory-startup --python examples/web_simple.py -- courtyard.html`, then open the page in a browser. |
+
+## Where to go next
+
+- [GPU_NODES.md](GPU_NODES.md): how to write code nodes, in full.
+- [NODE_REFERENCE.md](NODE_REFERENCE.md): every starter node, with its code and sockets.
+- [features.md](features.md): everything CodeNodes does, with its status.

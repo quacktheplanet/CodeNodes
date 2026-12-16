@@ -1,63 +1,84 @@
-# Animation, rendering and limits
+# Animation, baking and known limits
 
-How animated code gets rendered, what protects Blender from bad code, and what doesn't work yet.
+This page covers animation for **code objects**: a mesh, shape or particle system made directly
+from code (see [code-objects.md](code-objects.md)). It also lists what CodeNodes can't do yet.
 
-## Animation, and making it render
+For code nodes inside Geometry Nodes, rendering is simpler: press F12. See
+[GPU_NODES.md](GPU_NODES.md#rendering).
 
-There are three phases.
+## Three ways to animate a code object
 
-1. **Live.** Turn on **Animate** and the mesh rebuilds on every frame change, using `uTime`. This is
-   for working, not for rendering: running GPU code from a frame handler during an F12 render crashes
-   Blender, and background Blender has no GPU at all.
-2. **Baked.** Press **Bake to Disk**, pick a frame range, and CodeNodes writes one file per frame next
-   to your .blend and builds a small node group (Scene Time → Format String → Import PLY) that plays
-   it back. From then on it's ordinary Geometry Nodes geometry: it renders in F12, on a machine with no
-   GPU and without this add-on. **Remove Cache** goes back to live.
-3. **Bake to Nodes (experimental).** The code itself becomes a Geometry Nodes network: no files, no
-   GPU, evaluated natively every frame, sliders on the modifier. CodeNodes translates the GLSL into
-   the language of [ExpressNode](../expressnode/README.md) (in this repository, installed as its own extension), which builds the node group;
-   a Volume Cube (density = −sdf) and Volume to Mesh make the surface. Tested against the GPU mesh from
-   the same code: the same vertices, after a slider change and on an animated frame. About 8 ms per
-   rebuild at resolution 96.
+### 1. Live
 
-   What translates: local variables, maths, `?:`, your own helper functions and CodeNodes' distance
-   helpers (`sdSphere`, `sdBox`, `smin`, `rotateZ`…), `uTime`/`uFrame`. Loops, `if` statements and
-   `noise3`/`fbm3` don't yet: the button says which line and suggests Bake to Disk.
+Turn on **Animate** and the mesh rebuilds on every frame change. The code reads the time from
+`uTime`.
+
+Use this while you work. It is not for final renders: Blender's renderer and GPU code can't run
+at the same time, and background Blender has no GPU before version 5.2.
+
+### 2. Bake to Disk
+
+Press **Bake to Disk** and pick a frame range. CodeNodes writes one file per frame next to your
+.blend and builds a small node group that plays them back.
+
+From then on the object is ordinary Geometry Nodes geometry. It renders with F12, on a machine
+with no GPU, and without this add-on. **Remove Cache** goes back to live.
+
+### 3. Bake to Nodes (experimental)
+
+The code itself becomes a Geometry Nodes network: no files and no GPU, evaluated natively every
+frame, with the sliders on the modifier. It needs
+[ExpressNode](../expressnode/README.md), which is in this repository.
+
+The result is checked against the GPU mesh from the same code: the same vertices, after a slider
+change and on an animated frame. A rebuild takes about 8 ms at resolution 96.
+
+- **Translates:** local variables, maths, `?:`, your own helper functions, CodeNodes' distance
+  helpers (`sdSphere`, `sdBox`, `smin`, `rotateZ` and others), and `uTime` / `uFrame`.
+- **Doesn't translate yet:** loops, `if` statements, and `noise3` / `fbm3`. The button says
+  which line is in the way and suggests Bake to Disk.
+
+### From Python
 
 ```python
 api.bake("Blob", 1, 48)     # to disk
-api.bake_to_nodes("Ring")   # to nodes: {"ok": True, "sliders": [...]} or {"ok": False, "error": "line 9: a loop...", "fallback": "bake"}
+api.bake_to_nodes("Ring")   # to nodes
+# {"ok": True, "sliders": [...]}  or
+# {"ok": False, "error": "line 9: a loop...", "fallback": "bake"}
 ```
 
-## What keeps it from crashing
+## Mistakes don't crash Blender
 
-- A shader that doesn't compile is a message, not a crash. The driver's log is captured and mapped
-  back to your line numbers.
-- The GPU only samples the grid; the meshing is pure numpy. One slice is timed first, and code that
-  would take too long is refused before it can stall the GPU. Work runs in short slabs.
-- Resolution (8–512), memory (1 GiB) and texture size are checked before anything runs.
-- A new mesh is built on the side and swapped in only when everything succeeded, so a failed build
-  leaves the object as it was. Materials and modifiers carry over, and old mesh data is freed.
-- Animate is skipped while a render job runs.
-- Rebuilding a node (a new template, a code edit that changes its sockets) never keeps Python
-  references to Blender data across the rebuild: users are saved and re-found by name. And before any
-  error is printed, Blender structs are taken off it, because Python's "Did you mean …?" suggestion
-  calls dir() on them, which crashes Blender when the struct was just freed (this was a real crash on
-  switching templates).
+- Code that doesn't compile shows a message with the line number in *your* code.
+- Code that would take too long is refused before it runs.
+- A failed build leaves the object as it was.
+
+The details are in [internals.md](internals.md#what-keeps-bad-code-from-crashing-blender).
 
 ## Known limitations
 
-- **Tested on NVIDIA only:** Windows (OpenGL) and Linux (OpenGL and Vulkan). AMD, Intel and macOS
-  (Metal) haven't been tried.
-- On Blender 5.0 and 5.1, GPU code needs Blender with a window; bake first for headless renders. On 5.2+
-  background Blender has a GPU.
-- Code → Volume has no node or panel yet; it's used from scripts and the assistant.
-- Surface nets rounds off sharp edges and corners slightly. For crisp edges, use Code → Shape.
-- Baked file paths are absolute, so moving a .blend with a bake breaks its playback. A relative-path
-  mode is planned.
-- Roofs cover a plan's bounding box; L- and T-shaped plans don't get proper roofs yet.
-- Buildings from a spec and the `geonodes/` library are experimental (see above).
-- Bake to Nodes and the render form need the ExpressNode extension installed (it's in `expressnode/`; running
-  from a checkout, CodeNodes finds it there by itself).
-- GPU nodes and Blender objects don't shadow each other, and the live additive glow isn't tone-mapped
-  in the Solid viewport (dense glow can clip to white).
+### Hardware and versions
+
+- **Tested on NVIDIA GPUs only:** Windows (OpenGL) and Linux (OpenGL and Vulkan). AMD, Intel and
+  macOS (Metal) haven't been tried.
+- **Blender 5.0 and 5.1:** GPU code needs Blender with a window. Bake first for command-line
+  renders. From 5.2, background Blender has a GPU.
+
+### Rendering
+
+- GPU nodes and Blender objects don't shadow each other.
+- The live glow isn't tone-mapped in the Solid viewport, so dense glow can clip to white.
+
+### Features
+
+- **Code → Volume** has no node or panel yet. Use it from scripts or an assistant.
+- **Code → Mesh rounds off sharp edges** and corners slightly, because it samples a grid. For
+  crisp edges, use [Code Shapes](code-shapes.md).
+- **Baked file paths are absolute.** Moving a .blend that has a bake breaks its playback.
+- **Roofs** cover a plan's bounding box. L-shaped and T-shaped plans don't get proper roofs yet.
+- **Bake to Nodes and Make Native** need the ExpressNode extension installed. From a clone of
+  this repository, CodeNodes finds it by itself.
+- **Experimental:** buildings from a spec, and the `geonodes/` library.
+
+Limits specific to GPU code nodes are in [GPU_NODES.md](GPU_NODES.md#limits). Limits specific to
+Code Shapes are in [code-shapes.md](code-shapes.md#known-limits-in-blender).

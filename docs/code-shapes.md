@@ -27,8 +27,9 @@ suits lamps, bottles, columns, brackets, housings and anything turned or extrude
 
 ## Making a shape
 
-- **In the interface:** Add › Mesh › **Code Shape**. It starts from a desk lamp; a vase is the
-  other starter. Every `param` line becomes a slider on the node, and the comment after it is
+- **In the interface:** Add › Mesh › **Code Shape** makes a Code Shape node on a new object. It
+  starts from a desk lamp; a vase is the other starter. In an existing Geometry Nodes tree, use
+  Shift A › CodeNodes › **Code Shape**. Every `param` line becomes a slider on the node, and the comment after it is
   the slider's tooltip.
 - **From Python:** `api.code_to_shape(source, name="Lamp")`, then `api.set_params("Lamp", height=0.5)`.
 - **From an assistant:** `agent.make("shape", source, name="Lamp")` (the MCP tool `make`).
