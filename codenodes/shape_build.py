@@ -219,6 +219,10 @@ def edge_selection(me, select, angle=30.0, part_modes=None, part_names=None):
     parts = _get_attr(me, PART_ATTR, len(me.polygons), np.int32)
     p1, p2 = parts[f1], parts[f2]
     modes = part_modes or {}
+    # A name given with `as` belongs to an edge of one part, so both its faces are that part's.
+    # Blender 5.0's boolean also copies the name onto the new rim it cuts where another part
+    # meets it (5.1 and newer don't); a rim has a face from each part, which rules it out.
+    own = p1 == p2
     for name in names:
         if name == "sharp":
             pick = real
@@ -254,12 +258,12 @@ def edge_selection(me, select, angle=30.0, part_modes=None, part_names=None):
             # wants its own treatment (pick it with the cutter's name: `vents cap`)
             adding = np.array([modes.get(int(i), "add") == "add" for i in range(int(parts.max()) + 1)]) \
                 if len(parts) else np.ones(1, bool)
-            tagged = creased & _get_attr(me, TAG_PREFIX + name, n_edges, bool)
+            tagged = creased & own & _get_attr(me, TAG_PREFIX + name, n_edges, bool)
             pick = tagged & (adding[p1] & adding[p2])
             if any(n in (part_names or {}) for n in names):     # scoped by a part name: keep all
                 pick = tagged
         else:
-            pick = creased & _get_attr(me, TAG_PREFIX + name, n_edges, bool)
+            pick = creased & own & _get_attr(me, TAG_PREFIX + name, n_edges, bool)
         keep &= pick
     return np.nonzero(keep)[0]
 

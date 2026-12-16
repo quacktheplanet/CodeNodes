@@ -452,13 +452,20 @@ def run():
     same_mesh("relax", RELAX, [{}, {"rounds": 20, "soft": 1}, {"rounds": 0}])
     same_mesh("drape: a cloth over a ball (Raycast, a Repeat Zone of Blur Attribute)", CLOTH,
               [{}, {"stiff": 0, "gap": 0.0}, {"stiff": 80, "gap": 0.01}])
-    same_normals("weighted normals on bevelled parts", BEVELS)
-    same_mesh("bevels on parts (vertical, concave, top; width on a slider)", BEVELS,
-              [{}, {"w": 0.008}, {"w": 0.001}])
-    same_mesh("finish bevel convex", BEVELS.replace("  bevel concave 0.003 segments 2\n", "")
-              + "finish\n  bevel convex 0.002 segments 2\n", [{}, {"w": 0.007}])
-    same_mesh("finish bevel on the knob (tidied first, after the booleans)",
-              example("knob") + "finish\n  bevel 0.0005 segments 2\n", [{}, {"dia": 0.05, "flutes": 9}], booleans=True)
+    # bevels in the tree are Mesh Bevel nodes, which Blender 5.0 and 5.1 don't have: there the
+    # conversion refuses them (checked further down), so there is nothing to compare
+    mesh_bevel = shape_nodes._has_mesh_bevel()
+    if mesh_bevel:
+        same_normals("weighted normals on bevelled parts", BEVELS)
+        same_mesh("bevels on parts (vertical, concave, top; width on a slider)", BEVELS,
+                  [{}, {"w": 0.008}, {"w": 0.001}])
+        same_mesh("finish bevel convex", BEVELS.replace("  bevel concave 0.003 segments 2\n", "")
+                  + "finish\n  bevel convex 0.002 segments 2\n", [{}, {"w": 0.007}])
+        same_mesh("finish bevel on the knob (tidied first, after the booleans)",
+                  example("knob") + "finish\n  bevel 0.0005 segments 2\n", [{}, {"dia": 0.05, "flutes": 9}],
+                  booleans=True)
+    else:
+        print("  skip: bevels as Mesh Bevel nodes (this Blender has no Mesh Bevel node)", flush=True)
     for name in ("knob", "fitting", "housing", "pebble", "column"):
         src = example(name)
         parts = src.split("\npart ")
@@ -466,10 +473,13 @@ def run():
         for block in parts[1:]:
             part = block.split()[0]
             same_mesh(f"{name} › {part}", head + "\npart " + block.replace(" subtract", "", 1), [{}])
-    sh = language.parse(example("stone"))
-    same_mesh("stone (displace by distance to a bevelled plinth, relax)", example("stone"),
-              [{}, {p[0]: p[3] for p in sh.params}, {p[0]: p[2] for p in sh.params}])
-    same_normals("stone's shading", example("stone"))
+    if mesh_bevel:
+        sh = language.parse(example("stone"))
+        same_mesh("stone (displace by distance to a bevelled plinth, relax)", example("stone"),
+                  [{}, {p[0]: p[3] for p in sh.params}, {p[0]: p[2] for p in sh.params}])
+        same_normals("stone's shading", example("stone"))
+    else:
+        print("  skip: stone (its plinth has a bevel on a part)", flush=True)
 
     print("shapes with booleans: the same solid")
     for name in ("knob", "fitting", "housing", "pebble", "column"):
@@ -499,11 +509,12 @@ def run():
     shape_nodes.set_values(again, {"flange_r": 0.11})
     check(shape_build.report_mesh(evaluated(again))["genus"] == 7, "and its sliders still work (genus 7)")
 
-    bev = shape_nodes.make_object(example("knob") + "finish\n  bevel 0.0005 segments 2\n", "Bevelled")
-    mods = [m.type for m in bev.modifiers]
-    kinds = {n.bl_idname for n in bev.modifiers[0].node_group.nodes}
+    if mesh_bevel:
+        bev = shape_nodes.make_object(example("knob") + "finish\n  bevel 0.0005 segments 2\n", "Bevelled")
+        mods = [m.type for m in bev.modifiers]
+        kinds = {n.bl_idname for n in bev.modifiers[0].node_group.nodes}
     real = shape_nodes._has_mesh_bevel
-    shape_nodes._has_mesh_bevel = lambda: False          # as on Blender 5.0-5.2
+    shape_nodes._has_mesh_bevel = lambda: False          # as on Blender 5.0 and 5.1
     try:
         old = shape_nodes.make_object(example("knob") + "finish\n  bevel 0.0005 segments 2\n", "Old Blender")
         old_mods = [m.type for m in old.modifiers]
@@ -511,15 +522,16 @@ def run():
             shape_nodes.make_object(BEVELS, "Old Blender part bevel")
             refused = False
         except shape_nodes.NotInNodes as exc:
-            refused = "5.3" in str(exc)
+            refused = "5.2" in str(exc)
     finally:
         shape_nodes._has_mesh_bevel = real
     check(old_mods == ["NODES", "DECIMATE", "BEVEL", "WEIGHTED_NORMAL"] and refused,
-          "without the Mesh Bevel node (before Blender 5.3) a plain `finish › bevel` is a Bevel modifier "
-          "again, and a part's bevel is refused, saying it needs 5.3")
-    check(mods == ["NODES", "DECIMATE", "WEIGHTED_NORMAL"] and "GeometryNodeMeshBevel" in kinds,
-          "a `finish › bevel` is a Mesh Bevel node in the tree (no Bevel modifier), so its width can follow a "
-          "slider; after the tree come the add-on's flat-face tidy (Decimate › Planar) and weighted normals")
+          "without the Mesh Bevel node (before Blender 5.2) a plain `finish › bevel` is a Bevel modifier "
+          "again, and a part's bevel is refused, saying it needs 5.2")
+    if mesh_bevel:
+        check(mods == ["NODES", "DECIMATE", "WEIGHTED_NORMAL"] and "GeometryNodeMeshBevel" in kinds,
+              "a `finish › bevel` is a Mesh Bevel node in the tree (no Bevel modifier), so its width can follow a "
+              "slider; after the tree come the add-on's flat-face tidy (Decimate › Planar) and weighted normals")
 
     sweep = "part s\n  profile\n    move 0, 0\n    line 0.01, 0\n    line 0, 0.01\n    close\n" \
             "  path\n    move 0, 0, 0\n    line 0, 0, 1\n  sweep\n"
@@ -579,7 +591,10 @@ def main():
         bpy.ops.wm.quit_blender()
         return None
 
-    bpy.app.timers.register(tick, first_interval=0.5)
+    if bpy.app.background:      # no event loop without a window, so a timer would never fire
+        tick()
+    else:
+        bpy.app.timers.register(tick, first_interval=0.5)
 
 
 main()

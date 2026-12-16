@@ -1234,11 +1234,11 @@ def compile_shape(source, name="Code Shape", smooth=True):
     finish = shape.finish_options()
     old_bevels = []
     if finish.get("bevels") and not _has_mesh_bevel():
-        # before Blender 5.3 there is no Mesh Bevel node: a bevel of every sharp edge becomes a
+        # before Blender 5.2 there is no Mesh Bevel node: a bevel of every sharp edge becomes a
         # Bevel modifier after the node one (limited by angle), as Shape to Nodes did before
         picky = [b for b in finish["bevels"] if b["select"]]
         if picky:
-            raise NotInNodes(f"line {picky[0]['line']}: a bevel that picks edges needs Blender 5.3 or "
+            raise NotInNodes(f"line {picky[0]['line']}: a bevel that picks edges needs Blender 5.2 or "
                              "newer (its Mesh Bevel node); keep this one as an add-on Code Shape")
         old_bevels, finish["bevels"] = finish["bevels"], []
     if finish.get("bevels"):
@@ -1301,7 +1301,7 @@ NODE_SELECTORS = {"sharp", "vertical", "horizontal", "top", "bottom", "convex", 
 
 
 def _has_mesh_bevel():
-    """Blender 5.3 added the Mesh Bevel node; before it, bevels go the old way (or not at all)."""
+    """Blender 5.2 added the Mesh Bevel node; before it, bevels go the old way (or not at all)."""
     import bpy
     return hasattr(bpy.types, "GeometryNodeMeshBevel")
 
@@ -1582,7 +1582,7 @@ def _part(g, ex, pname, ops, scope, res, distance, others=None):
             solid = _drape(g, ex, solid, named, others, line_no)
         elif word == "bevel":
             if not _has_mesh_bevel():
-                raise NotInNodes(f"line {line_no}: a bevel on a part needs Blender 5.3 or newer (its Mesh "
+                raise NotInNodes(f"line {line_no}: a bevel on a part needs Blender 5.2 or newer (its Mesh "
                                  "Bevel node); keep this one as an add-on Code Shape, or bevel under `finish`")
             bevels.append(language._bevel_options(rest, scope, line_no))
         elif word in ("translate", "rotate", "scale"):

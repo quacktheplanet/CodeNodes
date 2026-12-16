@@ -190,7 +190,10 @@ def main():
         bpy.ops.wm.quit_blender()
         return None
 
-    bpy.app.timers.register(tick, first_interval=0.5)
+    if bpy.app.background:      # no event loop without a window, so a timer would never fire
+        tick()
+    else:
+        bpy.app.timers.register(tick, first_interval=0.5)
 
 
 main()
