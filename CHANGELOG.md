@@ -17,7 +17,7 @@
   background Blender (`-b`), which is how both runners start them. They waited on a timer that
   never fires without a window, and ended with no result.
 - `test_shape_nodes_blender.py` skips its Mesh Bevel comparisons on Blender 5.0 and 5.1, and says
-  so (73 checks there, 86 on 5.2).
+  so (13 fewer checks there than on 5.2).
 - The install check expected more than 100 faces from a lamp shade that is correctly one ring of
   48, and stopped there. It now runs to the end (35 checks).
 
