@@ -88,8 +88,6 @@ def cmd_build(args):
                   "a texture will look uneven there")
     for severity, message in mesh.notes:
         print(f"{severity}: {message}")
-    if shape.finish_options().get("bevel") or any(p.bevels for p in shape.build_parts()):
-        print("note: `bevel` lines are not built here yet; rounds and chamfers are")
     print(f"wrote {out} ({unit})")
 
 

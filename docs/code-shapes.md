@@ -39,9 +39,11 @@ leaves the last good model in place and shows the line that is wrong.
 
 ## What the Blender build adds
 
-- **Bevels.** `bevel` lines (on a part or under `finish`) are built here, and only here: the
-  standalone Code Shapes package skips them for now. A bevel rounds every sharp edge, or only the
-  edges its names pick: a corner named with `as lip`, a part's name, `cut` (the rims a subtract
+- **Bevels by Blender.** `bevel` lines (on a part or under `finish`) are built with Blender's own
+  bevel, which makes a rounded patch where three bevelled edges meet and can pick edges by `cap`
+  and by `as` names. (The standalone Code Shapes package builds bevels too, with booleans, but
+  not those two ways of picking.) A bevel rounds every sharp edge, or only the edges its names
+  pick: a corner named with `as lip`, a part's name, `cut` (the rims a subtract
   left), `join`, `cap`, `vertical`, `horizontal`, `top`, `bottom`, `convex`, `concave`.
 - **Booleans with Blender's exact solver**, and faces a boolean split but left flat are merged
   back into one.

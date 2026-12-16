@@ -5,9 +5,9 @@
     mesh.verts, mesh.polys, mesh.part_of_poly, mesh.part_names
     export.write(mesh, "knob.obj")          # or .stl, or .glb
 
-`build` does what the live page does. When a part cuts another (subtract, intersect), every
-part is combined with Manifold into one closed solid. When no part cuts, the parts are kept as
-they are, side by side, so open parts such as a draped sheet survive.
+When a part cuts another (subtract, intersect) or the shape has a `bevel`, every part is
+combined with Manifold into one closed solid and the bevels are applied. Otherwise the parts
+are kept as they are, side by side, so open parts such as a draped sheet survive.
 
 Shapes are written in metres. OBJ files keep metres and faces (quads and n-gons); STL files
 are triangles, in millimetres by default, because that is what slicers expect. glTF files
@@ -32,7 +32,7 @@ from .expr import ExprError, evaluate
 class Mesh:
     """Vertices, faces, and which part each face came from."""
 
-    def __init__(self, verts, polys, part_of_poly, part_names, combined, notes=(), parts=None):
+    def __init__(self, verts, polys, part_of_poly, part_names, combined, notes=(), parts=None, finish=None):
         self.verts = np.asarray(verts, np.float64).reshape(-1, 3)
         self.polys = [tuple(int(i) for i in p) for p in polys]
         self.part_of_poly = [int(w) for w in part_of_poly]
@@ -40,6 +40,7 @@ class Mesh:
         self.combined = combined            # True when Manifold made one solid of the parts
         self.notes = list(notes)            # [(severity, message)] from the booleans
         self._parts = parts                 # what it was built from, for `textured()`
+        self._finish = finish               # the bevels applied after combining
         self._textured = None
         self._before = None                 # where each textured() point was before displacing
         self._atlas = None
@@ -59,7 +60,7 @@ class Mesh:
             if self._parts is None:
                 raise ExprError("this mesh wasn't made by export.build, so its UVs aren't known")
             if self.combined:
-                *self._textured, self._before = csg.combine_textured(self._parts, before=True)
+                *self._textured, self._before = csg.combine_textured(self._parts, before=True, finish=self._finish)
                 self._textured = tuple(self._textured)
             else:
                 points, uvs, tris, owner, before, start = [], [], [], [], [], 0
@@ -94,10 +95,11 @@ def build(shape, values=None, displace="geometry", refine=0):
     default). The normal map then carries what the faces are too coarse to show."""
     parts = [p for p in shape.build_parts(values, displace=displace, refine=refine) if not p.solid.empty]
     names = [p.name for p in parts]
-    if any(p.mode != "add" for p in parts):
-        result = csg.combine(parts)
+    finish = shape.finish_options(values).get("bevels", [])
+    if any(p.mode != "add" for p in parts) or finish or any(p.bevels for p in parts):
+        result = csg.combine(parts, finish)
         polys, owners = csg.polygons(result)
-        return Mesh(result.verts, polys, owners, names, True, result.notes, parts)
+        return Mesh(result.verts, polys, owners, names, True, result.notes, parts, finish)
     verts, polys, owners, start = [], [], [], 0
     for k, part in enumerate(parts):
         v = np.asarray(part.solid.verts, np.float64)
