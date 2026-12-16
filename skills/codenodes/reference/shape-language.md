@@ -187,10 +187,14 @@ dropped (they would only add rings); `profile keep` keeps them.
 
 ## Picking edges to bevel
 
-> **Status:** `bevel` is part of the language, but today only the Blender host
-> ([CodeNodes](https://github.com/quacktheplanet/CodeNodes)) builds it. The Python package and
-> the live page skip `bevel` lines and say so. Use `round` and `chamfer` in profiles where you
-> can: they are built everywhere. Moving bevels into the kernel is on the [roadmap](https://github.com/quacktheplanet/CodeShapes/blob/9702ed1b61f43069ad4deb69bdd993dc4990834b/docs/roadmap.md).
+> **Status:** the Python package builds `bevel` when a shape is exported, for every name in
+> the table except `cap` and names given with `as`; those two are built only by the Blender host
+> ([CodeNodes](https://github.com/quacktheplanet/CodeNodes)) so far. The live page leaves
+> bevels off and says so. `round` and `chamfer` in profiles are built everywhere.
+>
+> The package cuts a bevel with the boolean engine: a bar is removed along each outside edge,
+> or added along each inside one. Where three bevelled edges meet, the corner is where the
+> three cuts cross, not the small rounded patch Blender makes.
 
 `bevel` under `finish` runs after the parts are combined. With no names it rounds every sharp
 edge, as it always has. Names narrow it down (several names must all match):

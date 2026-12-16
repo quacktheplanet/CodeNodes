@@ -1,11 +1,12 @@
 {
- "commit": "9702ed1b61f43069ad4deb69bdd993dc4990834b",
+ "commit": "7c8bc68bfadab7ed0d7a344561bfc80110d48dee",
  "files": {
   "codenodes/shapes/LICENSE": "5bb82e230d07cbffa38b4ee791040c9c7185b042a7737a8826cc4cfbb5bd0661",
-  "codenodes/shapes/__init__.py": "52d9e5d369a5abc8f5a447f9d4426684da380de803d6328962f3a48aebe09b37",
-  "codenodes/shapes/__main__.py": "6dc30aa412774341dd8f68beb20d1efb6ef92d36c0d3fa17f3ccf399d9a56627",
-  "codenodes/shapes/csg.py": "1b2748315d093ff97a36fa7f0b1d77cce239be57fc05184c481624d6a5208368",
-  "codenodes/shapes/export.py": "9da06179de08bf1c810f85de26a653c78fe1a3fb70605a870d69e2dce5769571",
+  "codenodes/shapes/__init__.py": "7c29c7dad79e07bc12ffa4117573eb6a4f59c98d8781444e742290c2b37e265e",
+  "codenodes/shapes/__main__.py": "3948be5e033edcdaafa19ad9bf6a39adcc59e57d5d9d81fcb77c984148d78c28",
+  "codenodes/shapes/bevel.py": "db136079987b4a89604406906d9ed02688284e8324af10abd64cf55dd80ea46d",
+  "codenodes/shapes/csg.py": "6d44e2afef833cba7f908742872744aa7aaac6f15d48bb08afa8c74785b935d0",
+  "codenodes/shapes/export.py": "fc4362a58ffc91b041471263f87433047a468468f50124dc696818d13938da4d",
   "codenodes/shapes/expr.py": "7b530ae98a5b4fa346abe86fbdaee856b2e78f7948401d4605a1d7dfe4bc19a6",
   "codenodes/shapes/language.py": "1e1a1603b2ff7d46b91e11b6cb9483f2e2e4de5045b167a7ad08fb0d10ab5909",
   "codenodes/shapes/page.py": "a2260cb7465238284b7d6139d76643ac55df2b7fc2999ed486d26a8d9da91f02",
@@ -22,8 +23,8 @@
   "examples/shapes/pot.shape": "ffe33e226d6e2313f7a396783d7f660b24e7cffa474540687179a425f4bf3a76",
   "examples/shapes/stone.shape": "9f7359007306dc2e5568a238b11c5e32706b8452ab82ba238246cc7fb276c5f9",
   "examples/shapes/vase.shape": "9ce296b24ab45d5b53ce8d976490b2bbb4cd366783733761bfba93496df95474",
-  "skills/codenodes/reference/shape-language.md": "cd2fa8984a9b4fd146db818171de4a1a3147823eb697b79a5af474c03db88933"
+  "skills/codenodes/reference/shape-language.md": "66d6507d1c159fea4d55e69ff55b90d699ad22504f0c0c741ab16f0b4db13e4d"
  },
  "from": "https://github.com/quacktheplanet/CodeShapes",
- "version": "0.5.0"
+ "version": "0.6.0"
 }
