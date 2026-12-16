@@ -63,7 +63,10 @@ def cmd_build(args):
         if not out.lower().endswith(".glb") or args.uv != "atlas":
             raise ExprError("--bake draws a normal map into a .glb file's own UV layout: "
                             "write to a .glb and leave --uv out")
-        mesh = export.build(shape, slider_values(shape, args.set), displace="map", refine=args.refine)
+        if args.tolerance is not None and args.refine:
+            raise ExprError("--tolerance chooses the refine itself: give it or --refine, not both")
+        mesh = export.build(shape, slider_values(shape, args.set), displace="map", refine=args.refine,
+                            tolerance=args.tolerance)
         picture = export.bake_normal_map(mesh, args.bake)
     else:
         mesh = export.build(shape, slider_values(shape, args.set))
@@ -86,6 +89,9 @@ def cmd_build(args):
         print(f"occlusion map: {args.occlusion} x {args.occlusion}")
     if picture is not None:
         print(f"normal map: {args.bake} x {args.bake}, carrying what the lighter mesh can't show of each `displace`")
+        if args.tolerance is not None:
+            print(f"outline: within {mesh.off_by * 1000:.3g} mm of the full mesh, keeping {mesh.kept_refine} "
+                  f"level{'' if mesh.kept_refine == 1 else 's'} of refine (asked for {args.tolerance * 1000:.3g} mm)")
     if out.lower().endswith(".glb") and args.uv == "atlas":
         info = mesh.atlas()[4]
         print(f"UVs: {info['charts']} charts in one layout, {info['fill'] * 100:.0f}% of the square used, "
@@ -154,6 +160,9 @@ def main(argv=None):
     b.add_argument("--refine", type=int, default=0, metavar="K",
                    help="with --bake: keep up to K levels of a displace's `refine` in the mesh, for a "
                         "closer outline at the cost of more faces (default 0)")
+    b.add_argument("--tolerance", type=float, default=None, metavar="METRES",
+                   help="with --bake: instead of --refine, keep the least refine that holds the mesh's "
+                        "outline within this distance of the full one (0.0005 is half a millimetre)")
     b.set_defaults(run=cmd_build)
 
     p = sub.add_parser("page", help="write a live web page with sliders and an editor")

@@ -1256,13 +1256,44 @@ def triangles_of(solid):
     return v[np.asarray(tris, np.int64).reshape(-1, 3)]
 
 
-def distance_to(points, solid):
-    """How far each point is from the nearest face of `solid` (not signed). Cheap bounds per
-    triangle (a sphere round each) pick the few worth measuring exactly."""
-    pts = np.asarray(points, np.float64).reshape(-1, 3)
-    tri = triangles_of(solid)
-    if not len(tri):
-        raise ExprError("distance: that part has no faces")
+def box_tree(low, high, leaf=8):
+    """A tree of boxes over triangles (given each one's own box): every node is the box round
+    its triangles, split in two at the middle one along its longest side until `leaf` or fewer
+    are left. Returns (node low, node high, left child or -1, right child, first, count, order):
+    a leaf's triangles are order[first:first + count]."""
+    centre = 0.5 * (low + high)
+    order = np.arange(len(low))
+    node_low, node_high, left, right, first, count = [], [], [], [], [], []
+    stack = [(0, len(low), -1, False)]
+    while stack:
+        start, end, parent, is_right = stack.pop()
+        me = len(node_low)
+        if parent >= 0:
+            (right if is_right else left)[parent] = me
+        idx = order[start:end]
+        node_low.append(low[idx].min(axis=0))
+        node_high.append(high[idx].max(axis=0))
+        left.append(-1)
+        right.append(-1)
+        first.append(start)
+        count.append(end - start)
+        if end - start > leaf:
+            c = centre[idx]
+            axis = int(np.argmax(c.max(axis=0) - c.min(axis=0)))
+            half = (end - start) // 2
+            order[start:end] = idx[np.argpartition(c[:, axis], half)]
+            stack.append((start + half, end, me, True))
+            stack.append((start, start + half, me, False))
+    return (np.array(node_low), np.array(node_high), np.array(left), np.array(right),
+            np.array(first), np.array(count), order)
+
+
+FEW_TRIANGLES = 32
+
+
+def _distance_to_few(pts, tri):
+    """distance_to for a part with few triangles, where a tree costs more than it saves:
+    every point against every triangle, a ball round each one ruling most of them out."""
     centre = tri.mean(axis=1)
     radius = np.linalg.norm(tri - centre[:, None, :], axis=2).max(axis=1)
     out = np.empty(len(pts))
@@ -1276,6 +1307,79 @@ def distance_to(points, solid):
         best = np.full(len(p), np.inf)
         np.minimum.at(best, pi, exact)
         out[start:start + step] = best
+    return out
+
+
+def _to_boxes(p, low, high):
+    """How far each point is from its box (0 inside it)."""
+    gap = np.maximum(np.maximum(low - p, p - high), 0.0)
+    return np.sqrt((gap * gap).sum(axis=1))
+
+
+def distance_to(points, solid):
+    """How far each point is from the nearest face of `solid` (not signed). The triangles are
+    kept in a tree of boxes (box_tree). Each point first walks down to the leaf whose box is
+    nearest, which gives it a distance to beat; then all points walk the tree together, a
+    point leaving any box that is farther than its best so far, and measuring exactly against
+    the few triangles in the leaves it reaches."""
+    tri = triangles_of(solid)
+    if not len(tri):
+        raise ExprError("distance: that part has no faces")
+    return distance_to_triangles(points, tri)
+
+
+def distance_to_triangles(points, tri):
+    """distance_to for triangles given as (t, 3, 3) corner positions."""
+    pts = np.asarray(points, np.float64).reshape(-1, 3)
+    tri = np.asarray(tri, np.float64)
+    if len(tri) <= FEW_TRIANGLES:
+        return _distance_to_few(pts, tri)
+    node_low, node_high, left, right, first, count, order = box_tree(tri.min(axis=1), tri.max(axis=1))
+    slack = 1e-12 * float(np.abs(tri).max() + np.abs(pts).max() + 1e-30)
+    out = np.empty(len(pts))
+    for start in range(0, len(pts), 100_000):
+        p = pts[start:start + 100_000]
+        best = np.full(len(p), np.inf)
+
+        def measure(who, node):                      # exact, against every triangle of each leaf
+            n = count[node]
+            r = np.repeat(who, n)
+            within = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
+            t = order[np.repeat(first[node], n) + within]
+            np.minimum.at(best, r, _point_triangle(p[r], tri[t]))
+        # down to one leaf each, always into the nearer child
+        node = np.zeros(len(p), np.int64)
+        going = np.arange(len(p))
+        while len(going):
+            going = going[left[node[going]] >= 0]
+            a, b = left[node[going]], right[node[going]]
+            nearer = _to_boxes(p[going], node_low[a], node_high[a]) <= _to_boxes(p[going], node_low[b], node_high[b])
+            node[going] = np.where(nearer, a, b)
+        measure(np.arange(len(p)), node)
+        # then the whole tree, leaving every box that can't beat that; the leaves a point
+        # reaches are measured nearest box first, so each one tightens what the rest must beat
+        seen = node
+        who, node = np.arange(len(p)), np.zeros(len(p), np.int64)
+        leaf_who, leaf_node, leaf_far = [], [], []
+        while len(who):
+            far = _to_boxes(p[who], node_low[node], node_high[node])
+            keep = (far <= best[who] + slack) & (node != seen[who])
+            who, node, far = who[keep], node[keep], far[keep]
+            leaf = left[node] < 0
+            leaf_who.append(who[leaf])
+            leaf_node.append(node[leaf])
+            leaf_far.append(far[leaf])
+            who, node = who[~leaf], node[~leaf]
+            who, node = np.concatenate([who, who]), np.concatenate([left[node], right[node]])
+        who, node, far = np.concatenate(leaf_who), np.concatenate(leaf_node), np.concatenate(leaf_far)
+        by = np.lexsort((far, who))
+        who, node, far = who[by], node[by], far[by]
+        turn = np.arange(len(who)) - np.searchsorted(who, who)      # 0 for a point's nearest leaf, 1 for the next…
+        for k in range(int(turn.max()) + 1 if len(turn) else 0):
+            now = (turn == k) & (far <= best[who] + slack)
+            if now.any():
+                measure(who[now], node[now])
+        out[start:start + 100_000] = best
     return out
 
 

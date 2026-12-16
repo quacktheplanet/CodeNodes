@@ -1126,25 +1126,63 @@ function pointTriangle(p, a, b, c) {
   const d = sub(p, q);
   return Math.sqrt(dot(d, d));
 }
+// a tree of boxes over triangles: each node is the box round its triangles, split in two at the
+// middle one along its longest side until 8 or fewer are left (solids.box_tree)
+function boxTree(tris) {
+  const n = tris.length, cen = new Float64Array(3 * n), order = Array.from({ length: n }, (_, i) => i);
+  tris.forEach((t, j) => { for (let k = 0; k < 3; k++) cen[3 * j + k] = 0.5 * (Math.min(t[0][k], t[1][k], t[2][k]) + Math.max(t[0][k], t[1][k], t[2][k])); });
+  const low = [], high = [], left = [], right = [], first = [], count = [];
+  const build = (start, end) => {
+    const me = left.length, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    const clo = [Infinity, Infinity, Infinity], chi = [-Infinity, -Infinity, -Infinity];
+    for (let i = start; i < end; i++) {
+      const j = order[i];
+      for (const q of tris[j]) for (let k = 0; k < 3; k++) { if (q[k] < lo[k]) lo[k] = q[k]; if (q[k] > hi[k]) hi[k] = q[k]; }
+      for (let k = 0; k < 3; k++) { clo[k] = Math.min(clo[k], cen[3 * j + k]); chi[k] = Math.max(chi[k], cen[3 * j + k]); }
+    }
+    low.push(...lo); high.push(...hi); left.push(-1); right.push(-1); first.push(start); count.push(end - start);
+    if (end - start > 8) {
+      const size = [chi[0] - clo[0], chi[1] - clo[1], chi[2] - clo[2]], axis = size[0] >= size[1] && size[0] >= size[2] ? 0 : size[1] >= size[2] ? 1 : 2;
+      const part = order.slice(start, end).sort((a, b) => cen[3 * a + axis] - cen[3 * b + axis] || a - b);
+      for (let i = start; i < end; i++) order[i] = part[i - start];
+      const half = start + ((end - start) >> 1);
+      left[me] = build(start, half); right[me] = build(half, end);
+    }
+    return me;
+  };
+  build(0, n);
+  return { low: Float64Array.from(low), high: Float64Array.from(high), left, right, first, count, order };
+}
+// how far each point is from the nearest face of `solid` (solids.distance_to): a point walks the
+// tree nearest box first, leaving any box that is farther than its best so far
 function distanceTo(verts, solid) {
   const tris = trianglesOf(solid);
   if (!tris.length) throw new ExprError("distance: that part has no faces");
-  // a sphere round each triangle: cheap bounds pick the few worth measuring exactly
-  const T = tris.length, cen = new Float64Array(3 * T), rad = new Float64Array(T), d = new Float64Array(T);
-  tris.forEach((t, j) => {
-    for (let k = 0; k < 3; k++) cen[3 * j + k] = (t[0][k] + t[1][k] + t[2][k]) / 3;
-    rad[j] = Math.max(...t.map((q) => Math.hypot(q[0] - cen[3 * j], q[1] - cen[3 * j + 1], q[2] - cen[3 * j + 2])));
-  });
-  const out = new Float64Array(verts.length / 3);
+  const tree = boxTree(tris), { low, high, left, right, first, count, order } = tree;
+  const out = new Float64Array(verts.length / 3), stack = new Int32Array(128);
+  let scale = 1e-30;
+  for (let i = 0; i < low.length; i++) scale = Math.max(scale, Math.abs(low[i]), Math.abs(high[i]));
+  for (let i = 0; i < verts.length; i++) scale = Math.max(scale, Math.abs(verts[i]));
+  const slack = 1e-12 * scale;
   for (let i = 0; i < out.length; i++) {
     const p = [verts[3 * i], verts[3 * i + 1], verts[3 * i + 2]];
-    let upper = Infinity;
-    for (let j = 0; j < T; j++) {
-      d[j] = Math.hypot(p[0] - cen[3 * j], p[1] - cen[3 * j + 1], p[2] - cen[3 * j + 2]);
-      upper = Math.min(upper, d[j] + rad[j]);
+    const toBox = (node) => {
+      let sum = 0;
+      for (let k = 0; k < 3; k++) { const g = Math.max(low[3 * node + k] - p[k], p[k] - high[3 * node + k], 0); sum += g * g; }
+      return Math.sqrt(sum);
+    };
+    let best = Infinity, top = 0;
+    stack[top++] = 0;
+    while (top) {
+      const node = stack[--top];
+      if (toBox(node) > best + slack) continue;
+      if (left[node] < 0) {
+        for (let j = first[node]; j < first[node] + count[node]; j++) { const t = tris[order[j]]; best = Math.min(best, pointTriangle(p, t[0], t[1], t[2])); }
+      } else {
+        const a = left[node], b = right[node];
+        if (toBox(a) <= toBox(b)) { stack[top++] = b; stack[top++] = a; } else { stack[top++] = a; stack[top++] = b; }
+      }
     }
-    let best = Infinity;
-    for (let j = 0; j < T; j++) if (d[j] - rad[j] <= upper + 1e-12) best = Math.min(best, pointTriangle(p, ...tris[j]));
     out[i] = best;
   }
   return out;
