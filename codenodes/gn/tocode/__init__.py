@@ -61,6 +61,29 @@ class BlenderAssets(Assets):
             out["mesh"] = ir.mesh_data(geometry.mesh, matrix if relative else Matrix.Identity(4))
         return out
 
+    def collection(self, name, relative=False):
+        """A collection's objects, in the order Blender instances them (by name)."""
+        import bpy
+        from mathutils import Matrix
+        from . import ir
+        coll = bpy.data.collections.get(name)
+        if coll is None:
+            return None
+        out = []
+        for obj in sorted(coll.all_objects, key=lambda o: o.name):
+            matrix = obj.matrix_world.copy()
+            if relative and self.obj is not None:
+                matrix = self.obj.matrix_world.inverted() @ matrix
+            entry = {"name": obj.name, "mesh": None,
+                     "matrix": [matrix[r][col] for col in range(4) for r in range(4)]}
+            geometry = self._evaluated(obj).evaluated_geometry()
+            if geometry.curves is not None and len(geometry.curves.curves):
+                entry["unsupported"] = "a curve"
+            elif geometry.mesh is not None and len(geometry.mesh.vertices):
+                entry["mesh"] = ir.mesh_data(geometry.mesh, Matrix.Identity(4))
+            out.append(entry)
+        return out
+
     def material(self, name):
         import bpy
         from . import ir

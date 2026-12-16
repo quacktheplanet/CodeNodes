@@ -490,11 +490,12 @@ export class Rng {
     this.lo = r0 | ((r1 & 0xff) << 16);
     this.hi = (r1 >>> 8) | (r2 << 8);
   }
+  skip(n) { while (n-- > 0) this.step(); }
   int32() { this.step(); return ((this.hi << 7) | (this.lo >>> 17)) | 0; }   // bits 17..48
   float() { return fr(fr(this.int32()) / 2147483648); }
   roundProbabilistic(x) {
     const i = Math.trunc(x);
-    return i + (this.float() < fr(x - i) ? 1 : 0);
+    return i + (fr(x - Math.floor(x)) > this.float() ? 1 : 0);
   }
   barycentric() {
     let a = this.float(), b = this.float();
@@ -533,6 +534,8 @@ export class Mesh {
     const m = new Mesh(this.positions, this.faceOffsets, this.cornerVerts);
     m.attrs = new Map(this.attrs); m.materials = this.materials;
     if (this.edges) m.edges = this.edges;
+    // normals, triangles and search trees stay good while the shape itself is untouched
+    if (!changes.positions && !changes.faceOffsets && !changes.cornerVerts) m._cache = this._cache;
     Object.assign(m, changes);
     return m;
   }
@@ -909,7 +912,7 @@ export function meshEdges(mesh) {
   return (mesh._cache.edges = Int32Array.from(out));
 }
 
-// Instances made into one real mesh. (Filled in with the instancing nodes below.)
+// Instances made into one real mesh.
 export function realizeInstances(geometry) {
   if (!geometry.instances) return geometry;
   return realize(geometry);
@@ -1022,3 +1025,1036 @@ export function resolve(inputs, params) {
 }
 
 export { Context, col, SIZE, fr };
+
+// ---- 4x4 matrices: 16 numbers, column by column -------------------------------------------
+
+export const M4 = {
+  identity: () => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+  // location, rotation (quaternion) and scale as one matrix, as Blender's from_loc_rot_scale
+  compose: (loc, q, s) => {
+    const m = Q.toMat3(q);
+    return [fr(m[0] * s[0]), fr(m[1] * s[0]), fr(m[2] * s[0]), 0, fr(m[3] * s[1]), fr(m[4] * s[1]), fr(m[5] * s[1]), 0,
+            fr(m[6] * s[2]), fr(m[7] * s[2]), fr(m[8] * s[2]), 0, loc[0], loc[1], loc[2], 1];
+  },
+  mul: (a, b) => {
+    const o = new Array(16);
+    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++)
+      o[c * 4 + r] = fr(a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]);
+    return o;
+  },
+  translation: (t) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, t[0], t[1], t[2], 1],
+  scaling: (s) => [s[0], 0, 0, 0, 0, s[1], 0, 0, 0, 0, s[2], 0, 0, 0, 0, 1],
+  rotation: (q) => M4.compose([0, 0, 0], q, [1, 1, 1]),
+};
+
+// points moved by a matrix, into a new array
+function movePoints(src, m, out, at) {
+  for (let i = 0, j = at * 3; i < src.length; i += 3, j += 3) {
+    const x = src[i], y = src[i + 1], z = src[i + 2];
+    out[j] = fr(m[0] * x) + fr(m[4] * y) + fr(m[8] * z) + m[12];
+    out[j + 1] = fr(m[1] * x) + fr(m[5] * y) + fr(m[9] * z) + m[13];
+    out[j + 2] = fr(m[2] * x) + fr(m[6] * y) + fr(m[10] * z) + m[14];
+  }
+}
+
+// ---- triangles inside the faces: Blender's own split of quads ------------------------------
+
+Mesh.prototype.cornerTris = function () {
+  if (this._cache.tris) return this._cache.tris;
+  const P = this.positions, cv = this.cornerVerts, fo = this.faceOffsets, nF = this.nFaces;
+  let nT = 0;
+  for (let f = 0; f < nF; f++) nT += Math.max(0, fo[f + 1] - fo[f] - 2);
+  const tris = new Int32Array(nT * 3), faces = new Int32Array(nT);
+  let t = 0;
+  for (let f = 0; f < nF; f++) {
+    const s = fo[f], cnt = fo[f + 1] - s;
+    if (cnt === 4) {
+      const a = cv[s] * 3, b = cv[s + 1] * 3, c = cv[s + 2] * 3, d = cv[s + 3] * 3;
+      const x2 = fr(P[b] - P[a]), y2 = fr(P[b + 1] - P[a + 1]), z2 = fr(P[b + 2] - P[a + 2]);
+      const x3 = fr(P[c] - P[a]), y3 = fr(P[c + 1] - P[a + 1]), z3 = fr(P[c + 2] - P[a + 2]);
+      const x4 = fr(P[d] - P[a]), y4 = fr(P[d + 1] - P[a + 1]), z4 = fr(P[d + 2] - P[a + 2]);
+      const ax = fr(fr(y2 * z3) - fr(z2 * y3)), ay = fr(fr(z2 * x3) - fr(x2 * z3)), az = fr(fr(x2 * y3) - fr(y2 * x3));
+      const bx = fr(fr(y4 * z3) - fr(z4 * y3)), by = fr(fr(z4 * x3) - fr(x4 * z3)), bz = fr(fr(x4 * y3) - fr(y4 * x3));
+      if (fr(fr(fr(ax * bx) + fr(ay * by)) + fr(az * bz)) > 0) {
+        tris[t * 3] = s; tris[t * 3 + 1] = s + 1; tris[t * 3 + 2] = s + 3; faces[t++] = f;
+        tris[t * 3] = s + 1; tris[t * 3 + 1] = s + 2; tris[t * 3 + 2] = s + 3; faces[t++] = f;
+      } else {
+        tris[t * 3] = s; tris[t * 3 + 1] = s + 1; tris[t * 3 + 2] = s + 2; faces[t++] = f;
+        tris[t * 3] = s; tris[t * 3 + 1] = s + 2; tris[t * 3 + 2] = s + 3; faces[t++] = f;
+      }
+    } else {
+      // faces with more corners are fanned (Blender ear-clips them, so these can differ)
+      for (let k = 2; k < cnt; k++) { tris[t * 3] = s; tris[t * 3 + 1] = s + k - 1; tris[t * 3 + 2] = s + k; faces[t++] = f; }
+    }
+  }
+  return (this._cache.tris = { tris, faces, count: nT });
+};
+
+// corner normals: the face's where the face is flat, the vertex's where it is smooth
+Mesh.prototype.normalsDomain = function () {
+  const sharp = this.attrs.get('sharp_face');
+  if (!sharp || !this.nFaces) return 'POINT';
+  let on = 0;
+  for (let i = 0; i < sharp.data.length; i++) if (sharp.data[i]) on++;
+  return on === 0 ? 'POINT' : on === sharp.data.length ? 'FACE' : 'CORNER';
+};
+
+// ---- more mesh primitives -----------------------------------------------------------------
+
+const quadMesh = (P, cv) => {
+  const nF = cv.length / 4, fo = new Int32Array(nF + 1);
+  for (let f = 0; f <= nF; f++) fo[f] = 4 * f;
+  return flat(new Mesh(P, fo, cv));
+};
+
+export function meshCube(size, vx, vy, vz) {
+  vx = Math.trunc(vx); vy = Math.trunc(vy); vz = Math.trunc(vz);
+  if (vx < 1 || vy < 1 || vz < 1) return EMPTY;
+  if (vx < 2 || vy < 2 || vz < 2) throw new Error('CodeNodes: a Cube needs at least 2 vertices on every side');
+  const ex = vx - 1, ey = vy - 1, ez = vz - 1;
+  const ring = vx * vy - (vx - 2) * (vy - 2), nV = vx * vy * vz - (vx - 2) * (vy - 2) * (vz - 2);
+  const P = new Float32Array(nV * 3);
+  const x0 = fr(-size[0] / 2), y0 = fr(-size[1] / 2), z0 = fr(-size[2] / 2);
+  const dx = fr(size[0] / ex), dy = fr(size[1] / ey), dz = fr(size[2] / ez);
+  let v = 0;
+  const put = (x, y, z) => { P[v++] = x; P[v++] = y; P[v++] = z; };
+  for (let z = 0; z < vz; z++) {
+    const pz = z0 + fr(dz * z);
+    for (let y = 0; y < vy; y++) {
+      const py = y0 + fr(dy * y);
+      if (z === 0 || z === ez || y === 0 || y === ey) for (let x = 0; x < vx; x++) put(x0 + fr(dx * x), py, pz);
+      else { put(x0, py, pz); put(x0 + fr(dx * ex), py, pz); }
+    }
+  }
+  const nF = 2 * (ex * ey + ey * ez + ez * ex), cv = new Int32Array(nF * 4);
+  let c = 0;
+  const quad = (a, b, d, e) => { cv[c++] = a; cv[c++] = b; cv[c++] = d; cv[c++] = e; };
+  let s1 = 0, s2;
+  for (let y = 0; y < ey; y++) { for (let x = 0; x < ex; x++) quad(s1 + x, s1 + vx + x, s1 + vx + x + 1, s1 + x + 1); s1 += vx; }
+  s1 = 0; s2 = vx * vy;
+  for (let z = 0; z < ez; z++) { for (let x = 0; x < ex; x++) quad(s1 + x, s1 + x + 1, s2 + x + 1, s2 + x); s1 = s2; s2 += ring; }
+  s1 = vx * vy + (vz - 2) * ring; s2 = s1 + vx;
+  for (let y = 0; y < ey; y++) { for (let x = 0; x < ex; x++) quad(s1 + x, s1 + x + 1, s2 + x + 1, s2 + x); s2 += vx; s1 += vx; }
+  s1 = vx * ey; s2 = s1 + ring;
+  for (let z = 0; z < ez; z++) {
+    if (z === ez - 1) s2 += (vx - 2) * (vy - 2);
+    for (let x = 0; x < ex; x++) quad(s1 + x, s2 + x, s2 + x + 1, s1 + x + 1);
+    s2 += ring; s1 += ring;
+  }
+  s1 = 0; s2 = vx * vy;
+  for (let z = 0; z < ez; z++) {
+    for (let y = 0; y < ey; y++) {
+      let a, b, d, e;
+      if (z === 0 || y === 0) { a = s1 + vx * y; e = a + vx; } else { a = s1 + 2 * y + vx - 2; e = a + 2; }
+      if (y === 0 || z === ez - 1) { b = s2 + vx * y; d = b + vx; } else { b = s2 + 2 * y + vx - 2; d = b + 2; }
+      quad(a, b, d, e);
+    }
+    s1 += z === 0 ? vx * vy : ring; s2 += ring;
+  }
+  s1 = ex; s2 = s1 + vx * vy;
+  for (let z = 0; z < ez; z++) {
+    for (let y = 0; y < ey; y++) {
+      let a, b, d, e;
+      if (z === 0) { a = s1 + vx * y; e = a + vx; } else { a = s1 + 2 * y; e = a + 2; }
+      if (z === ez - 1) { b = s2 + vx * y; d = b + vx; } else { b = s2 + 2 * y; d = b + 2; }
+      if (y === ey - 1) { d = b + vx; e = a + vx; }
+      quad(a, e, d, b);
+    }
+    s1 += z === 0 ? vx * vy : ring; s2 += ring;
+  }
+  return new Geometry({ mesh: quadMesh(P, cv) });
+}
+
+// Cone and Cylinder. fill: 'NONE', 'NGON' or 'TRIANGLE_FAN'. A cylinder has two equal radii.
+export function meshCone(radiusTop, radiusBottom, depth, circle, side, fillSegs, fill, lift) {
+  const g = coneMesh(radiusTop, radiusBottom, depth, circle, side, fillSegs, fill);
+  if (!lift || !g.mesh) return g;
+  // a Cone stands on its base; a Cylinder is centred
+  const P = g.mesh.positions, up = fr(depth * 0.5);
+  for (let i = 2; i < P.length; i += 3) P[i] = P[i] + up;
+  return g;
+}
+function coneMesh(radiusTop, radiusBottom, depth, circle, side, fillSegs, fill) {
+  circle = Math.trunc(circle); side = Math.trunc(side); fillSegs = Math.trunc(fillSegs);
+  if (circle < 3 || side < 1 || fillSegs < 1) return EMPTY;
+  const h = fr(0.5 * depth), topPoint = radiusTop === 0, botPoint = radiusBottom === 0;
+  const topCentre = topPoint || fill === 'TRIANGLE_FAN', botCentre = botPoint || fill === 'TRIANGLE_FAN';
+  if (topPoint && botPoint) {
+    const P = new Float32Array((side + 1) * 3), d = fr(-2 * h / side), edges = new Int32Array(side * 2);
+    for (let i = 0; i <= side; i++) P[3 * i + 2] = h + fr(d * i);
+    for (let i = 0; i < side; i++) { edges[2 * i] = i; edges[2 * i + 1] = i + 1; }
+    const line = new Mesh(P, new Int32Array(1), new Int32Array(0));
+    line.edges = edges;
+    return new Geometry({ mesh: line });
+  }
+  let quadRings = (topPoint ? 0 : fillSegs - 1) + (!topPoint && !botPoint ? side : side - 1) + (botPoint ? 0 : fillSegs - 1);
+  const nV = (topCentre ? 1 : 0) + (topPoint ? 0 : circle * fillSegs) + circle * (side - 1) + (botPoint ? 0 : circle * fillSegs) + (botCentre ? 1 : 0);
+  const P = new Float32Array(nV * 3), cx = new Float32Array(circle), cy = new Float32Array(circle);
+  const delta = fr(2 * fr(Math.PI / circle));
+  let angle = 0;
+  for (let i = 0; i < circle; i++) { cx[i] = Math.cos(angle); cy[i] = Math.sin(angle); angle = fr(angle + delta); }
+  let v = 0;
+  const ringAt = (r, z) => { for (let j = 0; j < circle; j++) { P[v++] = cx[j] * r; P[v++] = cy[j] * r; P[v++] = z; } };
+  if (topCentre) { P[v + 2] = h; v += 3; }
+  if (!topPoint) { const d = fr(radiusTop / fillSegs); for (let i = 0; i < fillSegs; i++) ringAt(fr(d * (i + 1)), h); }
+  const dr = fr(fr(radiusBottom - radiusTop) / side), dh = fr(fr(2 * h) / side);
+  for (let i = 0; i < side - 1; i++) ringAt(fr(radiusTop + fr(dr * (i + 1))), fr(h - fr(dh * (i + 1))));
+  if (!botPoint) { const d = fr(radiusBottom / fillSegs); for (let i = 0; i < fillSegs; i++) ringAt(fr(radiusBottom - fr(i * d)), -h); }
+  if (botCentre) { P[v + 2] = -h; v += 3; }
+  const first = topCentre ? 1 : 0, last = nV - 1, lastRing = last - circle;
+  const sizes = [], cv = [];
+  if (topCentre) for (let i = 0; i < circle; i++) { sizes.push(3); cv.push(first + i, first + (i + 1) % circle, 0); }
+  else if (fill === 'NGON') { sizes.push(circle); for (let i = 0; i < circle; i++) cv.push(i); }
+  for (let i = 0; i < quadRings; i++) {
+    const a = first + i * circle, b = a + circle;
+    for (let j = 0; j < circle; j++) { sizes.push(4); cv.push(a + j, b + j, b + (j + 1) % circle, a + (j + 1) % circle); }
+  }
+  if (botCentre) for (let i = 0; i < circle; i++) { sizes.push(3); cv.push(lastRing + i, last, lastRing + (i + 1) % circle); }
+  else if (fill === 'NGON') { sizes.push(circle); for (let i = 0; i < circle; i++) cv.push(last - i); }
+  const fo = new Int32Array(sizes.length + 1);
+  for (let f = 0; f < sizes.length; f++) fo[f + 1] = fo[f] + sizes[f];
+  return new Geometry({ mesh: flat(new Mesh(P, fo, Int32Array.from(cv))) });
+}
+
+export function meshUVSphere(radius, segments, rings) {
+  segments = Math.trunc(segments); rings = Math.trunc(rings);
+  if (segments < 3 || rings < 2) return EMPTY;
+  const nV = segments * (rings - 1) + 2, P = new Float32Array(nV * 3);
+  const dTheta = fr(Math.PI / rings), dPhi = fr(fr(2 * Math.PI) / segments);
+  // Blender keeps the sphere's true normals with it, rather than working them out from the faces
+  const normals = new Float32Array(nV * 3);
+  P[2] = radius; normals[2] = 1;
+  let v = 3;
+  for (let ring = 1; ring < rings; ring++) {
+    const theta = fr(ring * dTheta), st = fr(Math.sin(theta)), z = fr(Math.cos(theta));
+    for (let s = 1; s <= segments; s++) {
+      const phi = fr(s * dPhi), x = fr(st * fr(Math.cos(phi))), y = fr(st * fr(Math.sin(phi)));
+      normals[v] = x; normals[v + 1] = y; normals[v + 2] = z;
+      P[v++] = x * radius; P[v++] = y * radius; P[v++] = z * radius;
+    }
+  }
+  P[v + 2] = -radius; normals[v + 2] = -1;
+  const nF = segments * rings, fo = new Int32Array(nF + 1), cv = [];
+  const next = (s) => (s === segments - 1 ? 0 : s + 1), last = nV - 1, lastRing = last - segments;
+  for (let s = 0; s < segments; s++) cv.push(0, 1 + s, 1 + next(s));
+  for (let ring = 1; ring < rings - 1; ring++) {
+    const a = 1 + (ring - 1) * segments, b = a + segments;
+    for (let s = 0; s < segments; s++) cv.push(a + s, b + s, b + next(s), a + next(s));
+  }
+  for (let s = 0; s < segments; s++) cv.push(last, lastRing + next(s), lastRing + s);
+  for (let f = 0; f < nF; f++) fo[f + 1] = fo[f] + (f < segments || f >= nF - segments ? 3 : 4);
+  const mesh = flat(new Mesh(P, fo, Int32Array.from(cv)));
+  mesh._cache.vn = normals;
+  return new Geometry({ mesh });
+}
+
+export function meshCircle(radius, verts, fill) {
+  verts = Math.trunc(verts);
+  if (verts < 3) return EMPTY;
+  const fan = fill === 'TRIANGLE_FAN', P = new Float32Array((verts + (fan ? 1 : 0)) * 3), delta = fr(2 * fr(Math.PI / verts));
+  for (let i = 0; i < verts; i++) { const a = fr(i * delta); P[3 * i] = fr(Math.cos(a)) * radius; P[3 * i + 1] = fr(Math.sin(a)) * radius; }
+  let mesh;
+  if (fill === 'NGON') {
+    const cv = new Int32Array(verts);
+    for (let i = 0; i < verts; i++) cv[i] = i;
+    mesh = flat(new Mesh(P, Int32Array.of(0, verts), cv));
+  } else if (fan) {
+    const cv = new Int32Array(verts * 3), fo = new Int32Array(verts + 1);
+    for (let i = 0; i < verts; i++) { cv[3 * i] = i; cv[3 * i + 1] = (i + 1) % verts; cv[3 * i + 2] = verts; fo[i + 1] = 3 * i + 3; }
+    mesh = flat(new Mesh(P, fo, cv));
+  } else {
+    mesh = new Mesh(P, new Int32Array(1), new Int32Array(0));
+    mesh.edges = new Int32Array(verts * 2);
+    for (let i = 0; i < verts; i++) { mesh.edges[2 * i] = i; mesh.edges[2 * i + 1] = (i + 1) % verts; }
+  }
+  return new Geometry({ mesh });
+}
+
+// a row of vertices joined by edges: start, then steps of `delta`
+export function meshLine(count, start, delta) {
+  count = Math.trunc(count);
+  if (count < 1) return EMPTY;
+  const P = new Float32Array(count * 3), mesh = new Mesh(P, new Int32Array(1), new Int32Array(0));
+  for (let i = 0; i < count; i++) for (let k = 0; k < 3; k++) P[3 * i + k] = start[k] + fr(delta[k] * i);
+  mesh.edges = new Int32Array(Math.max(0, count - 1) * 2);
+  for (let i = 0; i < count - 1; i++) { mesh.edges[2 * i] = i; mesh.edges[2 * i + 1] = i + 1; }
+  return new Geometry({ mesh });
+}
+
+// ---- joining, moving, instancing -----------------------------------------------------------
+
+function mergeAttrs(kind, parts, totals) {
+  const spec = new Map(), out = new Map();
+  for (const p of parts) for (const [name, a] of p.comp.attrs) if (!spec.has(name)) spec.set(name, a);
+  for (const [name, s] of spec) {
+    const data = column(s.type, totals[s.domain] || 0), sz = SIZE[s.type];
+    for (const p of parts) {
+      const a = p.comp.attrs.get(name);
+      if (!a) continue;
+      let src = a.data;
+      if (a.domain !== s.domain) {
+        if (kind !== 'mesh') continue;
+        try { src = adaptDomain(p.comp, src, a.type, a.domain, s.domain); } catch (e) { continue; }
+      }
+      if (a.type !== s.type) src = convertColumn(src, a.type, s.type, p.comp.size(s.domain));
+      data.set(src, p.at[s.domain] * sz);
+    }
+    out.set(name, { domain: s.domain, type: s.type, data });
+  }
+  return out;
+}
+
+// several meshes as one; each may come with a matrix that places it
+function mergeMeshes(items) {
+  items = items.filter((it) => it.mesh && it.mesh.nVerts);
+  if (!items.length) return null;
+  if (items.length === 1 && !items[0].matrix) return items[0].mesh;
+  let nV = 0, nF = 0, nC = 0, nE = 0;
+  const parts = [], allEdges = items.every((it) => it.mesh.edges);
+  for (const it of items) {
+    parts.push({ comp: it.mesh, matrix: it.matrix, at: { POINT: nV, FACE: nF, CORNER: nC } });
+    nV += it.mesh.nVerts; nF += it.mesh.nFaces; nC += it.mesh.nCorners;
+    if (allEdges) nE += it.mesh.edges.length;
+  }
+  const P = new Float32Array(nV * 3), fo = new Int32Array(nF + 1), cv = new Int32Array(nC);
+  const edges = allEdges ? new Int32Array(nE) : null;
+  let e = 0;
+  for (const p of parts) {
+    const m = p.comp, v0 = p.at.POINT, f0 = p.at.FACE, c0 = p.at.CORNER;
+    if (p.matrix) movePoints(m.positions, p.matrix, P, v0); else P.set(m.positions, v0 * 3);
+    for (let f = 0; f < m.nFaces; f++) fo[f0 + f] = c0 + m.faceOffsets[f];
+    for (let c = 0; c < m.nCorners; c++) cv[c0 + c] = m.cornerVerts[c] + v0;
+    if (edges) { for (let k = 0; k < m.edges.length; k++) edges[e + k] = m.edges[k] + v0; e += m.edges.length; }
+  }
+  fo[nF] = nC;
+  const out = new Mesh(P, fo, cv);
+  if (edges) out.edges = edges;
+  out.attrs = mergeAttrs('mesh', parts, { POINT: nV, FACE: nF, CORNER: nC });
+  // materials: one list for all, each face pointed at its material's new place
+  if (items.some((it) => it.mesh.materials.length)) {
+    const materials = [], slot = (name) => { let i = materials.indexOf(name); if (i < 0) { i = materials.length; materials.push(name); } return i; };
+    let index = out.attrs.get('material_index');
+    if (!index) { index = { domain: 'FACE', type: 'INT', data: new Int32Array(nF) }; out.attrs.set('material_index', index); }
+    for (const p of parts) {
+      const m = p.comp, map = m.materials.length ? m.materials.map(slot) : m.nFaces ? [slot(null)] : [0];
+      for (let f = 0; f < m.nFaces; f++) { const i = p.at.FACE + f, old = index.data[i]; index.data[i] = map[old >= 0 && old < map.length ? old : 0]; }
+    }
+    out.materials = materials;
+  }
+  return out;
+}
+
+function mergePoints(items) {
+  items = items.filter((it) => it.comp && it.comp.nVerts);
+  if (!items.length) return null;
+  if (items.length === 1 && !items[0].matrix) return items[0].comp;
+  let n = 0;
+  const parts = [];
+  for (const it of items) { parts.push({ comp: it.comp, matrix: it.matrix, at: { POINT: n } }); n += it.comp.nVerts; }
+  const P = new Float32Array(n * 3);
+  for (const p of parts) { if (p.matrix) movePoints(p.comp.positions, p.matrix, P, p.at.POINT); else P.set(p.comp.positions, p.at.POINT * 3); }
+  const out = new PointCloud(P);
+  out.attrs = mergeAttrs('points', parts, { POINT: n });
+  return out;
+}
+
+function mergeInstances(list) {
+  list = list.filter((it) => it && it.count);
+  if (!list.length) return null;
+  if (list.length === 1) return list[0];
+  let n = 0;
+  const parts = [], references = [];
+  for (const it of list) { parts.push({ comp: it, at: { INSTANCE: n } }); n += it.count; }
+  const refIndex = new Int32Array(n), T = new Float32Array(n * 16);
+  for (const p of parts) {
+    const map = p.comp.references.map((r) => { let i = references.indexOf(r); if (i < 0) { i = references.length; references.push(r); } return i; });
+    for (let i = 0; i < p.comp.count; i++) { const r = p.comp.refIndex[i]; refIndex[p.at.INSTANCE + i] = r < 0 ? -1 : map[r]; }
+    T.set(p.comp.transforms, p.at.INSTANCE * 16);
+  }
+  const out = new Instances(references, refIndex, T);
+  out.attrs = mergeAttrs('instances', parts, { INSTANCE: n });
+  return out;
+}
+
+// Join Geometry: the list in the order Blender joins it
+export function joinGeometry(list) {
+  list = list.filter((g) => g && !g.empty);
+  if (!list.length) return EMPTY;
+  if (list.length === 1) return list[0];
+  return new Geometry({
+    mesh: mergeMeshes(list.map((g) => ({ mesh: g.mesh }))),
+    points: mergePoints(list.map((g) => ({ comp: g.points }))),
+    instances: mergeInstances(list.map((g) => g.instances)),
+  });
+}
+
+function realize(geometry) {
+  const meshes = [], clouds = [];
+  const walk = (g, m) => {
+    if (g.mesh) meshes.push({ mesh: g.mesh, matrix: m });
+    if (g.points) clouds.push({ comp: g.points, matrix: m });
+    const inst = g.instances;
+    if (!inst) return;
+    for (let i = 0; i < inst.count; i++) {
+      const ref = inst.references[inst.refIndex[i]];
+      if (!ref || ref.empty) continue;
+      const t = inst.transforms.subarray(16 * i, 16 * i + 16);
+      walk(ref, m ? M4.mul(m, t) : t);
+    }
+  };
+  walk(geometry, null);
+  return new Geometry({ mesh: mergeMeshes(meshes), points: mergePoints(clouds) });
+}
+
+// Instances grouped by what they place, for engines that draw instances themselves:
+// [{ geometry, transforms: Float32Array (16 per instance, Blender space) }]
+export function instanceGroups(geometry) {
+  const groups = new Map();
+  const walk = (g, m) => {
+    const inst = g.instances;
+    if (!inst) return;
+    for (let i = 0; i < inst.count; i++) {
+      const ref = inst.references[inst.refIndex[i]];
+      if (!ref || ref.empty) continue;
+      const t = inst.transforms.subarray(16 * i, 16 * i + 16), full = m ? M4.mul(m, t) : t;
+      if (ref.mesh || ref.points) {
+        let group = groups.get(ref);
+        if (!group) groups.set(ref, (group = { geometry: new Geometry({ mesh: ref.mesh, points: ref.points }), list: [] }));
+        group.list.push(full);
+      }
+      if (ref.instances) walk(ref, full);
+    }
+  };
+  walk(geometry, null);
+  return [...groups.values()].map((g) => {
+    const transforms = new Float32Array(g.list.length * 16);
+    g.list.forEach((t, i) => transforms.set(t, i * 16));
+    return { geometry: g.geometry, transforms };
+  });
+}
+
+// Transform Geometry by one matrix
+export function transformGeometry(geometry, m) {
+  if (geometry.empty) return geometry;
+  const parts = {};
+  for (const kind of ['mesh', 'points']) {
+    const comp = geometry[kind];
+    if (!comp) continue;
+    const P = new Float32Array(comp.positions.length);
+    movePoints(comp.positions, m, P, 0);
+    parts[kind] = comp.with({ positions: P });
+  }
+  const inst = geometry.instances;
+  if (inst) {
+    const T = new Float32Array(inst.transforms.length);
+    for (let i = 0; i < inst.count; i++) T.set(M4.mul(m, inst.transforms.subarray(16 * i, 16 * i + 16)), 16 * i);
+    parts.instances = inst.with({ transforms: T });
+  }
+  return geometry.with(parts);
+}
+export const transform = (geometry, translation, rotation, scale) =>
+  transformGeometry(geometry, M4.compose(translation, rotation, scale));
+
+// Instance on Points. fields(c) answers { selection, pick, index, rotation, scale }
+export function instanceOnPoints(geometry, instance, fields) {
+  const made = [], src = instance.instances;
+  for (const kind of ['mesh', 'points']) {
+    const comp = geometry[kind];
+    if (!comp || !comp.nVerts) continue;
+    const c = new Context(geometry, kind, 'POINT'), f = fields(c), n = c.n, sel = f.selection;
+    if (sel === false) continue;
+    const keep = [];
+    for (let i = 0; i < n; i++) if (selected(sel, i)) keep.push(i);
+    if (!keep.length) continue;
+    const pick = f.pick === undefined ? false : f.pick, picks = ArrayBuffer.isView(pick);
+    const index = f.index === undefined ? null : col(f.index, 'INT', n);
+    const rot = col(f.rotation === undefined ? [1, 0, 0, 0] : f.rotation, 'QUATERNION', n);
+    const scale = col(f.scale === undefined ? [1, 1, 1] : f.scale, 'FLOAT_VECTOR', n);
+    const references = src ? src.references.slice() : [], whole = references.length;
+    references.push(instance);
+    const refIndex = new Int32Array(keep.length), T = new Float32Array(keep.length * 16), P = comp.positions;
+    for (let k = 0; k < keep.length; k++) {
+      const i = keep[k];
+      let m = M4.compose([P[3 * i], P[3 * i + 1], P[3 * i + 2]], [rot[4 * i], rot[4 * i + 1], rot[4 * i + 2], rot[4 * i + 3]],
+                         [scale[3 * i], scale[3 * i + 1], scale[3 * i + 2]]);
+      let ref = whole;
+      if (picks ? pick[i] : pick) {
+        ref = -1;
+        if (src && src.count) {
+          const j = M.floorMod(index ? index[i] : i, src.count);
+          ref = src.refIndex[j];
+          m = M4.mul(m, src.transforms.subarray(16 * j, 16 * j + 16));
+        }
+      }
+      refIndex[k] = ref; T.set(m, 16 * k);
+    }
+    const out = new Instances(references, refIndex, T);
+    for (const [name, a] of comp.attrs) {
+      if (a.domain !== 'POINT' || name === 'radius' || name === 'sharp_face' || name === 'material_index') continue;
+      out.attrs.set(name, { domain: 'INSTANCE', type: a.type, data: gather(a.data, keep, SIZE[a.type]) });
+    }
+    made.push(out);
+  }
+  return new Geometry({ instances: mergeInstances(made) });
+}
+
+function gather(data, indices, sz) {
+  const out = new data.constructor(indices.length * sz);
+  for (let k = 0; k < indices.length; k++) for (let j = 0; j < sz; j++) out[k * sz + j] = data[indices[k] * sz + j];
+  return out;
+}
+
+// Translate, Rotate and Scale Instances. fields(c) answers { selection, translation | rotation | scale, pivot | center, local }
+export function moveInstances(geometry, what, fields) {
+  const inst = geometry.instances;
+  if (!inst || !inst.count) return geometry;
+  const c = new Context(geometry, 'instances', 'INSTANCE'), f = fields(c), n = c.n;
+  if (f.selection === false) return geometry;
+  const T = new Float32Array(inst.transforms);
+  const vec = (v, i, d) => (v === undefined ? d : ArrayBuffer.isView(v) ? [v[3 * i], v[3 * i + 1], v[3 * i + 2]] : v);
+  const flag = (v, i) => (ArrayBuffer.isView(v) ? !!v[i] : !!v);
+  for (let i = 0; i < n; i++) {
+    if (!selected(f.selection, i)) continue;
+    const old = Array.from(T.subarray(16 * i, 16 * i + 16)), local = flag(f.local, i);
+    let m;
+    if (what === 'translate') {
+      const t = vec(f.translation, i, [0, 0, 0]);
+      if (local) m = M4.mul(old, M4.translation(t));
+      else { m = old; m[12] = fr(m[12] + t[0]); m[13] = fr(m[13] + t[1]); m[14] = fr(m[14] + t[2]); }
+    } else {
+      const pivot = vec(what === 'scale' ? f.center : f.pivot, i, [0, 0, 0]);
+      const change = what === 'scale' ? M4.scaling(vec(f.scale, i, [1, 1, 1])) :
+        M4.rotation(ArrayBuffer.isView(f.rotation) ? [f.rotation[4 * i], f.rotation[4 * i + 1], f.rotation[4 * i + 2], f.rotation[4 * i + 3]] : (f.rotation || [1, 0, 0, 0]));
+      if (local && what === 'rotate') {
+        // turned about the instance's own axes, around a pivot given in its own space
+        const q = ArrayBuffer.isView(f.rotation) ? [f.rotation[4 * i], f.rotation[4 * i + 1], f.rotation[4 * i + 2], f.rotation[4 * i + 3]] : (f.rotation || [1, 0, 0, 0]);
+        const e = Q.toEuler(q), about = (k) => M4.rotation(Q.fromAxisAngle([old[4 * k], old[4 * k + 1], old[4 * k + 2]], e[k]));
+        const turn = M4.mul(M4.mul(about(2), about(1)), about(0)), at = [0, 0, 0];
+        movePoints(pivot, old, at, 0);
+        m = M4.mul(M4.mul(M4.mul(M4.translation(at), turn), M4.translation(V.neg(at))), old);
+      } else if (local) {
+        m = M4.mul(M4.mul(M4.mul(old, M4.translation(pivot)), change), M4.translation(V.neg(pivot)));
+      } else {
+        m = M4.mul(M4.mul(M4.mul(M4.translation(pivot), change), M4.translation(V.neg(pivot))), old);
+      }
+    }
+    T.set(m, 16 * i);
+  }
+  return geometry.with({ instances: inst.with({ transforms: T }) });
+}
+
+// ---- keeping and removing parts --------------------------------------------------------------
+
+function pickAttrs(comp, maps) {
+  const out = new Map();
+  for (const [name, a] of comp.attrs) if (maps[a.domain]) out.set(name, { domain: a.domain, type: a.type, data: gather(a.data, maps[a.domain], SIZE[a.type]) });
+  return out;
+}
+
+function meshSubset(mesh, domain, keep) {
+  const nV = mesh.nVerts, nF = mesh.nFaces, fo = mesh.faceOffsets, cv = mesh.cornerVerts;
+  let keepVert, faces = [];
+  if (domain === 'POINT') {
+    keepVert = keep;
+    for (let f = 0; f < nF; f++) {
+      let all = true;
+      for (let c = fo[f]; c < fo[f + 1]; c++) if (!keep[cv[c]]) { all = false; break; }
+      if (all) faces.push(f);
+    }
+  } else {
+    keepVert = new Uint8Array(nV);
+    for (let f = 0; f < nF; f++) if (keep[f]) { faces.push(f); for (let c = fo[f]; c < fo[f + 1]; c++) keepVert[cv[c]] = 1; }
+  }
+  const verts = [], newVert = new Int32Array(nV).fill(-1);
+  for (let v = 0; v < nV; v++) if (keepVert[v]) { newVert[v] = verts.length; verts.push(v); }
+  if (!verts.length) return null;
+  const corners = [], newFo = new Int32Array(faces.length + 1);
+  faces.forEach((f, k) => { for (let c = fo[f]; c < fo[f + 1]; c++) corners.push(c); newFo[k + 1] = corners.length; });
+  const out = new Mesh(gather(mesh.positions, verts, 3), newFo, Int32Array.from(corners, (c) => newVert[cv[c]]));
+  out.attrs = pickAttrs(mesh, { POINT: verts, FACE: faces, CORNER: corners });
+  out.materials = mesh.materials;
+  if (mesh.edges) {
+    const edges = [];
+    for (let k = 0; k < mesh.edges.length; k += 2) { const a = newVert[mesh.edges[k]], b = newVert[mesh.edges[k + 1]]; if (a >= 0 && b >= 0) edges.push(a, b); }
+    out.edges = Int32Array.from(edges);
+  }
+  return out;
+}
+
+// Separate Geometry: the selected part and the rest. fields(c) answers { selection }.
+// Delete Geometry is the same thing, keeping only the rest.
+export function separateGeometry(geometry, domain, fields, want) {
+  const out = { selection: {}, inverted: {} };
+  const kinds = { POINT: ['mesh', 'points'], FACE: ['mesh'], INSTANCE: ['instances'] }[domain];
+  if (!kinds) throw new Error(`CodeNodes: Separate and Delete Geometry don't work on ${domain} yet`);
+  for (const kind of ['mesh', 'points', 'instances']) {
+    const comp = geometry[kind];
+    if (!comp) continue;
+    if (!kinds.includes(kind)) { out.inverted[kind] = comp; continue; }
+    const c = new Context(geometry, kind, domain), n = c.n, sel = col(fields(c).selection, 'BOOLEAN', n);
+    for (const side of ['selection', 'inverted']) {
+      if (want && want !== side) continue;
+      const keep = side === 'selection' ? sel : sel.map((v) => (v ? 0 : 1));
+      let count = 0;
+      for (let i = 0; i < n; i++) if (keep[i]) count++;
+      if (count === n) { out[side][kind] = comp; continue; }
+      if (count === 0) continue;
+      if (kind === 'mesh') { out[side].mesh = meshSubset(comp, domain, keep); continue; }
+      const list = [];
+      for (let i = 0; i < n; i++) if (keep[i]) list.push(i);
+      if (kind === 'points') {
+        const p = new PointCloud(gather(comp.positions, list, 3));
+        p.attrs = pickAttrs(comp, { POINT: list });
+        out[side].points = p;
+      } else {
+        const p = new Instances(comp.references, gather(comp.refIndex, list, 1), gather(comp.transforms, list, 16));
+        p.attrs = pickAttrs(comp, { INSTANCE: list });
+        out[side].instances = p;
+      }
+    }
+  }
+  return { selection: new Geometry(out.selection), inverted: new Geometry(out.inverted) };
+}
+export const deleteGeometry = (geometry, domain, fields) => separateGeometry(geometry, domain, fields, 'inverted').inverted;
+
+// ---- points ----------------------------------------------------------------------------------
+
+// Mesh to Points. mode: 'VERTICES', 'FACES' or 'CORNERS'. fields(c) answers { selection, position, radius }
+export function meshToPoints(geometry, mode, fields) {
+  const mesh = geometry.mesh, domain = { VERTICES: 'POINT', FACES: 'FACE', CORNERS: 'CORNER' }[mode];
+  if (!domain) throw new Error(`CodeNodes: Mesh to Points on ${mode} isn't supported yet`);
+  if (!mesh) return new Geometry({ points: geometry.points, instances: geometry.instances });
+  const c = new Context(geometry, 'mesh', domain), f = fields(c), n = c.n;
+  const keep = [];
+  if (f.selection !== false) for (let i = 0; i < n; i++) if (selected(f.selection, i)) keep.push(i);
+  if (!keep.length) return new Geometry({ instances: geometry.instances });
+  const points = new PointCloud(gather(f.position === undefined ? c.position() : col(f.position, 'FLOAT_VECTOR', n), keep, 3));
+  for (const [name, a] of mesh.attrs) {
+    if (name === 'sharp_face' || name === 'material_index') continue;
+    let data = a.data;
+    if (a.domain !== domain) { try { data = adaptDomain(mesh, data, a.type, a.domain, domain); } catch (e) { continue; } }
+    points.attrs.set(name, { domain: 'POINT', type: a.type, data: gather(data, keep, SIZE[a.type]) });
+  }
+  points.attrs.set('radius', { domain: 'POINT', type: 'FLOAT', data: gather(col(f.radius === undefined ? 0.05 : f.radius, 'FLOAT', n), keep, 1) });
+  return new Geometry({ points, instances: geometry.instances });
+}
+
+// Points: `count` of them; fields(c) answers { position, radius }
+export function points(count, fields) {
+  count = Math.max(0, Math.trunc(count));
+  if (!count) return EMPTY;
+  const blank = new Geometry({ points: new PointCloud(new Float32Array(count * 3)) });
+  const f = fields(new Context(blank, 'points', 'POINT'));
+  const cloud = new PointCloud(Float32Array.from(col(f.position === undefined ? [0, 0, 0] : f.position, 'FLOAT_VECTOR', count)));
+  cloud.attrs.set('radius', { domain: 'POINT', type: 'FLOAT', data: Float32Array.from(col(f.radius === undefined ? 0.1 : f.radius, 'FLOAT', count)) });
+  return new Geometry({ points: cloud });
+}
+
+export function pointsToVertices(geometry, fields) {
+  const cloud = geometry.points;
+  if (!cloud) return new Geometry({ mesh: geometry.mesh, instances: geometry.instances });
+  const c = new Context(geometry, 'points', 'POINT'), sel = fields ? fields(c).selection : true, keep = [];
+  if (sel !== false) for (let i = 0; i < c.n; i++) if (selected(sel, i)) keep.push(i);
+  const mesh = new Mesh(gather(cloud.positions, keep, 3), new Int32Array(1), new Int32Array(0));
+  mesh.attrs = pickAttrs(cloud, { POINT: keep });
+  mesh.attrs.delete('radius');
+  return new Geometry({ mesh: mergeMeshes([{ mesh: geometry.mesh }, { mesh }]), instances: geometry.instances });
+}
+
+// Blender's vec_to_quat for "-Z forward, Y up": the rotation a scattered point gets from its normal
+function normalToRotation(x, y, z) {
+  const len = fr(Math.sqrt(fr(x * x + y * y + z * z)));
+  if (len === 0) return [1, 0, 0, 0];
+  let nx = -y, ny = x;
+  if (fr(Math.abs(x) + Math.abs(y)) < 1e-4) { nx = 1; ny = 0; }
+  const nl = fr(Math.sqrt(fr(nx * nx + ny * ny)));
+  nx = fr(nx / nl); ny = fr(ny / nl);
+  const co = fr(z / len), phi = fr(0.5 * fr(Math.acos(Math.min(1, Math.max(-1, co))))), si = fr(Math.sin(phi));
+  const q = [fr(Math.cos(phi)), fr(nx * si), fr(ny * si), 0];
+  const m = Q.toMat3(q), angle = fr(-0.5 * fr(Math.atan2(-fr(m[6]), -fr(m[7]))));
+  const s2 = fr(fr(Math.sin(angle)) / len);
+  return Q.normalize(Q.mul([fr(Math.cos(angle)), fr(x * s2), fr(y * s2), fr(z * s2)], q));
+}
+
+// Distribute Points on Faces, with Blender's own random numbers so the points land where
+// Blender puts them. method: 'RANDOM' or 'POISSON'. options: { seed, density, distanceMin,
+// densityMax, normal, rotation } (the last two: names to keep those values under).
+// fields(c), on corners, answers { selection, density }.
+export function distributePointsOnFaces(geometry, method, options, fields) {
+  const mesh = geometry.mesh;
+  if (!mesh || !mesh.nFaces) return EMPTY;
+  const seed = Math.imul(Math.trunc(options.seed || 0), 5383843);
+  const { tris, faces, count: nT } = mesh.cornerTris(), P = mesh.positions, cv = mesh.cornerVerts;
+  const c = new Context(geometry, 'mesh', 'CORNER'), f = fields ? fields(c) : {}, nC = c.n;
+  const varying = ArrayBuffer.isView(f.density) || ArrayBuffer.isView(f.selection);
+  const perCorner = () => {
+    const out = new Float32Array(nC), d = f.density === undefined ? 1 : f.density;
+    if (f.selection === false) return out;
+    for (let i = 0; i < nC; i++) if (selected(f.selection, i)) out[i] = Math.max(0, ArrayBuffer.isView(d) ? d[i] : d);
+    return out;
+  };
+  const poisson = method === 'POISSON';
+  if (poisson && !(options.densityMax > 0)) return EMPTY;
+  const dens = !poisson && varying ? perCorner() : null;
+  const flatDensity = poisson ? fr(options.densityMax) : fr(Math.max(0, typeof f.density === 'number' ? f.density : 0));
+  const counts = new Int32Array(nT);
+  let total = 0;
+  for (let t = 0; t < nT; t++) {
+    const a = cv[tris[3 * t]] * 3, b = cv[tris[3 * t + 1]] * 3, d = cv[tris[3 * t + 2]] * 3;
+    const ux = fr(P[a] - P[b]), uy = fr(P[a + 1] - P[b + 1]), uz = fr(P[a + 2] - P[b + 2]);
+    const wx = fr(P[b] - P[d]), wy = fr(P[b + 1] - P[d + 1]), wz = fr(P[b + 2] - P[d + 2]);
+    const nx = fr(fr(uy * wz) - fr(uz * wy)), ny = fr(fr(uz * wx) - fr(ux * wz)), nz = fr(fr(ux * wy) - fr(uy * wx));
+    const area = fr(fr(Math.sqrt(fr(fr(fr(nx * nx) + fr(ny * ny)) + fr(nz * nz)))) * 0.5);
+    const density = dens ? fr(fr(fr(dens[tris[3 * t]] + dens[tris[3 * t + 1]]) + dens[tris[3 * t + 2]]) / 3) : flatDensity;
+    counts[t] = new Rng(hash2(t, seed)).roundProbabilistic(fr(area * density));
+    total += counts[t];
+  }
+  if (!total) return EMPTY;
+  let pos = new Float32Array(total * 3), bary = new Float32Array(total * 3), tri = new Int32Array(total), n = 0;
+  for (let t = 0; t < nT; t++) {
+    if (!counts[t]) continue;
+    const a = cv[tris[3 * t]] * 3, b = cv[tris[3 * t + 1]] * 3, d = cv[tris[3 * t + 2]] * 3;
+    const rng = new Rng(hash2(t, seed));
+    rng.skip(1);
+    for (let k = 0; k < counts[t]; k++, n++) {
+      const w = rng.barycentric();
+      for (let j = 0; j < 3; j++) pos[3 * n + j] = fr(fr(fr(w[0] * P[a + j]) + fr(w[1] * P[b + j])) + fr(w[2] * P[d + j]));
+      bary[3 * n] = w[0]; bary[3 * n + 1] = w[1]; bary[3 * n + 2] = w[2]; tri[n] = t;
+    }
+  }
+  if (poisson) {
+    const gone = new Uint8Array(n), min = options.distanceMin || 0;
+    if (min > 0) {
+      // a grid as wide as the distance: only the neighbouring cells need looking at
+      const cells = new Map(), key = (x, y, z) => `${x},${y},${z}`, cell = (v) => Math.floor(v / min), r2 = min * min;
+      for (let i = 0; i < n; i++) {
+        const k = key(cell(pos[3 * i]), cell(pos[3 * i + 1]), cell(pos[3 * i + 2]));
+        const list = cells.get(k);
+        if (list) list.push(i); else cells.set(k, [i]);
+      }
+      for (let i = 0; i < n; i++) {
+        if (gone[i]) continue;
+        const x = pos[3 * i], y = pos[3 * i + 1], z = pos[3 * i + 2], gx = cell(x), gy = cell(y), gz = cell(z);
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+          const list = cells.get(key(gx + dx, gy + dy, gz + dz));
+          if (!list) continue;
+          for (const j of list) {
+            if (j === i) continue;
+            const ex = pos[3 * j] - x, ey = pos[3 * j + 1] - y, ez = pos[3 * j + 2] - z;
+            if (fr(ex * ex + ey * ey + ez * ez) <= r2) gone[j] = 1;
+          }
+        }
+      }
+    }
+    const factors = perCorner();
+    for (let i = 0; i < n; i++) {
+      if (gone[i]) continue;
+      const t = tri[i], x = bary[3 * i], y = bary[3 * i + 1], z = bary[3 * i + 2];
+      const probability = fr(fr(fr(factors[tris[3 * t]] * x) + fr(factors[tris[3 * t + 1]] * y)) + fr(factors[tris[3 * t + 2]] * z));
+      if (hff3(x, y, z) > probability) gone[i] = 1;
+    }
+    // Blender takes the removed ones out from the end, moving the last one into each gap
+    for (let i = n - 1; i >= 0; i--) {
+      if (!gone[i]) continue;
+      const l = n - 1;
+      if (i !== l) { for (let j = 0; j < 3; j++) { pos[3 * i + j] = pos[3 * l + j]; bary[3 * i + j] = bary[3 * l + j]; } tri[i] = tri[l]; }
+      n--;
+    }
+    if (!n) return EMPTY;
+    pos = pos.slice(0, n * 3); bary = bary.slice(0, n * 3); tri = tri.slice(0, n);
+  }
+  const cloud = new PointCloud(pos), ids = new Int32Array(n);
+  for (let i = 0; i < n; i++) ids[i] = hash2(hash3(bits(bary[3 * i]), bits(bary[3 * i + 1]), bits(bary[3 * i + 2])), tri[i]);
+  cloud.attrs.set('radius', { domain: 'POINT', type: 'FLOAT', data: new Float32Array(n).fill(0.05) });
+  // values kept on the mesh come along, blended across each triangle
+  for (const [name, a] of mesh.attrs) {
+    if (name === 'sharp_face' || name === 'material_index' || name === 'id' || a.domain === 'EDGE') continue;
+    const sz = SIZE[a.type], data = column(a.type, n), src = a.data, whole = a.type === 'INT' || a.type === 'BOOLEAN';
+    for (let i = 0; i < n; i++) {
+      const t = tri[i];
+      if (a.domain === 'FACE') { for (let j = 0; j < sz; j++) data[i * sz + j] = src[faces[t] * sz + j]; continue; }
+      const k0 = a.domain === 'POINT' ? cv[tris[3 * t]] : tris[3 * t], k1 = a.domain === 'POINT' ? cv[tris[3 * t + 1]] : tris[3 * t + 1];
+      const k2 = a.domain === 'POINT' ? cv[tris[3 * t + 2]] : tris[3 * t + 2];
+      for (let j = 0; j < sz; j++) {
+        const v = bary[3 * i] * src[k0 * sz + j] + bary[3 * i + 1] * src[k1 * sz + j] + bary[3 * i + 2] * src[k2 * sz + j];
+        data[i * sz + j] = a.type === 'BOOLEAN' ? (v >= 0.5 ? 1 : 0) : whole ? Math.round(v) : v;
+      }
+    }
+    cloud.attrs.set(name, { domain: 'POINT', type: a.type, data });
+  }
+  cloud.attrs.set('id', { domain: 'POINT', type: 'INT', data: ids });
+  if (options.normal || options.rotation) {
+    const normals = new Float32Array(n * 3), domain = mesh.normalsDomain(), FN = mesh.faceNormals();
+    const VN = domain === 'FACE' ? null : mesh.vertNormals(), sharp = mesh.attrs.get('sharp_face');
+    for (let i = 0; i < n; i++) {
+      const t = tri[i], face = faces[t];
+      if (domain === 'FACE') { normals[3 * i] = FN[3 * face]; normals[3 * i + 1] = FN[3 * face + 1]; normals[3 * i + 2] = FN[3 * face + 2]; continue; }
+      const isFlat = domain === 'CORNER' && sharp.data[face];
+      let x = 0, y = 0, z = 0;
+      for (let k = 0; k < 3; k++) {
+        const src = isFlat ? FN : VN, j = (isFlat ? face : cv[tris[3 * t + k]]) * 3, w = bary[3 * i + k];
+        x = fr(x + fr(w * src[j])); y = fr(y + fr(w * src[j + 1])); z = fr(z + fr(w * src[j + 2]));
+      }
+      const l = Math.sqrt(fr(x * x + y * y + z * z));
+      if (l > 0) { normals[3 * i] = x / l; normals[3 * i + 1] = y / l; normals[3 * i + 2] = z / l; }
+    }
+    if (options.normal) cloud.attrs.set(options.normal, { domain: 'POINT', type: 'FLOAT_VECTOR', data: normals });
+    if (options.rotation) {
+      const rot = new Float32Array(n * 4);
+      for (let i = 0; i < n; i++) rot.set(normalToRotation(normals[3 * i], normals[3 * i + 1], normals[3 * i + 2]), 4 * i);
+      cloud.attrs.set(options.rotation, { domain: 'POINT', type: 'QUATERNION', data: rot });
+    }
+  }
+  return new Geometry({ points: cloud });
+}
+
+// ---- measuring a geometry --------------------------------------------------------------------
+
+export function bounds(geometry) {
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (const kind of ['mesh', 'points']) {
+    const P = geometry[kind] && geometry[kind].positions;
+    if (P) for (let i = 0; i < P.length; i++) { const k = i % 3, v = P[i]; if (v < min[k]) min[k] = v; if (v > max[k]) max[k] = v; }
+  }
+  return min[0] === Infinity ? null : { min, max };
+}
+
+// Bounding Box: { geometry, min, max }
+export function boundingBox(geometry) {
+  const b = bounds(geometry.instances ? realize(geometry) : geometry);
+  if (!b) return { geometry: EMPTY, min: [0, 0, 0], max: [0, 0, 0] };
+  const size = V.sub(b.max, b.min), centre = V.add(b.min, V.scale(size, 0.5));
+  return { geometry: transformGeometry(meshCube(size, 2, 2, 2), M4.translation(centre)), min: b.min, max: b.max };
+}
+
+export function flipFaces(geometry, fields) {
+  const mesh = geometry.mesh;
+  if (!mesh || !mesh.nFaces) return geometry;
+  const sel = fields ? fields(new Context(geometry, 'mesh', 'FACE')).selection : true;
+  if (sel === false) return geometry;
+  const fo = mesh.faceOffsets, cv = new Int32Array(mesh.cornerVerts), order = new Int32Array(mesh.nCorners);
+  for (let i = 0; i < order.length; i++) order[i] = i;
+  // the first corner stays, the rest run backwards
+  for (let f = 0; f < mesh.nFaces; f++) if (selected(sel, f)) for (let a = fo[f] + 1, b = fo[f + 1] - 1; a < b; a++, b--) { const t = order[a]; order[a] = order[b]; order[b] = t; }
+  for (let i = 0; i < order.length; i++) cv[i] = mesh.cornerVerts[order[i]];
+  const out = mesh.with({ cornerVerts: cv });
+  for (const [name, a] of mesh.attrs) if (a.domain === 'CORNER') out.attrs.set(name, { domain: a.domain, type: a.type, data: gather(a.data, order, SIZE[a.type]) });
+  return geometry.with({ mesh: out });
+}
+
+// ---- finding things in a geometry: a tree of boxes over triangles or points ---------------------
+
+class Bvh {
+  // n things; box(i, out) writes [minX, minY, minZ, maxX, maxY, maxZ]
+  constructor(n, box) {
+    const boxes = new Float32Array(n * 6), tmp = new Float32Array(6);
+    for (let i = 0; i < n; i++) { box(i, tmp); boxes.set(tmp, i * 6); }
+    this.order = new Int32Array(n);
+    for (let i = 0; i < n; i++) this.order[i] = i;
+    this.nodes = [];          // [min3, max3, start, count, left, right] flattened, 10 per node
+    if (n) this.split(boxes, 0, n);
+    this.nodes = Float64Array.from(this.nodes);
+  }
+  split(boxes, start, count) {
+    const at = this.nodes.length, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity], order = this.order;
+    for (let k = start; k < start + count; k++) for (let a = 0; a < 3; a++) {
+      const b = order[k] * 6;
+      if (boxes[b + a] < lo[a]) lo[a] = boxes[b + a];
+      if (boxes[b + 3 + a] > hi[a]) hi[a] = boxes[b + 3 + a];
+    }
+    this.nodes.push(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], start, count, -1, -1);
+    if (count <= 4) return at;
+    let axis = 0;
+    if (hi[1] - lo[1] > hi[axis] - lo[axis]) axis = 1;
+    if (hi[2] - lo[2] > hi[axis] - lo[axis]) axis = 2;
+    const part = Array.from(order.subarray(start, start + count));
+    part.sort((p, q) => boxes[p * 6 + axis] + boxes[p * 6 + 3 + axis] - boxes[q * 6 + axis] - boxes[q * 6 + 3 + axis]);
+    order.set(part, start);
+    const half = count >> 1;
+    this.nodes[at + 7] = 0;
+    this.nodes[at + 8] = this.split(boxes, start, half);
+    this.nodes[at + 9] = this.split(boxes, start + half, count - half);
+    return at;
+  }
+  // the nearest thing to a point. near(i) answers its squared distance.
+  nearest(x, y, z, near) {
+    const N = this.nodes, order = this.order, stack = [0];
+    let best = Infinity, hit = -1;
+    if (!N.length) return { index: -1, d2: Infinity };
+    while (stack.length) {
+      const at = stack.pop();
+      const dx = Math.max(N[at] - x, 0, x - N[at + 3]), dy = Math.max(N[at + 1] - y, 0, y - N[at + 4]), dz = Math.max(N[at + 2] - z, 0, z - N[at + 5]);
+      if (dx * dx + dy * dy + dz * dz >= best) continue;
+      if (N[at + 8] < 0) {
+        for (let k = N[at + 6], end = k + N[at + 7]; k < end; k++) { const d = near(order[k]); if (d < best) { best = d; hit = order[k]; } }
+      } else stack.push(N[at + 9], N[at + 8]);
+    }
+    return { index: hit, d2: best };
+  }
+  // the first thing a ray meets. meet(i, limit) answers how far along the ray, or Infinity.
+  cast(ox, oy, oz, dx, dy, dz, limit, meet) {
+    const N = this.nodes, order = this.order, stack = [0], ix = 1 / dx, iy = 1 / dy, iz = 1 / dz;
+    let best = limit, hit = -1;
+    if (!N.length) return { index: -1, t: limit };
+    while (stack.length) {
+      const at = stack.pop();
+      let t0 = 0, t1 = best;
+      for (let a = 0; a < 3; a++) {
+        const o = a === 0 ? ox : a === 1 ? oy : oz, inv = a === 0 ? ix : a === 1 ? iy : iz;
+        let n = (N[at + a] - o) * inv, f = (N[at + 3 + a] - o) * inv;
+        if (n > f) { const s = n; n = f; f = s; }
+        if (n > t0) t0 = n;
+        if (f < t1) t1 = f;
+      }
+      if (!(t0 <= t1)) continue;
+      if (N[at + 8] < 0) {
+        for (let k = N[at + 6], end = k + N[at + 7]; k < end; k++) { const t = meet(order[k], best); if (t < best) { best = t; hit = order[k]; } }
+      } else stack.push(N[at + 9], N[at + 8]);
+    }
+    return { index: hit, t: best };
+  }
+}
+
+// the nearest point of triangle abc to p; answers the squared distance and writes the point to `out`
+function nearOnTriangle(P, a, b, c, px, py, pz, out) {
+  const ax = P[a], ay = P[a + 1], az = P[a + 2];
+  const abx = P[b] - ax, aby = P[b + 1] - ay, abz = P[b + 2] - az, acx = P[c] - ax, acy = P[c + 1] - ay, acz = P[c + 2] - az;
+  const apx = px - ax, apy = py - ay, apz = pz - az;
+  const d1 = abx * apx + aby * apy + abz * apz, d2 = acx * apx + acy * apy + acz * apz;
+  let u = 0, v = 0;
+  if (d1 <= 0 && d2 <= 0) { /* corner a */ } else {
+    const bpx = apx - abx, bpy = apy - aby, bpz = apz - abz;
+    const d3 = abx * bpx + aby * bpy + abz * bpz, d4 = acx * bpx + acy * bpy + acz * bpz;
+    if (d3 >= 0 && d4 <= d3) u = 1; else {
+      const vc = d1 * d4 - d3 * d2;
+      if (vc <= 0 && d1 >= 0 && d3 <= 0) u = d1 / (d1 - d3); else {
+        const cpx = apx - acx, cpy = apy - acy, cpz = apz - acz;
+        const d5 = abx * cpx + aby * cpy + abz * cpz, d6 = acx * cpx + acy * cpy + acz * cpz;
+        if (d6 >= 0 && d5 <= d6) v = 1; else {
+          const vb = d5 * d2 - d1 * d6;
+          if (vb <= 0 && d2 >= 0 && d6 <= 0) v = d2 / (d2 - d6); else {
+            const va = d3 * d6 - d5 * d4;
+            if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { v = (d4 - d3) / (d4 - d3 + d5 - d6); u = 1 - v; } else {
+              const den = 1 / (va + vb + vc);
+              u = vb * den; v = vc * den;
+            }
+          }
+        }
+      }
+    }
+  }
+  const x = ax + abx * u + acx * v, y = ay + aby * u + acy * v, z = az + abz * u + acz * v;
+  out[0] = x; out[1] = y; out[2] = z;
+  return (x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz);
+}
+
+function triangleTree(mesh) {
+  if (mesh._cache.tree) return mesh._cache.tree;
+  const { tris, count } = mesh.cornerTris(), P = mesh.positions, cv = mesh.cornerVerts;
+  return (mesh._cache.tree = new Bvh(count, (t, out) => {
+    out[0] = out[1] = out[2] = Infinity; out[3] = out[4] = out[5] = -Infinity;
+    for (let k = 0; k < 3; k++) for (let a = 0; a < 3; a++) {
+      const v = P[cv[tris[3 * t + k]] * 3 + a];
+      if (v < out[a]) out[a] = v;
+      if (v > out[3 + a]) out[3 + a] = v;
+    }
+  }));
+}
+function pointTree(P) {
+  return new Bvh(P.length / 3, (i, out) => { for (let a = 0; a < 3; a++) out[a] = out[3 + a] = P[3 * i + a]; });
+}
+const realMesh = (geometry) => (geometry.instances ? realize(geometry) : geometry);
+
+// Geometry Proximity. element: 'FACES' or 'POINTS'. nearest(p) -> { position, distance, valid, index }
+export function proximity(geometry, element) {
+  const g = realMesh(geometry), mesh = g.mesh, none = { position: [0, 0, 0], distance: 0, valid: false, index: -1 };
+  if (element === 'FACES') {
+    if (!mesh || !mesh.nFaces) return { nearest: () => none };
+    const tree = triangleTree(mesh), { tris, faces } = mesh.cornerTris(), P = mesh.positions, cv = mesh.cornerVerts, tmp = [0, 0, 0];
+    return {
+      nearest(p) {
+        const hit = tree.nearest(p[0], p[1], p[2], (t) => nearOnTriangle(P, cv[tris[3 * t]] * 3, cv[tris[3 * t + 1]] * 3, cv[tris[3 * t + 2]] * 3, p[0], p[1], p[2], tmp));
+        nearOnTriangle(P, cv[tris[3 * hit.index]] * 3, cv[tris[3 * hit.index + 1]] * 3, cv[tris[3 * hit.index + 2]] * 3, p[0], p[1], p[2], tmp);
+        return { position: v3(tmp[0], tmp[1], tmp[2]), distance: fr(Math.sqrt(hit.d2)), valid: true, index: faces[hit.index], triangle: hit.index };
+      },
+    };
+  }
+  const list = [mesh && mesh.positions, g.points && g.points.positions].filter((a) => a && a.length);
+  if (!list.length) return { nearest: () => none };
+  const P = list.length === 1 ? list[0] : Float32Array.of(...list[0], ...list[1]), tree = pointTree(P);
+  return {
+    nearest(p) {
+      const hit = tree.nearest(p[0], p[1], p[2], (i) => (P[3 * i] - p[0]) ** 2 + (P[3 * i + 1] - p[1]) ** 2 + (P[3 * i + 2] - p[2]) ** 2);
+      return { position: [P[3 * hit.index], P[3 * hit.index + 1], P[3 * hit.index + 2]], distance: fr(Math.sqrt(hit.d2)), valid: true, index: hit.index };
+    },
+  };
+}
+
+// Raycast. cast(origin, direction, length) -> { hit, position, normal, distance, face }
+export function raycaster(geometry) {
+  const mesh = realMesh(geometry).mesh;
+  const miss = (length) => ({ hit: false, position: [0, 0, 0], normal: [0, 0, 0], distance: length, face: -1 });
+  if (!mesh || !mesh.nFaces) return { cast: (o, d, length) => miss(length) };
+  const tree = triangleTree(mesh), { tris, faces } = mesh.cornerTris(), P = mesh.positions, cv = mesh.cornerVerts;
+  return {
+    cast(o, dir, length) {
+      const l = Math.hypot(dir[0], dir[1], dir[2]);
+      if (!(l > 0) || !(length > 0)) return miss(length);
+      const dx = dir[0] / l, dy = dir[1] / l, dz = dir[2] / l;
+      const hit = tree.cast(o[0], o[1], o[2], dx, dy, dz, length, (t) => {
+        const a = cv[tris[3 * t]] * 3, b = cv[tris[3 * t + 1]] * 3, c = cv[tris[3 * t + 2]] * 3;
+        const e1x = P[b] - P[a], e1y = P[b + 1] - P[a + 1], e1z = P[b + 2] - P[a + 2], e2x = P[c] - P[a], e2y = P[c + 1] - P[a + 1], e2z = P[c + 2] - P[a + 2];
+        const px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x, det = e1x * px + e1y * py + e1z * pz;
+        if (det > -1e-12 && det < 1e-12) return Infinity;
+        const inv = 1 / det, tx = o[0] - P[a], ty = o[1] - P[a + 1], tz = o[2] - P[a + 2], u = (tx * px + ty * py + tz * pz) * inv;
+        if (u < 0 || u > 1) return Infinity;
+        const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x, v = (dx * qx + dy * qy + dz * qz) * inv;
+        if (v < 0 || u + v > 1) return Infinity;
+        const d = (e2x * qx + e2y * qy + e2z * qz) * inv;
+        return d >= 0 ? d : Infinity;
+      });
+      if (hit.index < 0) return miss(length);
+      const t = hit.index, a = cv[tris[3 * t]] * 3, b = cv[tris[3 * t + 1]] * 3, c = cv[tris[3 * t + 2]] * 3;
+      const n = V.normalize(V.cross([P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]]));
+      return { hit: true, position: v3(o[0] + dx * hit.t, o[1] + dy * hit.t, o[2] + dz * hit.t), normal: n, distance: fr(hit.t), face: faces[t] };
+    },
+  };
+}
+
+// Sample Nearest: index(p) is the nearest point or face
+export function nearestIndex(geometry, domain) {
+  const g = realMesh(geometry), mesh = g.mesh;
+  if (domain === 'FACE' && mesh && mesh.nFaces) { const finder = proximity(g, 'FACES'); return { index: (p) => finder.nearest(p).index }; }
+  const P = mesh && mesh.nVerts ? mesh.positions : g.points ? g.points.positions : null;
+  if (!P || domain !== 'POINT') return { index: () => 0 };
+  const tree = pointTree(P);
+  return { index: (p) => tree.nearest(p[0], p[1], p[2], (i) => (P[3 * i] - p[0]) ** 2 + (P[3 * i + 1] - p[1]) ** 2 + (P[3 * i + 2] - p[2]) ** 2).index };
+}
+
+// Sample Index: a field worked out on another geometry, read by index. fields(c) answers { v }
+export function sampler(geometry, domain, type, fields) {
+  const kind = domain === 'INSTANCE' ? 'instances' : geometry.mesh ? 'mesh' : 'points';
+  const sz = SIZE[type], zero = sz === 1 ? (type === 'BOOLEAN' ? false : 0) : Array.from(column(type, 1));
+  if (!geometry[kind]) return { at: () => zero };
+  const c = new Context(geometry, kind, domain), data = col(fields(c).v, type, c.n), n = c.n;
+  return {
+    at(i, clamp) {
+      if (clamp) i = Math.min(n - 1, Math.max(0, i));
+      if (!(i >= 0 && i < n)) return zero;
+      if (sz === 1) return type === 'BOOLEAN' ? data[i] !== 0 : data[i];
+      const out = new Array(sz);
+      for (let k = 0; k < sz; k++) out[k] = data[i * sz + k];
+      return out;
+    },
+  };
+}
+
+// a collection's objects as instances. children: [{ geometry, transform }]
+export function collection(children, separate, reset) {
+  if (!children.length) return EMPTY;
+  const T = new Float32Array(children.length * 16), refIndex = new Int32Array(children.length);
+  children.forEach((ch, i) => { T.set(reset ? M4.identity() : ch.transform, 16 * i); refIndex[i] = i; });
+  const all = new Geometry({ instances: new Instances(children.map((ch) => ch.geometry), refIndex, T) });
+  if (separate) return all;
+  return new Geometry({ instances: new Instances([all], new Int32Array(1), Float32Array.from(M4.identity())) });
+}

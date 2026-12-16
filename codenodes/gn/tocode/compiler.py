@@ -659,10 +659,10 @@ class Assets:
     """The things a tree reaches for outside itself. The exporter fills this from Blender;
     on its own it knows nothing, so a tree that needs an object is refused."""
 
-    def object(self, name):
+    def object(self, name, relative=False):
         return None
 
-    def collection(self, name):
+    def collection(self, name, relative=False):
         return None
 
     def material(self, name):

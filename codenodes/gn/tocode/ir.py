@@ -73,7 +73,8 @@ def _socket(socket, is_input):
     links = [l for l in socket.links if l.is_valid and not l.is_muted]
     if socket.is_multi_input:
         entry["multi"] = True
-        links.sort(key=lambda l: l.multi_input_sort_id)
+        # Blender joins from the last link made to the first
+        links.sort(key=lambda l: l.multi_input_sort_id, reverse=True)
     out = []
     for link in links:
         src = _source(link.from_socket)

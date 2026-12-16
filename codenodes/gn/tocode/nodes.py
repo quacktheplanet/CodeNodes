@@ -15,7 +15,7 @@ import json
 import math
 
 from .compiler import (GLSL_TYPE, JS_TYPE, SIZE, SOCKET_TYPE, ZERO, GpuUnsupported, Op, Unsupported, Val,
-                       const, empty_geo, f32)
+                       const, empty_geo, f32, js_literal)
 
 HANDLERS = {}
 GPU_STAGES = {}
@@ -830,13 +830,360 @@ def sample_index(c):
     return _sample_index_real(c, type)
 
 
+def _later_refuse(c, type, reason):
+    """An output nobody may be using: only asking for it refuses the tree."""
+    return Val(type, "field", emit=lambda scope: c.refuse(reason))
+
+
+def _args(top, vals):
+    return ", ".join(top.use(v) for v in vals)
+
+
+def _single(c, type, build, *vals):
+    """Something read off geometries once for the whole tree (a finder, a size, a box)."""
+    deps = frozenset().union(*[v.deps for v in vals]) if vals else frozenset()
+    return Val(type, "single", deps=deps, emit=lambda top: top.decl(type, build(top)))
+
+
+def _menu(c, key, default):
+    """A choice that newer Blenders show as a socket and older ones keep on the node."""
+    if c.has(key):
+        val = c.inp(key)
+        if not val.is_const:
+            c.refuse(f"'{key}' is wired to something that changes")
+        return str(val.const or default).upper().replace(" ", "_")
+    return str(c.prop(key.lower().replace(" ", "_"), default)).upper()
+
+
 def _proximity_real(c, key):
-    c.refuse("Geometry Proximity isn't supported yet")
+    target = c.geo(key)
+    element = c.prop("target_element", "FACES")
+    if element not in ("FACES", "POINTS"):
+        c.refuse("Geometry Proximity to edges isn't supported yet")
+    if c.has("Group ID") and (c.linked("Group ID") or c.linked("Sample Group ID")):
+        c.refuse("Geometry Proximity in groups isn't supported yet")
+    finder = _single(c, "finder", lambda top: f"gn.proximity({top.use(target)}, {json.dumps(element)})", target)
+    key_pos = "Source Position" if c.has("Source Position") else "Sample Position"
+    where = c.inp(key_pos, "vec") if c.linked(key_pos) else position(c)
+    hit = c.apply("hit", O("{0}.nearest({1})"), finder, where)
+    return {"Position": c.apply("vec", O("{0}.position"), hit),
+            "Distance": c.apply("float", O("{0}.distance"), hit),
+            "Is Valid": c.apply("bool", O("{0}.valid"), hit)}
 
 
 def _sample_nearest_real(c):
-    c.refuse("Sample Nearest isn't supported yet")
+    target = c.geo()
+    domain = c.prop("domain", "POINT")
+    if domain not in ("POINT", "FACE"):
+        c.refuse(f"Sample Nearest on {domain.lower()}s isn't supported yet")
+    finder = _single(c, "finder", lambda top: f"gn.nearestIndex({top.use(target)}, {json.dumps(domain)})", target)
+    where = c.inp("Sample Position", "vec") if c.linked("Sample Position") else position(c)
+    return {"Index": c.apply("int", O("{0}.index({1})"), finder, where)}
 
 
 def _sample_index_real(c, type):
-    c.refuse("Sample Index isn't supported yet")
+    target = c.geo()
+    domain = c.prop("domain", "POINT")
+    if domain == "EDGE":
+        c.refuse("Sample Index on edges isn't supported yet")
+    entries = {"v": (c.inp("Value"), type)}
+    table = _single(c, "table", lambda top: f"gn.sampler({top.use(target)}, {json.dumps(domain)}, "
+                    f"{json.dumps(JS_TYPE[type])}, {c.comp.fields(top, entries)})", target, *_field_deps(entries))
+    clamp = "true" if c.prop("clamp") else "false"
+    return {"Value": c.apply(type, O(f"{{0}}.at({{1}}, {clamp})"), table, c.inp("Index", "int"))}
+
+
+@handles("GeometryNodeRaycast")
+def raycast(c):
+    target = c.geo("Target Geometry")
+    zero = const("vec", [0.0, 0.0, 0.0])
+    length = c.inp("Ray Length", "float")
+    if target.empty:
+        return {"Is Hit": const("bool", False), "Hit Position": zero, "Hit Normal": zero, "Hit Distance": length,
+                "Attribute": _later_refuse(c, "float", "values read where a ray hits aren't supported yet")}
+    caster = _single(c, "caster", lambda top: f"gn.raycaster({top.use(target)})", target)
+    where = c.inp("Source Position", "vec") if c.linked("Source Position") else position(c)
+    hit = c.apply("hit", O("{0}.cast({1}, {2}, {3})"), caster, where, c.inp("Ray Direction", "vec"), length)
+    return {"Is Hit": c.apply("bool", O("{0}.hit"), hit), "Hit Position": c.apply("vec", O("{0}.position"), hit),
+            "Hit Normal": c.apply("vec", O("{0}.normal"), hit), "Hit Distance": c.apply("float", O("{0}.distance"), hit),
+            "Attribute": _later_refuse(c, "float", "values read where a ray hits aren't supported yet")}
+
+
+# ---- geometry: more primitives ---------------------------------------------------------------
+
+def _no_uv(c, what):
+    return _later_refuse(c, "vec", f"the UV Map of a {what} isn't supported yet")
+
+
+def _no_part(c, what):
+    return _later_refuse(c, "bool", f"the Top, Side and Bottom of a {what} aren't supported yet")
+
+
+@handles("GeometryNodeMeshCube")
+def mesh_cube(c):
+    args = [c.inp("Size", "vec"), c.inp("Vertices X", "int"), c.inp("Vertices Y", "int"), c.inp("Vertices Z", "int")]
+    return {"Mesh": _stmt(c, lambda top: f"gn.meshCube({_args(top, args)})", *args), "UV Map": _no_uv(c, "Cube")}
+
+
+@handles("GeometryNodeMeshCone", "GeometryNodeMeshCylinder")
+def mesh_cone(c):
+    cone = c.type == "GeometryNodeMeshCone"
+    top_r = c.inp("Radius Top" if cone else "Radius", "float")
+    bottom_r = c.inp("Radius Bottom" if cone else "Radius", "float")
+    args = [top_r, bottom_r, c.inp("Depth", "float"), c.inp("Vertices", "int"), c.inp("Side Segments", "int"),
+            c.inp("Fill Segments", "int") if c.has("Fill Segments") else const("int", 1)]
+    fill = json.dumps(c.prop("fill_type", "NGON"))
+    what = "Cone" if cone else "Cylinder"
+    part = _no_part(c, what)
+    lift = ", true" if cone else ""
+    return {"Mesh": _stmt(c, lambda top: f"gn.meshCone({_args(top, args)}, {fill}{lift})", *args),
+            "Top": part, "Side": part, "Bottom": part, "UV Map": _no_uv(c, what)}
+
+
+@handles("GeometryNodeMeshUVSphere")
+def mesh_uv_sphere(c):
+    args = [c.inp("Radius", "float"), c.inp("Segments", "int"), c.inp("Rings", "int")]
+    return {"Mesh": _stmt(c, lambda top: f"gn.meshUVSphere({_args(top, args)})", *args), "UV Map": _no_uv(c, "UV Sphere")}
+
+
+@handles("GeometryNodeMeshCircle")
+def mesh_circle(c):
+    args = [c.inp("Radius", "float"), c.inp("Vertices", "int")]
+    fill = json.dumps(c.prop("fill_type", "NONE"))
+    return {"Mesh": _stmt(c, lambda top: f"gn.meshCircle({_args(top, args)}, {fill})", *args)}
+
+
+@handles("GeometryNodeMeshLine")
+def mesh_line(c):
+    if c.prop("mode", "OFFSET") != "OFFSET" or c.prop("count_mode", "TOTAL") != "TOTAL":
+        c.refuse("a Mesh Line between two end points isn't supported yet")
+    args = [c.inp("Count", "int"), c.inp("Start Location", "vec"), c.inp("Offset", "vec")]
+    return {"Mesh": _stmt(c, lambda top: f"gn.meshLine({_args(top, args)})", *args)}
+
+
+@handles("GeometryNodePoints")
+def points_node(c):
+    count = c.inp("Count", "int")
+    entries = {"position": (c.inp("Position", "vec"), "vec"), "radius": (c.inp("Radius", "float"), "float")}
+    out = _stmt(c, lambda top: f"gn.points({top.use(count)}, {c.comp.fields(top, entries)})", count, *_field_deps(entries))
+    return {"Geometry": out, "Points": out}
+
+
+# ---- geometry: joining, moving, instancing -----------------------------------------------------
+
+def _is(val, value):
+    return val.is_const and list(val.const) == value
+
+
+@handles("GeometryNodeTransform")
+def transform(c):
+    geo = c.geo()
+    if geo.empty:
+        return {"Geometry": geo}
+    if _menu(c, "Mode", "COMPONENTS") != "COMPONENTS":
+        c.refuse("Transform Geometry by a matrix isn't supported yet")
+    args = [c.inp("Translation", "vec"), c.inp("Rotation", "rot"), c.inp("Scale", "vec")]
+    if _is(args[0], [0.0, 0.0, 0.0]) and _is(args[1], [1.0, 0.0, 0.0, 0.0]) and _is(args[2], [1.0, 1.0, 1.0]):
+        return {"Geometry": geo}
+    return {"Geometry": _stmt(c, lambda top: f"gn.transform({top.use(geo)}, {_args(top, args)})", geo, *args)}
+
+
+@handles("GeometryNodeJoinGeometry")
+def join_geometry(c):
+    parts = [g for g in c.inputs("Geometry") if not g.empty]
+    if not parts:
+        return {"Geometry": empty_geo()}
+    if len(parts) == 1:
+        return {"Geometry": parts[0]}
+    return {"Geometry": _stmt(c, lambda top: f"gn.joinGeometry([{_args(top, parts)}])", *parts)}
+
+
+@handles("GeometryNodeInstanceOnPoints")
+def instance_on_points(c):
+    points, instance = c.geo("Points"), c.geo("Instance")
+    if points.empty or instance.empty:
+        return {"Instances": empty_geo()}
+    entries = _selection(c, {})
+    pick = c.inp("Pick Instance", "bool")
+    if not (pick.is_const and not pick.const):
+        entries["pick"] = (pick, "bool")
+        if c.linked("Instance Index"):
+            entries["index"] = (c.inp("Instance Index", "int"), "int")
+    rotation, scale = c.inp("Rotation", "rot"), c.inp("Scale", "vec")
+    if not _is(rotation, [1.0, 0.0, 0.0, 0.0]):
+        entries["rotation"] = (rotation, "rot")
+    if not _is(scale, [1.0, 1.0, 1.0]):
+        entries["scale"] = (scale, "vec")
+    return {"Instances": _stmt(
+        c, lambda top: f"gn.instanceOnPoints({top.use(points)}, {top.use(instance)}, {c.comp.fields(top, entries)})",
+        points, instance, *_field_deps(entries))}
+
+
+@handles("GeometryNodeRealizeInstances")
+def realize_instances(c):
+    geo = c.geo()
+    if geo.empty:
+        return {"Geometry": geo}
+    if c.has("Realize All"):
+        everything = c.inp("Realize All", "bool")
+        if c.linked("Selection") or not (everything.is_const and everything.const):
+            c.refuse("making only some instances real isn't supported yet")
+    return {"Geometry": _stmt(c, lambda top: f"gn.realizeInstances({top.use(geo)})", geo)}
+
+
+_INSTANCE_MOVES = {"GeometryNodeTranslateInstances": ("translate", "translation", "Translation", "vec", None),
+                   "GeometryNodeRotateInstances": ("rotate", "rotation", "Rotation", "rot", ("pivot", "Pivot Point")),
+                   "GeometryNodeScaleInstances": ("scale", "scale", "Scale", "vec", ("center", "Center"))}
+
+
+@handles(*_INSTANCE_MOVES)
+def move_instances(c):
+    what, name, socket, type, pivot = _INSTANCE_MOVES[c.type]
+    geo = c.geo("Instances")
+    if geo.empty:
+        return {"Instances": geo}
+    entries = _selection(c, {name: (c.inp(socket, type), type), "local": (c.inp("Local Space", "bool"), "bool")})
+    if pivot:
+        entries[pivot[0]] = (c.inp(pivot[1], "vec"), "vec")
+    return {"Instances": _stmt(
+        c, lambda top: f"gn.moveInstances({top.use(geo)}, {json.dumps(what)}, {c.comp.fields(top, entries)})",
+        geo, *_field_deps(entries))}
+
+
+@handles("GeometryNodeCollectionInfo")
+def collection_info(c):
+    coll = c.inp("Collection", "coll")
+    if not coll.const:
+        return {"Instances": empty_geo()}
+    name = coll.const["datablock"]
+    relative = c.prop("transform_space") == "RELATIVE"
+    children = c.comp.assets.collection(name, relative)
+    if children is None:
+        c.refuse(f"the collection '{name}' can't be read")
+    separate, reset = c.inp("Separate Children", "bool"), c.inp("Reset Children", "bool")
+    if not (separate.is_const and reset.is_const):
+        c.refuse("a Collection Info whose switches change isn't supported yet")
+    items = []
+    for child in children:
+        if child.get("unsupported"):
+            c.refuse(f"'{child['name']}' in the collection '{name}' is {child['unsupported']}, "
+                     "which can't be brought along yet")
+        if child.get("mesh") is None:
+            continue
+        key = c.comp.embed_mesh(f"object:{child['name']}", child["mesh"])
+        matrix = ", ".join(js_literal(const("float", f32(v))) for v in child["matrix"])
+        items.append(f"{{ geometry: {key}, transform: [{matrix}] }}")
+    if not items:
+        return {"Instances": empty_geo()}
+    flags = f"{'true' if separate.const else 'false'}, {'true' if reset.const else 'false'}"
+    return {"Instances": Val("geo", "geo", emit=lambda top: top.decl("geo", f"gn.collection([{', '.join(items)}], {flags})"))}
+
+
+# ---- geometry: keeping and removing parts ------------------------------------------------------
+
+@handles("GeometryNodeDeleteGeometry")
+def delete_geometry(c):
+    geo = c.geo()
+    if geo.empty:
+        return {"Geometry": geo}
+    domain = c.prop("domain", "POINT")
+    if c.prop("mode", "ALL") != "ALL" and domain in ("POINT", "FACE", "EDGE"):
+        c.refuse("Delete Geometry that keeps the vertices isn't supported yet")
+    if domain not in ("POINT", "FACE", "INSTANCE"):
+        c.refuse(f"Delete Geometry on {domain.lower()}s isn't supported yet")
+    sel = c.inp("Selection", "bool")
+    if sel.is_const and not sel.const:
+        return {"Geometry": geo}
+    entries = {"selection": (sel, "bool")}
+    return {"Geometry": _stmt(
+        c, lambda top: f"gn.deleteGeometry({top.use(geo)}, {json.dumps(domain)}, {c.comp.fields(top, entries)})",
+        geo, *_field_deps(entries))}
+
+
+@handles("GeometryNodeSeparateGeometry")
+def separate_geometry(c):
+    geo = c.geo()
+    if geo.empty:
+        return {"Selection": geo, "Inverted": geo}
+    domain = c.prop("domain", "POINT")
+    if domain not in ("POINT", "FACE", "INSTANCE"):
+        c.refuse(f"Separate Geometry on {domain.lower()}s isn't supported yet")
+    entries = {"selection": (c.inp("Selection", "bool"), "bool")}
+    both = _single(c, "split", lambda top: f"gn.separateGeometry({top.use(geo)}, {json.dumps(domain)}, "
+                   f"{c.comp.fields(top, entries)})", geo, *_field_deps(entries))
+    return {"Selection": _stmt(c, lambda top: f"{top.use(both)}.selection", both),
+            "Inverted": _stmt(c, lambda top: f"{top.use(both)}.inverted", both)}
+
+
+@handles("GeometryNodeFlipFaces")
+def flip_faces(c):
+    geo = c.geo("Mesh")
+    if geo.empty:
+        return {"Mesh": geo}
+    entries = _selection(c, {})
+    return {"Mesh": _stmt(c, lambda top: f"gn.flipFaces({top.use(geo)}, {c.comp.fields(top, entries)})",
+                          geo, *_field_deps(entries))}
+
+
+@handles("GeometryNodeBoundBox")
+def bounding_box(c):
+    geo = c.geo()
+    zero = const("vec", [0.0, 0.0, 0.0])
+    if geo.empty:
+        return {"Bounding Box": geo, "Min": zero, "Max": zero}
+    box = _single(c, "box", lambda top: f"gn.boundingBox({top.use(geo)})", geo)
+    return {"Bounding Box": _stmt(c, lambda top: f"{top.use(box)}.geometry", box),
+            "Min": c.apply("vec", O("{0}.min"), box), "Max": c.apply("vec", O("{0}.max"), box)}
+
+
+# ---- geometry: points --------------------------------------------------------------------------
+
+@handles("GeometryNodeMeshToPoints")
+def mesh_to_points(c):
+    geo = c.geo("Mesh")
+    if geo.empty:
+        return {"Points": geo}
+    entries = _selection(c, {"radius": (c.inp("Radius", "float"), "float")})
+    if c.linked("Position"):
+        entries["position"] = (c.inp("Position", "vec"), "vec")
+    mode = json.dumps(c.prop("mode", "VERTICES"))
+    return {"Points": _stmt(c, lambda top: f"gn.meshToPoints({top.use(geo)}, {mode}, {c.comp.fields(top, entries)})",
+                            geo, *_field_deps(entries))}
+
+
+@handles("GeometryNodePointsToVertices")
+def points_to_vertices(c):
+    geo = c.geo("Points")
+    if geo.empty:
+        return {"Mesh": geo}
+    entries = _selection(c, {})
+    return {"Mesh": _stmt(c, lambda top: f"gn.pointsToVertices({top.use(geo)}, {c.comp.fields(top, entries)})",
+                          geo, *_field_deps(entries))}
+
+
+@handles("GeometryNodeDistributePointsOnFaces")
+def distribute_points(c):
+    mesh = c.geo("Mesh")
+    normal_key, rotation_key = c.key("Normal"), c.key("Rotation")
+    outs = {"Normal": c.comp.attribute(normal_key, "vec"), "Rotation": c.comp.attribute(rotation_key, "rot")}
+    if mesh.empty:
+        outs["Points"] = mesh
+        return outs
+    method = c.prop("distribute_method", "RANDOM")
+    seed = c.inp("Seed", "int")
+    singles = {"seed": seed}
+    if method == "POISSON":
+        singles["distanceMin"] = c.inp("Distance Min", "float")
+        singles["densityMax"] = c.inp("Density Max", "float")
+        density = c.inp("Density Factor", "float")
+    else:
+        density = c.inp("Density", "float")
+    entries = _selection(c, {"density": (density, "float")})
+
+    def build(top):
+        options = [f"{k}: {top.use(v)}" for k, v in singles.items()]
+        options += [f"normal: {json.dumps(normal_key)}", f"rotation: {json.dumps(rotation_key)}"]
+        return (f"gn.distributePointsOnFaces({top.use(mesh)}, {json.dumps(method)}, "
+                f"{{ {', '.join(options)} }}, {c.comp.fields(top, entries)})")
+    outs["Points"] = _stmt(c, build, mesh, *singles.values(), *_field_deps(entries))
+    return outs
