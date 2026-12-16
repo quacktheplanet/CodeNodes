@@ -12,7 +12,7 @@
  *
  * Like the Python, it never runs code: expressions are parsed by hand and only numbers,
  * the names in scope and the functions below can appear. Booleans are done by Manifold
- * (see codeshapes/page.py); bevels under `finish` are not built here, and a page says so.
+ * (see codeshapes/page.py), and so are bevels: combine(parts, wasm, shape.finishBevels(values)).
  */
 (function (root) {
 "use strict";
@@ -1807,7 +1807,8 @@ function bevelOptions(rest, scope, line) {
   const width = head.trim() || named.width;
   if (!width) fail(line, "bevel needs a width, e.g. `bevel 0.002 segments 2` or `bevel vertical 0.002`");
   return wrapLine(line, () => ({ width: number(width, scope, "bevel width"),
-    segments: integer(named.segments ?? 2, scope, "segments", 1, 64), select: select.filter((s) => s !== "all"), line }));
+    segments: integer(named.segments ?? 2, scope, "segments", 1, 64), angle: number(named.angle ?? 30, scope, "angle"),
+    select: select.filter((s) => s !== "all"), line }));
 }
 function checkSelectors(bevel, allowed) {
   const unknown = bevel.select.filter((s) => !allowed.has(s));
@@ -2153,6 +2154,11 @@ class Shape {
     return buildAll(this.parts, scope, res);
   }
   build(overrides) { return join(this.buildParts(overrides).map((p) => p.solid)); }
+  // the bevels under `finish`, in order (what combine() takes as its third argument)
+  finishBevels(overrides) {
+    const scope = this.values(overrides);
+    return this.finish.filter(([word]) => word === "bevel").map(([, rest, line]) => bevelOptions(rest, scope, line));
+  }
 }
 
 function parse(source) {
@@ -2258,7 +2264,178 @@ function parse(source) {
 // `wasm` is the initialised manifold-3d module. Adding parts are unioned in order, then each
 // subtract / intersect is applied in order. Returns triangles, the part each came from, and
 // the genus and volume; every Manifold object made here is freed before returning.
-function combine(parts, wasm) {
+// ---- bevels (a port of bevel.py) ----------------------------------------------------------
+// Along every edge a bevel picks, a bar is built whose cross-section is the corner to remove:
+// the edge, a point `width` along each of its two faces, and an arc between them. An outside
+// corner has its bar subtracted; an inside corner has the same bar added.
+
+class NotBuiltYet extends ShapeError {}
+const BEVEL_FACE = 1 << 24;
+const v3 = {
+  sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]],
+  add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
+  mul: (a, k) => [a[0] * k, a[1] * k, a[2] * k],
+  dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
+  cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
+  unit: (a) => { const n = Math.max(Math.hypot(a[0], a[1], a[2]), 1e-30); return [a[0] / n, a[1] / n, a[2] / n]; },
+};
+const clamp1 = (x) => Math.min(1, Math.max(-1, x));
+// numpy rounds halves to even; so must this, or the two builds could weld differently
+const roundEven = (x) => { const r = Math.round(x); return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r; };
+
+// points at the same place made one, numbered in sorted order (as numpy.unique does)
+function bevelWeld(verts, tris) {
+  const n = verts.length / 3;
+  let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], verts[3 * i + c]); hi[c] = Math.max(hi[c], verts[3 * i + c]); }
+  const extent = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1, cell = 1e-7 * extent;
+  const keys = [];
+  for (let i = 0; i < n; i++) keys.push([roundEven(verts[3 * i] / cell), roundEven(verts[3 * i + 1] / cell), roundEven(verts[3 * i + 2] / cell), i]);
+  keys.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
+  const where = new Int32Array(n), points = [];
+  for (let k = 0; k < n; k++) {
+    const same = k > 0 && keys[k][0] === keys[k - 1][0] && keys[k][1] === keys[k - 1][1] && keys[k][2] === keys[k - 1][2];
+    if (!same) { const i = keys[k][3]; points.push([verts[3 * i], verts[3 * i + 1], verts[3 * i + 2]]); }
+    where[keys[k][3]] = points.length - 1;
+  }
+  const out = [];
+  for (let t = 0; t < tris.length; t += 3) out.push([where[tris[t]], where[tris[t + 1]], where[tris[t + 2]]]);
+  return { points, tris: out, extent };
+}
+
+// every edge two triangles share, in the order the triangles list them
+function bevelEdges(points, tris, owner) {
+  const normal = tris.map((t) => v3.unit(v3.cross(v3.sub(points[t[1]], points[t[0]]), v3.sub(points[t[2]], points[t[0]]))));
+  const count = points.length, half = new Map();
+  tris.forEach((t, k) => { for (let c = 0; c < 3; c++) half.set(t[c] * count + t[(c + 1) % 3], k); });
+  const edges = [];
+  tris.forEach((t, k) => {
+    for (let c = 0; c < 3; c++) {
+      const a = t[c], b = t[(c + 1) % 3];
+      if (a >= b || !half.has(b * count + a)) continue;
+      const other = half.get(b * count + a), n1 = normal[k], n2 = normal[other], run = v3.sub(points[b], points[a]);
+      edges.push({ a, b, n1, n2, o1: owner[k], o2: owner[other], along: v3.unit(run),
+        turn: Math.acos(clamp1(v3.dot(n1, n2))) * 180 / Math.PI, convex: v3.dot(v3.cross(n1, n2), run) > 0 });
+    }
+  });
+  return edges;
+}
+
+function bevelPick(edges, names, angle, parts) {
+  const cos10 = Math.cos(10 * Math.PI / 180), sin10 = Math.sin(10 * Math.PI / 180);
+  const cuts = (o) => o >= 0 && o < parts.length && parts[o].mode !== "add";
+  const byName = {};
+  parts.forEach((p, i) => { (byName[p.name] = byName[p.name] || []).push(i); });
+  let keep = edges.map((e) => e.turn >= angle);
+  for (const name of names || []) {
+    let test;
+    if (name === "all" || name === "sharp") continue;
+    else if (name === "vertical") test = (e) => Math.abs(e.along[2]) > cos10;
+    else if (name === "horizontal") test = (e) => Math.abs(e.along[2]) < sin10;
+    else if (name === "top") test = (e) => Math.max(e.n1[2], e.n2[2]) > 0.9;
+    else if (name === "bottom") test = (e) => Math.min(e.n1[2], e.n2[2]) < -0.9;
+    else if (name === "convex") test = (e) => e.convex;
+    else if (name === "concave") test = (e) => !e.convex;
+    else if (name === "cut" || name === "join") test = (e) => e.o1 !== e.o2 && ((cuts(e.o1) || cuts(e.o2)) === (name === "cut"));
+    else if (Object.prototype.hasOwnProperty.call(byName, name)) test = (e) => byName[name].includes(e.o1) || byName[name].includes(e.o2);
+    else if (name === "cap") throw new NotBuiltYet(`bevel ${name}: picking edges by \`${name}\` is not built yet`);
+    else throw new NotBuiltYet(`bevel ${name}: picking edges by an \`as\` name is not built yet`);
+    keep = keep.map((k, i) => k && test(edges[i]));
+  }
+  return keep;
+}
+
+function bevelSection(n1, n2, along, width, segments, convex, nudge) {
+  const d1 = v3.cross(n1, along), d2 = v3.mul(v3.cross(n2, along), -1);
+  const half = 0.5 * Math.acos(clamp1(v3.dot(d1, d2)));
+  const centre = v3.mul(v3.unit(v3.add(d1, d2)), width / Math.max(Math.cos(half), 1e-9));
+  const fromA = v3.sub(v3.mul(d1, width), centre), fromB = v3.sub(v3.mul(d2, width), centre);
+  const sweep = Math.acos(clamp1(v3.dot(v3.unit(fromA), v3.unit(fromB))));
+  const arc = [];
+  for (let k = 0; k <= segments; k++) {
+    const t = k / segments;
+    if (sweep < 1e-9) arc.push(v3.add(centre, v3.add(v3.mul(fromA, 1 - t), v3.mul(fromB, t))));
+    else arc.push(v3.add(centre, v3.mul(v3.add(v3.mul(fromA, Math.sin((1 - t) * sweep)), v3.mul(fromB, Math.sin(t * sweep))), 1 / Math.sin(sweep))));
+  }
+  const side = convex ? nudge : -nudge;
+  return [v3.mul(v3.add(n1, n2), side), v3.add(v3.mul(d1, width), v3.mul(n1, side))].concat(arc, [v3.add(v3.mul(d2, width), v3.mul(n2, side))]);
+}
+
+function bevelBar(section, start, end) {
+  const m = section.length, points = section.map((q) => v3.add(start, q)).concat(section.map((q) => v3.add(end, q)));
+  let tris = [];
+  for (let i = 0; i < m; i++) { const j = (i + 1) % m; tris.push([i, j, m + j], [i, m + j, m + i]); }
+  for (let i = 1; i < m - 1; i++) tris.push([0, i + 1, i], [m, m + i, m + i + 1]);
+  let volume = 0;
+  for (const t of tris) volume += v3.dot(points[t[0]], v3.cross(points[t[1]], points[t[2]]));
+  if (!(volume > 0)) tris = tris.map((t) => [t[2], t[1], t[0]]);
+  return { points, tris };
+}
+
+// the bars for one bevel: [{points, tris, part, convex}]
+function bevelBars(points, tris, owner, spec, parts, extent) {
+  const edges = bevelEdges(points, tris, owner);
+  const keep = bevelPick(edges, spec.select, spec.angle ?? 30, parts);
+  const chosen = edges.map((e, i) => i).filter((i) => keep[i]);
+  const width = Number(spec.width), segments = Math.max(1, Math.trunc(spec.segments ?? 2));
+  if (!(width > 0) || !chosen.length) return [];
+  const nudge = Math.max(1e-3 * width, 1e-6 * extent), meeting = new Map();
+  for (const i of chosen) for (const v of [edges[i].a, edges[i].b]) { if (!meeting.has(v)) meeting.set(v, []); meeting.get(v).push(i); }
+  const out = [];
+  for (const i of chosen) {
+    const e = edges[i], section = bevelSection(e.n1, e.n2, e.along, width, segments, e.convex, nudge), reach = [];
+    for (const [vertex, leaving] of [[e.a, v3.mul(e.along, -1)], [e.b, e.along]]) {
+      let gentlest = Math.PI;
+      for (const o of meeting.get(vertex)) {
+        if (o === i || edges[o].convex !== e.convex) continue;
+        const onward = edges[o].a === vertex ? edges[o].along : v3.mul(edges[o].along, -1);
+        gentlest = Math.min(gentlest, Math.acos(clamp1(v3.dot(leaving, onward))));
+      }
+      reach.push(gentlest < 85 * Math.PI / 180 ? width * Math.tan(gentlest / 2) + nudge : 0);
+    }
+    const bar = bevelBar(section, v3.sub(points[e.a], v3.mul(e.along, reach[0])), v3.add(points[e.b], v3.mul(e.along, reach[1])));
+    out.push({ points: bar.points, tris: bar.tris, part: e.o1, convex: e.convex });
+  }
+  return out;
+}
+
+// `result` with each bevel applied, in order (csg._bevelled)
+function bevelled(result, owner, specs, parts, wasm, keep, notes) {
+  const { Manifold, Mesh } = wasm;
+  (specs || []).forEach((spec, number) => {
+    const mesh = result.getMesh(), np = mesh.numProp, nv = mesh.vertProperties.length / np;
+    if (!mesh.triVerts.length) return;
+    const verts = new Float64Array(nv * 3);
+    for (let k = 0; k < nv; k++) for (let c = 0; c < 3; c++) verts[3 * k + c] = mesh.vertProperties[np * k + c];
+    const partOfTri = new Int32Array(mesh.triVerts.length / 3).fill(-1);
+    for (let r = 0; r < mesh.runOriginalID.length; r++) {
+      partOfTri.fill(owner.has(mesh.runOriginalID[r]) ? owner.get(mesh.runOriginalID[r]) : -1, mesh.runIndex[r] / 3, mesh.runIndex[r + 1] / 3);
+    }
+    const welded = bevelWeld(verts, mesh.triVerts);
+    let made;
+    try { made = bevelBars(welded.points, welded.tris, partOfTri, spec, parts, welded.extent); } catch (e) {
+      if (!(e instanceof NotBuiltYet)) throw e;
+      notes.push(["warn", `line ${spec.line ?? "?"}: ${e.message}; this bevel is left off`]);
+      return;
+    }
+    const cut = [], fill = [];
+    made.forEach((bar, k) => {
+      const original = Manifold.reserveIDs(1);
+      owner.set(original, bar.part);
+      const face = Uint32Array.from(bar.tris, (t, i) => BEVEL_FACE + (number * 4096 + k) * 256 + Math.floor(i / 2));
+      const solid = keep(new Manifold(new Mesh({ numProp: 3, vertProperties: Float32Array.from(bar.points.flat()),
+        triVerts: Uint32Array.from(bar.tris.flat()), faceID: face, runOriginalID: Uint32Array.of(original),
+        runIndex: Uint32Array.of(0, 3 * bar.tris.length) })));
+      (bar.convex ? cut : fill).push(solid);
+    });
+    // inside corners are filled first, so the bars that cut also trim the fillings' ends
+    if (fill.length) result = keep(result.add(keep(Manifold.union(fill))));
+    if (cut.length) result = keep(result.subtract(keep(Manifold.union(cut))));
+  });
+  return result;
+}
+
+function combine(parts, wasm, finish) {
   const { Manifold, Mesh } = wasm, t0 = (typeof performance !== "undefined" ? performance : Date).now();
   const live = [], keep = (m) => { live.push(m); return m; };
   const order = parts.map((p, i) => i).filter((i) => parts[i].mode === "add" && !parts[i].solid.empty)
@@ -2281,6 +2458,7 @@ function combine(parts, wasm) {
       } catch (e) { throw new ShapeError(`part '${part.name}' isn't a closed solid, so it can't be cut or added`); }
       if (piece.status() !== "NoError") throw new ShapeError(`part '${part.name}' isn't a closed solid, so it can't be cut or added (${piece.status()})`);
       owner.set(original, i);
+      piece = bevelled(piece, owner, part.bevel, parts, wasm, keep, notes);
       if (!result) { result = piece; continue; }
       const before = result.volume();
       if (part.mode === "add") {
@@ -2291,6 +2469,7 @@ function combine(parts, wasm) {
         if (before - result.volume() < 1e-6 * Math.max(before, 1e-18)) notes.push(["warn", `part '${part.name}' cuts nothing: it removes no material`]);
       } else result = keep(result.intersect(piece));
     }
+    result = bevelled(result, owner, finish, parts, wasm, keep, notes);
     const mesh = result.getMesh(), np = mesh.numProp, nv = mesh.vertProperties.length / np;
     const verts = new Float32Array(nv * 3);
     for (let k = 0; k < nv; k++) for (let c = 0; c < 3; c++) verts[3 * k + c] = mesh.vertProperties[np * k + c];
