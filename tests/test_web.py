@@ -131,6 +131,8 @@ def main():
           f"a shape becomes a live page with its four sliders and the builder inside ({got.get('bytes')} bytes)")
     check(bool(heights) and abs(heights[0]["default"] - 0.5) < 1e-6,
           "the page starts from the value tuned in Blender")
+    check("grown past the view: back off" in text and got["bytes"] == len(text.encode("utf-8")),
+          "the camera backs off when a slider makes the model outgrow the view")
     # what the browser should build: the Python kernel at a few slider values, in Y-up
     expect = []
     for values in ({"height": 0.5}, {"height": 0.75, "shade_r": 0.3}, {"height": 0.2, "stem_r": 0.03}):

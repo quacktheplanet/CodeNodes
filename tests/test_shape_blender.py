@@ -227,6 +227,7 @@ sweep
     check(float(px.reshape(-1, 4)[:, :3].mean()) > 0.02, "and the picture is not black")
 
     closed_rings_and_checked_booleans()
+    part_looks()
     print(f"\nALL {_checks} CHECKS PASSED", flush=True)
 
 
@@ -314,6 +315,42 @@ part eight
           "an ordinary cut is not")
     check(shape_build.check_boolean('DIFFERENCE', (1.0, (np.zeros(3), np.ones(3))), (0.2, (np.zeros(3), np.ones(3))),
                                     (0.0, None)) != "", "an empty result is flagged")
+
+
+def part_looks():
+    """A part's color, roughness and metal lines become a material of its own in Blender."""
+    from codenodes.shapes import TEMPLATE
+    src = (TEMPLATE.replace("part shade\n", "part shade\n  color 0.9, 0.5, 0.15\n  roughness 0.3\n")
+           .replace("part stem\n", "part stem\n  color 0.2 + 0.6 * z, 0.2, 0.25\n  metal 1\n"))
+    made = agent.make("shape", src, name="Looks")
+    check(made["ok"], f"a lamp with coloured parts builds ({made.get('error')})")
+    me = bpy.data.objects["Looks"].data
+    slots = [m.name if m else None for m in me.materials]
+    check(slots == [None, "Looks · shade", "Looks · stem"], f"each coloured part has a material ({slots})")
+    shade = bpy.data.materials["Looks · shade"]
+    bsdf = next(n for n in shade.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
+    colour = tuple(bsdf.inputs["Base Color"].default_value)[:3]
+    check(np.allclose(colour, (0.9, 0.5, 0.15), atol=1e-4) and abs(bsdf.inputs["Roughness"].default_value - 0.3) < 1e-4,
+          f"with the colour and roughness the lines say ({colour})")
+    stem = bpy.data.materials["Looks · stem"]
+    check(stem.node_tree.nodes.get("CN look") is not None and "cn_look" in me.color_attributes,
+          "a colour that changes with z is read from a colour attribute")
+    used = sorted({p.material_index for p in me.polygons})
+    check(used == [0, 1, 2], f"the base keeps slot 0 and the parts use theirs ({used})")
+    got = agent.material("LooksBrass", [0.8, 0.6, 0.2], objects=["Looks"])
+    check(got["ok"] and me.materials[0].name == "LooksBrass" and any("keep them" in n for n in got.get("notes", [])),
+          f"material() sets the parts without lines and says the others keep theirs ({got.get('notes')})")
+    agent.set_params("Looks", height=0.5)
+    slots = [m.name if m else None for m in me.materials]
+    check(slots == ["LooksBrass", "Looks · shade", "Looks · stem"], f"and all of it survives a rebuild ({slots})")
+    plain = agent.make("shape", TEMPLATE, name="Plain")
+    check(plain["ok"] and len(bpy.data.objects["Plain"].data.materials) <= 1,
+          "a shape without looks gets no extra materials")
+    node = agent.code_node("shape", code=src, name="LooksNode")
+    host = bpy.data.objects[node["object"]]
+    names, _ = agent._evaluated_materials(host)
+    check(node["ok"] and {"LooksNode · shade", "LooksNode · stem"} <= names,
+          f"a shape code node shows its parts' materials ({sorted(names)})")
 
 
 def main():

@@ -626,8 +626,19 @@ def _material_shows(obj, mat, notes, warnings):
     """Geometry Nodes can paint over the object's own material (a Set Material after a code node,
     say). Make the asked-for material the one that shows, or say why it can't."""
     if not any(m.type == 'NODES' and m.node_group for m in obj.modifiers):
+        looks = sorted(m.name for m in getattr(obj.data, "materials", []) if m and m.get("codenodes_part_look"))
+        if looks:
+            notes.append(f"'{obj.name}': parts with their own color lines keep them ({', '.join(looks)}); "
+                         f"'{mat.name}' shows on the parts without one")
         return
     names, geometry = _evaluated_materials(obj)
+    # A Code Shape's parts with their own color lines keep their own materials ("<shape> · <part>")
+    looks = {n for n in names if (m := bpy.data.materials.get(n)) is not None and m.get("codenodes_part_look")}
+    if looks:
+        shown = "the parts without one" if mat.name in names else "no part: every part has one"
+        notes.append(f"'{obj.name}': parts with their own color lines keep them "
+                     f"({', '.join(sorted(looks))}); '{mat.name}' shows on {shown}")
+        names -= looks
     if mat.name in names or not names:
         return                            # it shows (no materials from the nodes: the slot does)
     if len(names) > 1:
@@ -1141,6 +1152,8 @@ def code_node(kind="mesh", code=None, template=None, name=None, object=None, val
             src.codenodes.text.from_string(source)
             err = live.rebuild(src) or ""
             gn_link.sync_interface(node.node_tree, src)
+            _show_template(src, node, None if code is not None and not _is_template(src, code) else
+                           (template or src.codenodes.template_key))
     else:
         try:
             source = code if code is not None else None
@@ -1243,6 +1256,38 @@ def code_node(kind="mesh", code=None, template=None, name=None, object=None, val
             result["error"] += (f" (the object '{obj.name}' is made all the same: call again with "
                                 f"name='{obj.name}' to fix its code, or remove it)")
     return result
+
+
+def _is_template(src, code):
+    from . import gn_link
+    key = src.codenodes.template_key
+    try:
+        return bool(key) and code.strip() == gn_link.template(src.codenodes.kind, key).strip()
+    except KeyError:
+        return False
+
+
+def _show_template(src, node, key):
+    """The node's Template menu names where its code came from: a template, or Custom once the code
+    was replaced. The menu and the source change together, or not at all: a menu left on a template
+    the source no longer names would load that template over the code."""
+    from . import gn_sockets
+    sock = node.inputs.get("Template")
+    want = key or gn_sockets.CUSTOM
+    if sock is None or sock.is_linked or src.codenodes.template_key == (key or ""):
+        return
+    before = src.codenodes.template_key
+    try:
+        sock.default_value = want
+        if sock.default_value != want:
+            raise ValueError(want)
+        src.codenodes.template_key = key or ""
+    except (TypeError, ValueError):
+        try:
+            sock.default_value = before or gn_sockets.CUSTOM
+        except (TypeError, ValueError):
+            pass
+        src.codenodes.template_key = before
 
 
 def code_stage(object, template=None, code=None, name=None, after=None, values=None):

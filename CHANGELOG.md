@@ -88,6 +88,15 @@
     `look_at` takes a point or a list of objects, and its azimuth is documented; `scene()` lists
     collections; `web_live` names the runtime file the page needs; `web_page` sees objects linked a
     moment before.
+  - **A Code Shape's `color`, `roughness` and `metal` lines show in Blender.** They were only
+    for pages and files, so a shape was one material in Blender. Each part that says how it looks
+    now gets a material of its own (`<shape> · <part>`); a colour written as maths of x, y and z
+    goes into a colour attribute the material reads. `material(objects=[shape])` sets the parts
+    that don't say, and its notes say which keep their own.
+  - **Cosmetic:** a Code Shapes page backs the camera off when a slider makes the model outgrow
+    the view (it framed only once); fireflies are 2 cm by default and can go to 50 cm, so they can
+    be seen across a big scene; a code node given code of your own shows **Custom** in its
+    Template menu instead of the template it started from.
 - **New tools `place` and `ground`:** move, turn or scale an object, or stand it on a terrain;
   and the height and normal of a surface under a point.
 - **New tool `save`:** a copy of the scene as a .blend.

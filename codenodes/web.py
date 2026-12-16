@@ -768,9 +768,39 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
     """
     from .shapes import page as shape_page_module
     try:
-        return shape_page_module.shape_page(
+        made = shape_page_module.shape_page(
             path, source, title=title, subtitle=subtitle, colors=colors, color=color,
             roughness=roughness, metalness=metalness, values=values, examples=examples,
             manifold_url=manifold_url or shape_page_module.MANIFOLD_JS)
     except shape_page_module.PageError as exc:
         raise WebError(str(exc)) from None
+    _refit_shape_page(made["path"])
+    made["bytes"] = os.path.getsize(made["path"])
+    return made
+
+
+# The page comes from Code Shapes (vendored, kept unedited), and frames the model only the first
+# time it builds: a slider that makes it taller or wider left part of it out of the picture. The
+# copy written here backs the camera off, along the way it already looks, when the model outgrows
+# the view; when it shrinks the view stays put.
+_FRAME_ONCE = "if (!framed) { home(centre, radius); framed = true; }"
+_FRAME_GROWN = ("if (!framed) { home(centre, radius); framed = true; }\n"
+                "    else if (homeView && radius > homeView.radius * 1.05) {   // grown past the view: back off (CodeNodes)\n"
+                "      const t = Math.tan(camera.fov * Math.PI / 360), half = Math.atan(Math.min(t * fitV, t * camera.aspect * fitH));\n"
+                "      const dir = camera.position.clone().sub(controls.target).normalize();\n"
+                "      homeView = { target: centre.clone(), radius };\n"
+                "      camera.position.copy(centre).addScaledVector(dir, radius / Math.sin(half));\n"
+                "      controls.target.copy(centre); controls.update();\n"
+                "    }")
+
+
+def _refit_shape_page(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            html = f.read()
+    except OSError:
+        return
+    if html.count(_FRAME_ONCE) != 1:
+        return                            # a newer page that does its own framing
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(html.replace(_FRAME_ONCE, _FRAME_GROWN))

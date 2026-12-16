@@ -189,6 +189,14 @@ def run():
     check(not first["ok"] and "Banner" in first.get("error", "") and again.get("ok")
           and again.get("object") == "Banner" and banners == ["Banner"],
           f"a retry with the same name updates the object it made ({banners}, {again.get('error')})")
+    from codenodes import gn_link
+    head = gn_link.host_code_nodes(bpy.data.objects["Banner"])[0][1]
+    own_code = "void deform(inout Vertex v) { v.position.z += 0.1 * v.position.x; }"
+    agent.code_node("deform", code=own_code, object="Banner")
+    bpy.context.scene.frame_set(bpy.context.scene.frame_current)
+    check(head.inputs["Template"].default_value == "Custom"
+          and gn_link.source_of(head.node_tree).codenodes.text.as_string() == own_code,
+          "code of your own shows as Custom in the Template menu, and stays")
     # the trial's flag: To Geometry, then a Set Material of the tree's own
     banner = bpy.data.objects["Banner"]
     tree = next(m.node_group for m in banner.modifiers if m.type == 'NODES')

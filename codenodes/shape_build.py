@@ -19,7 +19,7 @@ import numpy as np
 
 from .shapes import ShapeError, parse, solids
 from .shapes import report as shape_report
-from . import shape_contact
+from . import shape_contact, shape_looks
 
 TAG_PREFIX = "cn_tag_"
 PART_ATTR = "cn_part"
@@ -615,6 +615,7 @@ def build_into(me, source, values=None, smooth=True, report=None):
                 weighted_normals(work)
         work.update()
         _copy_into(work, me)
+        looks = shape_looks.apply(me, parts, _shape_name(me))
         me.update()
     finally:
         for m in meshes:
@@ -631,7 +632,17 @@ def build_into(me, source, values=None, smooth=True, report=None):
                       chosen=shape.info.get("chosen", []), merged_flat=merged_flat,
                       kernel_ms=t_kernel * 1000, total_ms=(time.perf_counter() - t0) * 1000)
         report["line"] = shape_report.line(m, ms=report["total_ms"])
+        report["looks"] = looks
     return me
+
+
+def _shape_name(me):
+    """The shape's name for its part materials: its mesh's, without CodeNodes' prefixes."""
+    name = me.name
+    for prefix in ("CN · ", "CN "):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    return name
 
 
 def weighted_normals(me, weight=50):

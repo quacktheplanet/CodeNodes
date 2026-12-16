@@ -125,8 +125,9 @@ object's Geometry Nodes set the material themselves (a Set Material after a code
 changes that node too, or adds one last, and says so in `notes`; `warnings` says when it couldn't.
 A terrain's Cliff Material follows its Material until you give it one. Node trees
 take it by name (`"Material": "Bark"` on a Set Material node, or a material input set with
-`nodes_set_inputs`). The `color`, `roughness` and `metal` lines of the shape language are for
-exported pages and files: in Blender a shape is white until it has a material.
+`nodes_set_inputs`). A shape part with `color`, `roughness` or `metal` lines gets a material of
+its own in Blender (`<shape> · <part>`), as on its pages; `material(objects=[shape])` sets the
+parts without those lines, and its `notes` say which parts keep their own.
 
 A shape's checks come back as `warning` in `code_node`'s answer: a part that floats free (touches
 no other part; gaps under about 1% of the shape count as touching), a cut that cuts nothing.

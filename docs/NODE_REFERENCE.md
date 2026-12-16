@@ -1374,7 +1374,7 @@ Firefly Look: a glowing abdomen with a soft halo, and two little wings that flap
 | Template | menu |  | Wander, Rise, Gravity, Vortex, Drag, Blink, Push by Field, Collide with Shape, Glow Look, Firefly Look, Streak Look, Material Look, Bend, Taper, Ripple, Sway by Field, Wind Field, Gravity to Bodies, Collide with Bodies, Star Colours, Follow Body, Colour by Height, Orbits, Figure Eights, Scene Lights, Attractors, Attract to List, Custom |  | Load one of the ready-made codes for this kind of node. If you had edited the code, your version is kept in a text named '… (before …)' |
 | glow | colour | (1, 0.78, 0.22, 1) |  |  | Colour of the glowing abdomen |
 | intensity | float | 3 | 0 to 40 |  | Brightness of the glow |
-| size | float | 0.012 | 0.001 to 0.2 |  | Size of each firefly's body, in metres |
+| size | float | 0.02 | 0.001 to 0.5 |  | Size of each firefly's body, in metres: 0.05 or more to see them across a 50 m scene |
 | flap | float | 18 | 0 to 60 |  | Wing beats per second |
 | wing | float | 2.4 | 0.2 to 6 |  | Wing length compared to the body |
 
@@ -1394,7 +1394,7 @@ Firefly Look: a glowing abdomen with a soft halo, and two little wings that flap
 // @shape firefly
 // @in color glow 1.0 0.78 0.22  "Colour of the glowing abdomen"
 // @in float intensity 3.0 0.0 40.0  "Brightness of the glow"
-// @in float size 0.012 0.001 0.2  "Size of each firefly's body, in metres"
+// @in float size 0.02 0.001 0.5  "Size of each firefly's body, in metres: 0.05 or more to see them across a 50 m scene"
 // @in float flap 18.0 0.0 60.0  "Wing beats per second"
 // @in float wing 2.4 0.2 6.0  "Wing length compared to the body"
 // @out attr brightness 1.0  "Each firefly's glow right now (0 to 1), for later nodes"
