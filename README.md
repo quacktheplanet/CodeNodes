@@ -160,3 +160,6 @@ The individual suites are listed in [docs/testing.md](docs/testing.md).
 
 GPL-3.0-or-later, like Blender itself: see [LICENSE](LICENSE). That covers the add-on, ExpressNode, the
 MCP server, the node-group assets and the examples.
+
+The copy of Code Shapes in `codenodes/shapes/` is under the MIT licence, which is compatible
+with the GPL: see [codenodes/shapes/LICENSE](codenodes/shapes/LICENSE).

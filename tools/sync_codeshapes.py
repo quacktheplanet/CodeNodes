@@ -7,6 +7,7 @@ CodeNodes keeps a copy, pinned to one commit:
     codenodes/shapes/                              the `codeshapes` package
     examples/shapes/                               the example .shape files
     skills/codenodes/reference/shape-language.md   the language reference
+    codenodes/shapes/LICENSE                       Code Shapes' own licence (MIT), kept with the copy
 
 Never edit those by hand: change Code Shapes, then run this from a checkout of both.
 
@@ -36,6 +37,11 @@ FOLDERS = (
 DOCUMENTS = (
     ("docs/language.md", "skills/codenodes/reference/shape-language.md"),
 )
+# (file in Code Shapes, file here): copied as they are. Code Shapes is MIT and CodeNodes is GPL;
+# the MIT licence asks that its notice stays with every copy.
+FILES = (
+    ("LICENSE", "codenodes/shapes/LICENSE"),
+)
 
 
 def _digest(data):
@@ -62,7 +68,7 @@ def sync(source):
         raise SystemExit(f"{source} isn't a checkout of Code Shapes (no codeshapes/ folder)")
     git = lambda *args: subprocess.run(("git", "-C", source) + args, capture_output=True, text=True, check=True).stdout.strip()
     commit = git("rev-parse", "HEAD")
-    if git("status", "--porcelain", "--", "codeshapes", "examples", "docs/language.md"):
+    if git("status", "--porcelain", "--", "codeshapes", "examples", "docs/language.md", "LICENSE"):
         raise SystemExit("that checkout has uncommitted changes: commit them first, so the copy matches a commit")
     files = {}
     for theirs, ours, endings in FOLDERS:
@@ -80,6 +86,9 @@ def sync(source):
         with open(os.path.join(ROOT, ours), "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
         files[ours] = _digest(text.encode("utf-8"))
+    for theirs, ours in FILES:
+        shutil.copyfile(os.path.join(source, theirs), os.path.join(ROOT, ours))
+        files[ours] = _digest(_read(os.path.join(ROOT, ours)))
     version = ""
     for line in _read(os.path.join(source, "codeshapes", "__init__.py")).decode("utf-8").splitlines():
         if line.startswith("__version__"):

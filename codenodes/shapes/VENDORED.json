@@ -1,6 +1,7 @@
 {
- "commit": "07d949989d502be8fb87f9af4e859ba363860445",
+ "commit": "28bbd090ee096c4cf37f1b286085fb835f1687a8",
  "files": {
+  "codenodes/shapes/LICENSE": "5bb82e230d07cbffa38b4ee791040c9c7185b042a7737a8826cc4cfbb5bd0661",
   "codenodes/shapes/__init__.py": "31bb62cbdc56b3f37f2bc1551ca4a02f893e4326cd14b6d611b8ee2ea6659107",
   "codenodes/shapes/__main__.py": "f7816c6ee679af40d9bcb3c60a4a7fc32631a8bcad9b877cdbda66c864f2d111",
   "codenodes/shapes/csg.py": "1b2748315d093ff97a36fa7f0b1d77cce239be57fc05184c481624d6a5208368",
@@ -21,7 +22,7 @@
   "examples/shapes/pot.shape": "ffe33e226d6e2313f7a396783d7f660b24e7cffa474540687179a425f4bf3a76",
   "examples/shapes/stone.shape": "9f7359007306dc2e5568a238b11c5e32706b8452ab82ba238246cc7fb276c5f9",
   "examples/shapes/vase.shape": "9ce296b24ab45d5b53ce8d976490b2bbb4cd366783733761bfba93496df95474",
-  "skills/codenodes/reference/shape-language.md": "466f329a59e8a85014372864b14a76ee1f18dca5db26e43f6cc0a24b81def9a2"
+  "skills/codenodes/reference/shape-language.md": "4ae820b3c7d480942e6be204dd03af76a8ee202cdec4e7ae590135d6ed5d4e90"
  },
  "from": "https://github.com/quacktheplanet/CodeShapes",
  "version": "0.4.0"

@@ -92,6 +92,10 @@ pinned to one commit:
 | `codenodes/shapes/` | the `codeshapes` Python package and its browser build, `shapes.js` |
 | `examples/shapes/` | the example `.shape` files |
 | `skills/codenodes/reference/shape-language.md` | the language reference |
+| `codenodes/shapes/LICENSE` | Code Shapes' licence |
+
+Code Shapes is under the MIT licence; CodeNodes as a whole is GPL-3.0-or-later. The two fit
+together: MIT code may be included in a GPL project, as long as its notice stays with it.
 
 **Don't edit these here.** Change the language in the Code Shapes repository, where its tests
 are, then run `python tools/sync_codeshapes.py /path/to/CodeShapes`. That copies the files and
