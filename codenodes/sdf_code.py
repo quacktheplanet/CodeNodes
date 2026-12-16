@@ -188,8 +188,10 @@ def full_source(source, params=None, kind=SHAPE):
 
 
 # GLSL compiler logs name lines as "file.glsl:12: Error", ":12: Error" (Blender 5.0),
-# "0(12)" or "ERROR: 0:12:" depending on Blender version and driver.
+# "file.glsl:12:7: Error" (Mesa: line, then column), "0(12)" or "ERROR: 0:12:" depending on
+# Blender version and driver.
 _LINE_PATTERNS = [re.compile(r"ERROR:\s*\d+:(\d+):"),
+                  re.compile(r"[\w.]*:(\d+):\d+:\s*(?:error|Error|ERROR)"),
                   re.compile(r"[\w.]*:(\d+):\s*(?:error|Error|ERROR)"),
                   re.compile(r"\b0\((\d+)\)")]
 

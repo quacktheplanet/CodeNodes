@@ -26,7 +26,7 @@ The number after each command is how many checks the suite makes.
 ```bash
 python tests/test_mesher.py              # the mesher (17)
 python tests/test_graph.py               # the graph compiler (16)
-python tests/test_decl.py                # @in / @out declarations (48)
+python tests/test_decl.py                # @in / @out declarations, compile errors on the right line (52)
 python tests/test_rpc.py                 # the MCP wire protocol; the server matches the add-on (31)
 python tests/test_factory.py             # buildings from a spec: planner, generators, checks (129)
 python tests/test_shapes_vendored.py     # the copy of Code Shapes is the recorded one (6)
@@ -77,6 +77,8 @@ the web export, the render form and F12.
 ```bash
 python tests/expressnode/blender/run_all.py --blender <blender>
     # ExpressNode in Blender: Geometry Nodes against its reference, OSL, the extension zip
+python tests/test_host.py [blender]
+    # Blender with no window, driven from a shell through the MCP server (14; needs the bpy module or a Blender)
 node tests/nodes_to_code_rapier.mjs <folder written by examples/nodes_to_code_demo.py>
     # Nodes to Code collision shapes in a Rapier world (7; needs @dimforge/rapier3d-compat)
 node tests/web_shape_check.mjs <page folder>

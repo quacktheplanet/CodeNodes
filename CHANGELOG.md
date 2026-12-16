@@ -24,6 +24,15 @@
   meshlet meshes and wireframes of the collision shapes.
 - The Claude skill has a section on getting work out of Blender (renders, pages, Nodes to Code)
   and a reference for `nodes_to_code`: what exports live, what the files give, how to check it.
+- **New tool `web_live`:** an object's GPU code nodes as a live WebGL2 page, which was a sidebar
+  button only. With it an assistant can reach every export.
+- **Blender with no window for assistants:** `tools/blender_host.py` runs the add-on and its link
+  in background Blender or the `bpy` module, so an assistant in a sandbox can build, render and
+  export where nobody has Blender open. `mcp/call.py` calls any tool from a shell through the MCP
+  server, for sessions with no MCP connection. New test `tests/test_host.py` (14).
+- **Fixed with Mesa's OpenGL:** a mistake in GLSL code was reported as being in CodeNodes' own
+  code, at the column number instead of the line. It now names the line you wrote, as on other
+  drivers.
 - New example `examples/nodes_to_code_demo.py`, and new tests: `tests/test_nodes_to_code.py` (53)
   and `tests/nodes_to_code_rapier.mjs` (7).
 

@@ -105,6 +105,11 @@ agent.nodes_check("MyGroup")              # what came out: mesh, curves, points,
 The same tools are MCP tools, alongside `material`, `collect`, `curve`, `light("outdoor")`,
 `look_at` and `render`. An assistant can build a scene, look at it, and fix what it sees.
 
+Out of Blender, an assistant has `render`, `web_page`, `web_shape`, `web_live` (GPU code nodes as
+a live page) and `nodes_to_code`. Where nobody has Blender open (a cloud sandbox),
+`tools/blender_host.py` runs one with no window; see
+[mcp/README.md](../mcp/README.md#without-a-window-and-without-an-mcp-client).
+
 `nodes_to_code` writes a tree as a JavaScript module for a browser or game, with collision
 shapes, levels of detail and meshlets (experimental). See [nodes-to-code.md](nodes-to-code.md).
 

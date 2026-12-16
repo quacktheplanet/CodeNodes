@@ -230,5 +230,15 @@ def lists():
     check(any("no column 'color'" in w for w in warn.warnings) and "vec3(0.0))" in warn.source,
           "a record field with no column is zero, with a warning")
 
+    # compiler logs, as each driver words them, point at the user's own line
+    code = "// a ball\nfloat sdf(vec3 p){\n  float d = lenght(p) - 1.0;\n  return d;\n}"
+    for driver, log in (("NVIDIA", "0(34) : error C1503: undefined variable \"lenght\""),
+                        ("Blender 5.0", "      | :34: Error: no function with name 'lenght'"),
+                        ("Mesa, which adds the column", "      | python_shader.glsl:34:13: Error: no function with name 'lenght'"),
+                        ("ANGLE", "ERROR: 0:34: 'lenght' : no matching overloaded function found")):
+        told = sdf_code.user_errors(log, 31, code)
+        check(told.startswith("line 3: ") and "float d = lenght(p) - 1.0;" in told and "own code" not in told,
+              f"a compile error is reported on the user's line ({driver})")
+
 
 main()

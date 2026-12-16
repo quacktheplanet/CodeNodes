@@ -1042,6 +1042,38 @@ def web_shape(path, object=None, source=None, title=None, subtitle="", colors=No
         return {"ok": False, "error": str(exc)}
 
 
+def web_live(path, object):
+    """A page that runs an object's GPU code nodes live in the browser (WebGL2): its particle
+    chains, GPU Surfaces and mesh chains, with every node's sliders as page controls. The same
+    code that draws in the viewport, so nothing is baked and it animates.
+
+    object: the object whose Geometry Nodes hold the code nodes (what code_node made).
+    path: the .html to write, or a folder (index.html goes in it). The runtime is copied next
+    to it; serve the folder to open the page.
+
+    Shapes and ordinary Geometry Nodes are not GPU code: use web_shape and nodes_to_code.
+    """
+    from . import webgl
+    host = bpy.data.objects.get(object) if object else None
+    if host is None:
+        return {"ok": False, "error": f"no object called '{object}'"}
+    try:
+        bundles = webgl.host_bundles(host)
+    except webgl.NotPackable as exc:
+        return {"ok": False, "error": f"{exc}. This page is for GPU code nodes (code_node with kind particles, "
+                                      f"mesh or deform); for a shape use web_shape, for a node tree nodes_to_code"}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    path = bpy.path.abspath(path)
+    if not path.endswith(".html"):
+        path = os.path.join(path, "index.html")
+    webgl.export_bundles(bundles, path)
+    return {"ok": True, "path": path, "bytes": os.path.getsize(path),
+            "nodes": [{"name": b.get("name"), "kind": b.get("kind"),
+                       "sliders": [s.get("label") or s.get("name") for s in b.get("sliders", [])]} for b in bundles],
+            "serve": "serve the folder (python -m http.server) and open the page; it needs WebGL2"}
+
+
 def nodes_to_code(path, object=None, group=None, modifier=None, gpu=True, page=True, title=None):
     """Nodes to Code: a Geometry Nodes tree as a JavaScript module that builds the same thing
     in a browser or game — no Blender, no baking.

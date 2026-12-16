@@ -18,6 +18,8 @@ written as JavaScript that rebuilds it at any value. See [nodes-to-code.md](node
 2. In the sidebar, click **Export Live Web Page**.
 3. Serve the folder it wrote (`python -m http.server`) and open it.
 
+From Python or an assistant: `agent.web_live("out/index.html", object="Fireflies")`.
+
 The page runs the same code that runs in your viewport, with each node's sliders as page
 controls. It needs a browser with WebGL2.
 

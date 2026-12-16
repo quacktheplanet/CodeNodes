@@ -17,6 +17,11 @@ start: when Blender is open with the add-on enabled, the tools find it by themse
 2. Call `guide` once before writing code: it has the helper functions, the rules for each
    kind of code, and a template for each.
 
+**Working in a sandbox or terminal, with nobody's Blender open?** You can start one yourself,
+with no window, and use every tool. If the `codenodes` tools aren't connected
+in your session, the same tools can be called from a shell. Both are in
+[reference/sandbox.md](reference/sandbox.md).
+
 ## Pick the right tool
 
 | The user wants | Use |
@@ -123,7 +128,7 @@ Read `nodes_help()` first. The rules that matter:
 | a picture | `render` | an image, GPU nodes included |
 | a scene to show, with a few sliders | `web_page` | one self-contained page; each slider position is built in Blender first |
 | a Code Shape that rebuilds in the browser | `web_shape` | a page that carries the shape language |
-| GPU code nodes running in the browser | the **Export Live Web Page** button (no tool: ask the user to click it) | a WebGL2 page |
+| GPU code nodes running in the browser (particles, surfaces, mesh chains) | `web_live` | a WebGL2 page that runs the nodes' own code, with their sliders |
 | a Geometry Nodes tree as code for their own three.js page or game | `nodes_to_code` | a JavaScript module, its runtime and a page |
 
 `nodes_to_code` is experimental. Its answer says `live: true` when the whole tree became code,

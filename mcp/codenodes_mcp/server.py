@@ -22,7 +22,10 @@ does in the UI (a code node inside Geometry Nodes, with the code's sliders as no
 `make` makes a plain code object. Look at results with `viewport` or `render` (set `light`
 first). Geometry Nodes: `nodes_help`, `nodes_library`/`nodes_use` for ready-made capabilities,
 `nodes_find`/`nodes_describe`/`nodes_write`/`nodes_edit` to build or change trees. If Blender
-isn't open, ask the user to open it with the CodeNodes add-on enabled; there is nothing to start."""
+isn't open, ask the user to open it with the CodeNodes add-on enabled; there is nothing to start.
+Where you can run commands and nobody has Blender open (a sandbox), `tools/blender_host.py` in the
+CodeNodes repo runs one without a window. Out of Blender: `render`, `web_page`, `web_shape`,
+`web_live` (GPU code nodes as a live page) and `nodes_to_code` (a node tree as JavaScript)."""
 
 mcp = MCPServer("codenodes", version="0.1.2", instructions=INSTRUCTIONS)
 _link = Connection()
@@ -154,6 +157,16 @@ def web_shape(path: str, object: str = "", source: str = "", title: str = "", su
         if value:
             args[key] = value
     return _call("web_shape", **args)
+
+
+@mcp.tool()
+def web_live(path: str, object: str) -> dict:
+    """A page that runs an object's GPU code nodes live in the browser (WebGL2): particle chains,
+    GPU Surfaces and mesh chains, with every node's sliders as page controls. It is the same code
+    that draws in the viewport, so it animates and nothing is baked. Give the object that
+    code_node made and the .html path (or a folder). For a shape use web_shape; for an ordinary
+    Geometry Nodes tree use nodes_to_code."""
+    return _call("web_live", path=path, object=object)
 
 
 @mcp.tool()

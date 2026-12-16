@@ -35,7 +35,7 @@ and Collection Info, and node groups of those.
 stairs, water, path_bridge and along_curve capabilities), Mesh Boolean, Extrude Mesh, Subdivision
 Surface, Duplicate Elements, Merge by Distance, Blur Attribute, volumes, and simulation or repeat
 zones. Code nodes and Code Shapes are not Geometry Nodes trees in this sense: export those with
-the live web page button or `web_shape`.
+`web_live` or `web_shape`.
 
 When the user wants a live export, build from the nodes in the first list.
 

@@ -35,6 +35,23 @@ switches. The first Blender takes port 9877, the next 9878, and so on. `CODENODE
 folder; `CODENODES_PORT` / `CODENODES_TOKEN` still override. Older CodeNodes without the registry are
 found on 9877 with the token from Blender's config folder.
 
+## Without a window, and without an MCP client
+
+For an assistant in a cloud sandbox, a container or a build, where nobody has Blender open:
+
+```bash
+python tools/blender_host.py &            # with `pip install bpy`; or: blender -b --factory-startup --python tools/blender_host.py
+python mcp/call.py --tools                # every tool with its description
+python mcp/call.py nodes_use '{"capability": "terrain"}'
+python mcp/call.py render '{"samples": 24}' --image look.png
+```
+
+`tools/blender_host.py` runs Blender with the add-on and the link, and no window. The link is
+otherwise off in background Blender; running this script is how you ask for it. It is still
+localhost only and still needs the token. `mcp/call.py` makes one tool call from a shell through
+this same server, for a session that has no MCP connection to it; pictures are saved to files.
+The skill's [sandbox reference](../skills/codenodes/reference/sandbox.md) has the details.
+
 ## The tools
 
 | tool | what it does |
@@ -50,6 +67,7 @@ found on 9877 with the token from Blender's config folder.
 | `nodes_find`, `nodes_describe`, `nodes_list`, `nodes_read`, `nodes_write`, `nodes_apply`, `nodes_edit`, `nodes_explain`, `nodes_check` | read, build, edit and explain any node tree |
 | `web_page` | the scene as an interactive web page with sliders |
 | `web_shape` | a Code Shape as a page that rebuilds it live in the browser, at any slider value |
+| `web_live` | an object's GPU code nodes (particles, surfaces, mesh chains) as a page that runs them live in WebGL2 |
 | `nodes_to_code` | a Geometry Nodes tree as JavaScript that builds the same geometry in a browser or game (three.js page, GPU form, colliders, levels of detail, meshlets) |
 | `code_node` | geometry made by code as a node inside Geometry Nodes, its sliders as node inputs (what Add › Mesh › Code Mesh makes) |
 | `remove`, `status`, `use_blender` | delete an object; check the link and list open Blenders; switch between them |
@@ -84,4 +102,5 @@ independent implementation of that idea.)
 ```bash
 python tests/test_rpc.py                                      # the protocol alone (31 checks)
 blender --factory-startup --python tests/test_server.py       # a real client against Blender (26)
+python tests/test_host.py [blender]                           # Blender with no window, driven from a shell (14)
 ```

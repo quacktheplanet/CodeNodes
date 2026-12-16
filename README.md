@@ -116,6 +116,9 @@ are open).
 - **Only this computer can connect.** The link listens on 127.0.0.1 and checks a random token that
   Blender writes to `~/.codenodes/` for the MCP server to read. It doesn't start in background
   (`-b`) Blender.
+- **In a sandbox with no screen:** `python tools/blender_host.py` runs Blender with the add-on and
+  no window, so an assistant can build, render and export where nobody has Blender open. See
+  [mcp/README.md](mcp/README.md#without-a-window-and-without-an-mcp-client).
 - **Fixed tool list.** The add-on answers only the names in its own tool table; there is no tool
   that runs arbitrary code in Blender.
 - **Without the plugin:** any MCP client can run the server directly:

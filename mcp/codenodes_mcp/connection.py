@@ -27,7 +27,8 @@ TOKEN_FILE = "codenodes_token.json"
 
 NOT_RUNNING = ("no Blender with CodeNodes is open. Open Blender with the CodeNodes add-on "
                "enabled; it lets assistants connect by itself (Preferences › Add-ons › CodeNodes › "
-               "'Let assistants connect')")
+               "'Let assistants connect'). With no screen (a sandbox), tools/blender_host.py in the "
+               "CodeNodes repo runs Blender without a window")
 
 
 class BlenderNotRunning(RuntimeError):
