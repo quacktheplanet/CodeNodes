@@ -101,45 +101,55 @@ def _bevelled(result, owner, specs, parts, columns, notes=None):
     """`result` with each bevel in `specs` applied, in order. `owner` (original id -> part) is
     added to: a bevel's faces belong to the part whose edge it was. `columns` is how many
     numbers each vertex carries (3: a point; 8: point, UV, and where it was before displacing)."""
-    for number, spec in enumerate(specs or ()):
+    def tools(result, spec, before=None):
         mesh = result.to_mesh()
         props = np.asarray(mesh.vert_properties, np.float64)
         tris = np.asarray(mesh.tri_verts, np.int64).reshape(-1, 3)
         if not len(tris):
-            break
+            return [], None
         points, welded = bevel.weld(props[:, :3], tris)
+        return bevel.plan(points, welded, _part_of_tri(mesh, owner, len(tris)), spec, parts, before)
+
+    def solids_of(made, number, spec, first_slot=0):
+        out = []
+        for tool in made:
+            original = _m3.Manifold.reserve_ids(1)
+            owner[original] = tool["part"]
+            data = tool["points"] if columns == 3 else np.hstack([tool["points"], tool["uv"], tool["points"]])
+            face = BEVEL_FACE + (number * 4096 + first_slot) * 256 + tool["face"]
+            merging = {"merge_from_vert": tool["merge_from"], "merge_to_vert": tool["merge_to"]} if len(tool["merge_from"]) else {}
+            solid = _m3.Manifold(_m3.Mesh(vert_properties=np.ascontiguousarray(data, np.float32),
+                                          tri_verts=np.ascontiguousarray(tool["tris"], np.uint32),
+                                          face_id=face.astype(np.uint32),
+                                          run_original_id=np.asarray([original], np.uint32),
+                                          run_index=np.asarray([0, 3 * len(tool["tris"])], np.uint32), **merging))
+            if solid.status() != _m3.Error.NoError:
+                raise CsgError(f"line {spec.get('line', '?')}: a bevel's own tool did not come out closed "
+                               f"({getattr(solid.status(), 'name', solid.status())})")
+            out.append(solid)
+        return out
+
+    for number, spec in enumerate(specs or ()):
         try:
-            made = bevel.bars(points, welded, _part_of_tri(mesh, owner, len(tris)), spec, parts)
+            made, told = tools(result, spec)
         except bevel.NotBuiltYet as exc:            # leave this one bevel off, and say so
             if notes is not None:
                 notes.append(("warn", f"line {spec.get('line', '?')}: {exc}; this bevel is left off"))
             continue
-        cut, fill = [], []
-        for k, (bar_points, bar_tris, part, convex) in enumerate(made):
-            original = _m3.Manifold.reserve_ids(1)
-            owner[original] = part
-            if columns == 3:
-                data = bar_points
-            else:                                   # UVs: along the edge, and round the section
-                m = len(bar_points) // 2
-                step = np.linalg.norm(np.diff(bar_points[:m], axis=0), axis=1)
-                across = np.concatenate([[0.0], np.cumsum(step)])
-                length = float(np.linalg.norm(bar_points[m] - bar_points[0]))
-                uv = np.stack([np.repeat([0.0, length], m), np.tile(across, 2)], axis=1)
-                data = np.hstack([bar_points, uv, bar_points])
-            face = BEVEL_FACE + (number * 4096 + k) * 256 + np.arange(len(bar_tris)) // 2
-            solid = _m3.Manifold(_m3.Mesh(vert_properties=np.ascontiguousarray(data, np.float32),
-                                          tri_verts=np.ascontiguousarray(bar_tris, np.uint32),
-                                          face_id=face.astype(np.uint32),
-                                          run_original_id=np.asarray([original], np.uint32),
-                                          run_index=np.asarray([0, 3 * len(bar_tris)], np.uint32)))
-            (cut if convex else fill).append(solid)
-        # Inside corners are filled first, so the bars that cut the outside corners also trim
-        # the ends of the fillings where the two kinds of edge meet.
-        if fill:
-            result = result + _m3.Manifold.batch_boolean(fill, _m3.OpType.Add)
+        fill = [t for t in made if not t["convex"]]
+        cut = [t for t in made if t["convex"]]
+        slots = 0
+        if fill and cut:
+            # Inside corners are filled first. That changes the outside edges that ran into
+            # them (a rim now goes round the filling instead of into a corner), so the
+            # outside edges are found again on the filled shape before they are cut.
+            result = result + _m3.Manifold.batch_boolean(solids_of(fill, number, spec), _m3.OpType.Add)
+            slots = max(int(t["face"].max()) for t in made) // 256 + 1
+            cut = tools(result, spec, told)[0]
+        elif fill:
+            result = result + _m3.Manifold.batch_boolean(solids_of(fill, number, spec), _m3.OpType.Add)
         if cut:
-            result = result - _m3.Manifold.batch_boolean(cut, _m3.OpType.Add)
+            result = result - _m3.Manifold.batch_boolean(solids_of(cut, number, spec, slots), _m3.OpType.Add)
     return result
 
 

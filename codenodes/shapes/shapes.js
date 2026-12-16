@@ -719,14 +719,22 @@ class Path {
 
 // A mesh: verts as flat xyz, quads (4 per face), tris (3 per face) and n-gons (flat ends),
 // kept apart like the Python so the polygon order — quads, triangles, n-gons — is the same.
-// `tagNames` are the edge names it carries (for checking a part's own bevels).
+// `tags` are the named edge sets it carries, {name: [[a, b], ...]} with a < b: the loops traced
+// by profile points given a name with `as`, and `cap` for the outlines of flat ends. A bevel
+// can pick by them (solids.Solid.tags).
 class Solid {
-  constructor(verts, quads, tris, ngons, tagNames) {
+  constructor(verts, quads, tris, ngons, tags) {
     this.verts = f32(Float64Array.from(verts));
     this.quads = Int32Array.from(quads || []);
     this.tris = Int32Array.from(tris || []);
     this.ngons = (ngons || []).map((g) => Int32Array.from(g));
-    this.tagNames = new Set(tagNames || []);
+    this.tags = new Map();
+    if (tags instanceof Map) for (const [name, pairs] of tags) this.tags.set(name, pairs.map((e) => [e[0], e[1]]));
+  }
+  get tagNames() { return new Set(this.tags.keys()); }
+  addTag(name, pairs) {
+    if (!this.tags.has(name)) this.tags.set(name, []);
+    for (const [a, b] of pairs) this.tags.get(name).push(a < b ? [a, b] : [b, a]);
   }
   get empty() { return this.quads.length === 0 && this.tris.length === 0 && this.ngons.length === 0; }
   get faceCount() { return this.quads.length / 4 + this.tris.length / 3 + this.ngons.length; }
@@ -809,7 +817,19 @@ function stitch(rings, count, closeRings, closeProfile) {
   }
   return quads;
 }
-function namesTraced(names) { return names.filter(Boolean); }
+// the edge loops traced by named profile points: column j of every ring to the next (solids._stitch)
+function namesTraced(names, rings, count, closeRings) {
+  const tags = new Map(), ringPairs = closeRings ? rings : rings - 1;
+  names.forEach((name, j) => {
+    if (!name) return;
+    if (!tags.has(name)) tags.set(name, []);
+    for (let r = 0; r < ringPairs; r++) {
+      const a = r * count + j, b = ((r + 1) % rings) * count + j;
+      tags.get(name).push(a < b ? [a, b] : [b, a]);
+    }
+  });
+  return tags;
+}
 
 function addPolygon(solid, ring) {
   if (ring.length < 3) return;
@@ -820,7 +840,7 @@ function addPolygon(solid, ring) {
 function addCap(solid, ring, reverse) {
   if (ring.length < 3) return;
   addPolygon(solid, reverse ? ring.slice().reverse() : ring);
-  solid.tagNames.add("cap");
+  solid.addTag("cap", ring.map((v, i) => [v, ring[(i + 1) % ring.length]]));
 }
 function addEndCaps(solid, rings, count) {
   addCap(solid, range(count), false);
@@ -860,7 +880,7 @@ function reversed(flat, size) {
 }
 function flipped(solid) {
   return new Solid(solid.verts, reversed(solid.quads, 4), reversed(solid.tris, 3),
-                   solid.ngons.map((g) => Array.from(g).reverse()), solid.tagNames);
+                   solid.ngons.map((g) => Array.from(g).reverse()), solid.tags);
 }
 // faces point outward (signed volume above zero); an open part faces away from the origin on
 // balance by the same rule, and an open surface is wound along u x v instead (solids.orient_outward)
@@ -895,8 +915,17 @@ function weld(solid, remap) {
   used.forEach((v, k) => { compact[v] = k; });
   const verts = new Float64Array(used.length * 3);
   used.forEach((v, k) => { verts[3 * k] = solid.verts[3 * v]; verts[3 * k + 1] = solid.verts[3 * v + 1]; verts[3 * k + 2] = solid.verts[3 * v + 2]; });
+  const tags = new Map();
+  for (const [name, pairs] of solid.tags) {
+    const kept = [];
+    for (const [a0, b0] of pairs) {
+      const a = remap[a0], b = remap[b0];
+      if (a !== b && compact[a] >= 0 && compact[b] >= 0) kept.push(compact[a] < compact[b] ? [compact[a], compact[b]] : [compact[b], compact[a]]);
+    }
+    tags.set(name, kept);
+  }
   return new Solid(verts, quads.flat().map((v) => compact[v]), tris.flat().map((v) => compact[v]),
-                   ngons.map((g) => g.map((v) => compact[v])), solid.tagNames);
+                   ngons.map((g) => g.map((v) => compact[v])), tags);
 }
 
 function cumulative(points) {
@@ -922,7 +951,7 @@ function revolve(profile, segments = 48, degrees = 360, axis = "z", cap = true) 
       raw[o] = points[j][0] * ca; raw[o + 1] = points[j][0] * sa; raw[o + 2] = points[j][1];
     }
   }
-  let solid = new Solid(orient(raw, axis), stitch(rings, n, full, profile.closed), [], [], namesTraced(names));
+  let solid = new Solid(orient(raw, axis), stitch(rings, n, full, profile.closed), [], [], namesTraced(names, rings, n, full));
   if (cap && !profile.closed && !full) {
     addCap(solid, range(n), false);
     addCap(solid, range(n, (rings - 1) * n), true);
@@ -1085,7 +1114,17 @@ function subdivide(solid, levels) {
       const m = poly.map((a, i) => mid(a, poly[(i + 1) % n]));
       for (let i = 0; i < n; i++) quads.push(poly[i], m[i], centre, m[(i + n - 1) % n]);
     }
-    solid = new Solid(verts, quads, [], [], solid.tagNames);
+    const tags = new Map();
+    for (const [name, pairs] of solid.tags) {
+      const split = [];
+      for (const [a, b] of pairs) {
+        const m = mids.get(a < b ? a + "," + b : b + "," + a);
+        if (m === undefined) continue;
+        split.push([Math.min(a, m), Math.max(a, m)], [Math.min(b, m), Math.max(b, m)]);
+      }
+      tags.set(name, split);
+    }
+    solid = new Solid(verts, quads, [], [], tags);
   }
   return solid;
 }
@@ -1264,7 +1303,7 @@ function relaxSolid(solid, pos, named, scope, line) {
   // keep size: half a step in, then the same half step back out (solids.relax, KEEP_STEP)
   const stepped = (v, by) => { const e = evened(v); for (let i = 0; i < e.length; i++) e[i] = v[i] + by * (e[i] - v[i]); return e; };
   for (let r = 0; r < rounds; r++) v = keep ? stepped(stepped(v, 0.5), -0.5) : evened(v);
-  return new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tagNames);
+  return new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tags);
 }
 // the highest face of `solid` straight above or below each point, or -Infinity (solids.tops)
 function tops(verts, solid) {
@@ -1341,7 +1380,7 @@ function drapeSolid(solid, named, scope, others, line) {
     z = next;
   }
   for (let i = 0; i < n; i++) v[3 * i + 2] = z[i];
-  return new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tagNames);
+  return new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tags);
 }
 function displaceMaths(text, others, line) {
   const needed = [];
@@ -1369,7 +1408,7 @@ function displaceSolid(solid, pos, named, scope, others, line) {
     if (!isFinite(amounts[i])) throw new ExprError("displace produced values that are not finite — check the maths");
     for (let k = 0; k < 3; k++) moved[3 * i + k] = v[3 * i + k] + normals[3 * i + k] * amounts[i];
   }
-  const out = new Solid(moved, solid.quads, solid.tris, solid.ngons, solid.tagNames);
+  const out = new Solid(moved, solid.quads, solid.tris, solid.ngons, solid.tags);
   return out;
 }
 
@@ -1421,7 +1460,7 @@ function extrude(profile, depth = 1, steps = 1, axis = "z", cap = true, taper = 
     checkSize(rings.length, n);
     const raw = new Float64Array(rings.length * n * 3);
     rings.forEach(([z, ring], r) => ring.forEach((p, j) => { const o = 3 * (r * n + j); raw[o] = p[0]; raw[o + 1] = p[1]; raw[o + 2] = z; }));
-    const solid = new Solid(orient(raw, axis), stitch(rings.length, n, false, true), [], [], namesTraced(names));
+    const solid = new Solid(orient(raw, axis), stitch(rings.length, n, false, true), [], [], namesTraced(names, rings.length, n, false));
     if (cap) { addCap(solid, range(n), false); addCap(solid, range(n, (rings.length - 1) * n), true); }
     return orientOutward(solid);
   }
@@ -1435,7 +1474,7 @@ function extrude(profile, depth = 1, steps = 1, axis = "z", cap = true, taper = 
       raw[o] = points[j][0] * s; raw[o + 1] = points[j][1] * s; raw[o + 2] = t[r] * depth;
     }
   }
-  let solid = new Solid(orient(raw, axis), stitch(rings, n, false, profile.closed), [], [], namesTraced(names));
+  let solid = new Solid(orient(raw, axis), stitch(rings, n, false, profile.closed), [], [], namesTraced(names, rings, n, false));
   if (cap && profile.closed) addEndCaps(solid, rings, n);
   if (Math.abs(taper) < 1e-12) {
     const last = (rings - 1) * n, remap = Int32Array.from(range(solid.verts.length / 3));
@@ -1517,7 +1556,7 @@ function sweep(profile, path, twist = 0, scaleEnd = 1, cap = true) {
       for (let k = 0; k < 3; k++) raw[o + k] = spine[r][k] + rx * normal[r][k] + ry * binormal[r][k];
     }
   }
-  const solid = new Solid(raw, stitch(rings, n, loop, profile.closed), [], [], namesTraced(names));
+  const solid = new Solid(raw, stitch(rings, n, loop, profile.closed), [], [], namesTraced(names, rings, n, loop));
   if (cap && profile.closed && !loop) addEndCaps(solid, rings, n);
   return orientOutward(solid);
 }
@@ -1662,17 +1701,20 @@ function shell(profile, thickness) {
 function join(solids) {
   solids = solids.filter((s) => s && !s.empty);
   if (!solids.length) return new Solid([], [], [], [], []);
-  const verts = [], quads = [], tris = [], ngons = [], names = new Set();
+  const verts = [], quads = [], tris = [], ngons = [], tags = new Map();
   let offset = 0;
   for (const s of solids) {
     for (const v of s.verts) verts.push(v);
     for (const q of s.quads) quads.push(q + offset);
     for (const t of s.tris) tris.push(t + offset);
     for (const g of s.ngons) ngons.push(Array.from(g, (v) => v + offset));
-    for (const nm of s.tagNames) names.add(nm);
+    for (const [name, pairs] of s.tags) {
+      if (!tags.has(name)) tags.set(name, []);
+      for (const [a, b] of pairs) tags.get(name).push([a + offset, b + offset]);
+    }
     offset += s.verts.length / 3;
   }
-  return new Solid(verts, quads, tris, ngons, names);
+  return new Solid(verts, quads, tris, ngons, tags);
 }
 
 function transform(solid, move = [0, 0, 0], rotate = [0, 0, 0], scale = [1, 1, 1]) {
@@ -1685,7 +1727,7 @@ function transform(solid, move = [0, 0, 0], rotate = [0, 0, 0], scale = [1, 1, 1
     for (let i = 0; i < v.length; i += 3) { const x = v[i + a], y = v[i + b]; v[i + a] = x * c - y * s; v[i + b] = x * s + y * c; }
   });
   for (let i = 0; i < v.length; i += 3) for (let k = 0; k < 3; k++) v[i + k] += move[k];
-  const out = new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tagNames);
+  const out = new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tags);
   return scale[0] * scale[1] * scale[2] < 0 ? flipped(out) : out;
 }
 
@@ -2410,7 +2452,74 @@ function bevelEdges(points, tris, owner) {
   return edges;
 }
 
-function bevelPick(edges, names, angle, parts) {
+// which of the edges still in `keep` lie along an edge a part carries under `name` (bevel.on_named):
+// both ends on one of the named edges, and both faces from the part that named it
+function bevelOnNamed(points, edges, keep, name, parts) {
+  const out = edges.map(() => false);
+  let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const p of points) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
+  const reach = 1e-6 * (Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1);
+  parts.forEach((part, index) => {
+    const pairs = part.solid.tags.get(name);
+    if (!pairs || !pairs.length) return;
+    const v = part.solid.verts, segs = pairs.map(([a, b]) => {
+      const s = [v[3 * a], v[3 * a + 1], v[3 * a + 2]], run = [v[3 * b] - s[0], v[3 * b + 1] - s[1], v[3 * b + 2] - s[2]];
+      return { s, run, len2: Math.max(v3.dot(run, run), 1e-300) };
+    });
+    const away = (p, g) => {
+      const t = Math.min(1, Math.max(0, v3.dot(v3.sub(p, g.s), g.run) / g.len2));
+      const gap = v3.sub(p, v3.add(g.s, v3.mul(g.run, t)));
+      return Math.sqrt(v3.dot(gap, gap));
+    };
+    edges.forEach((e, i) => {
+      if (!keep[i] || out[i] || e.o1 !== index || e.o2 !== index) return;
+      const a = points[e.a], b = points[e.b];
+      out[i] = segs.some((g) => away(a, g) <= reach && away(b, g) <= reach);
+    });
+  });
+  return out;
+}
+
+// which of the edges still in `keep` are on the outline of a flat end of an adding part
+// (bevel.on_cap): in the plane the end's own outline lies in, both faces the part's, and
+// exactly one of them the flat end itself
+function bevelOnCap(points, edges, keep, parts) {
+  const out = edges.map(() => false);
+  let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const p of points) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
+  const reach = 1e-6 * (Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1), flat = Math.cos(Math.PI / 180);
+  parts.forEach((part, index) => {
+    const pairs = part.solid.tags.get("cap");
+    if (!pairs || !pairs.length || part.mode !== "add") return;
+    const around = new Map();
+    for (const [a, b] of pairs) { for (const [x, y] of [[a, b], [b, a]]) { if (!around.has(x)) around.set(x, []); around.get(x).push(y); } }
+    const seen = new Set(), v = part.solid.verts;
+    for (const start of [...around.keys()].sort((a, b) => a - b)) {
+      if (seen.has(start)) continue;
+      const loop = [], stack = [start];
+      while (stack.length) { const x = stack.pop(); if (seen.has(x)) continue; seen.add(x); loop.push(x); for (const y of around.get(x)) if (!seen.has(y)) stack.push(y); }
+      const ring = loop.map((i) => [v[3 * i], v[3 * i + 1], v[3 * i + 2]]), middle = [0, 0, 0];
+      for (const p of ring) for (let k = 0; k < 3; k++) middle[k] += p[k] / ring.length;
+      // the plane through the outline: across the two points of it that are farthest apart, and the one farthest from that line
+      let far = ring[0], best = -1;
+      for (const p of ring) { const d = v3.sub(p, middle), q = v3.dot(d, d); if (q > best) { best = q; far = p; } }
+      const first = v3.sub(far, middle);
+      let normal = null; best = 0;
+      for (const p of ring) { const c = v3.cross(first, v3.sub(p, middle)), q = v3.dot(c, c); if (q > best) { best = q; normal = c; } }
+      if (!normal) continue;
+      normal = unit3(normal);
+      if (ring.some((p) => Math.abs(v3.dot(v3.sub(p, middle), normal)) > reach)) continue;   // not flat: no plane to go by
+      edges.forEach((e, i) => {
+        if (!keep[i] || out[i] || e.o1 !== index || e.o2 !== index) return;
+        const inPlane = Math.abs(v3.dot(v3.sub(points[e.a], middle), normal)) <= reach && Math.abs(v3.dot(v3.sub(points[e.b], middle), normal)) <= reach;
+        out[i] = inPlane && (Math.abs(v3.dot(e.n1, normal)) > flat) !== (Math.abs(v3.dot(e.n2, normal)) > flat);
+      });
+    }
+  });
+  return out;
+}
+
+function bevelPick(edges, names, angle, parts, points) {
   const cos10 = Math.cos(10 * Math.PI / 180), sin10 = Math.sin(10 * Math.PI / 180);
   const cuts = (o) => o >= 0 && o < parts.length && parts[o].mode !== "add";
   const byName = {};
@@ -2427,9 +2536,12 @@ function bevelPick(edges, names, angle, parts) {
     else if (name === "concave") test = (e) => !e.convex;
     else if (name === "cut" || name === "join") test = (e) => e.o1 !== e.o2 && ((cuts(e.o1) || cuts(e.o2)) === (name === "cut"));
     else if (Object.prototype.hasOwnProperty.call(byName, name)) test = (e) => byName[name].includes(e.o1) || byName[name].includes(e.o2);
-    else if (name === "cap") throw new NotBuiltYet(`bevel ${name}: picking edges by \`${name}\` is not built yet`);
-    else throw new NotBuiltYet(`bevel ${name}: picking edges by an \`as\` name is not built yet`);
-    keep = keep.map((k, i) => k && test(edges[i]));
+    else {                                         // `cap`, or a name given with `as`
+      if (!points) throw new NotBuiltYet(`bevel ${name}: picking edges by name needs the mesh's points`);
+      const on = name === "cap" ? bevelOnCap(points, edges, keep, parts) : bevelOnNamed(points, edges, keep, name, parts);
+      test = (e, i) => on[i];
+    }
+    keep = keep.map((k, i) => k && test(edges[i], i));
   }
   return keep;
 }
@@ -2462,38 +2574,284 @@ function bevelBar(section, start, end) {
 }
 
 // the bars for one bevel: [{points, tris, part, convex}]
-function bevelBars(points, tris, owner, spec, parts, extent) {
-  const edges = bevelEdges(points, tris, owner);
-  const keep = bevelPick(edges, spec.select, spec.angle ?? 30, parts);
-  const chosen = edges.map((e, i) => i).filter((i) => keep[i]);
-  const width = Number(spec.width), segments = Math.max(1, Math.trunc(spec.segments ?? 2));
-  if (!(width > 0) || !chosen.length) return [];
-  const nudge = Math.max(1e-3 * width, 1e-6 * extent), meeting = new Map();
-  for (const i of chosen) for (const v of [edges[i].a, edges[i].b]) { if (!meeting.has(v)) meeting.set(v, []); meeting.get(v).push(i); }
-  const out = [];
+// ---- corners: where three picked edges meet square to each other, the three bars stop a width
+// short and a corner piece joins them into one tool whose inside is a patch of a ball (bevel.py)
+const BEVEL_RIGHT = 0.02;
+const unit3 = (a) => { const n = Math.max(Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), 1e-30); return [a[0] / n, a[1] / n, a[2] / n]; };
+function bevelCorners(points, edges, meeting, width) {
+  const out = new Map();
+  for (const [vertex, three] of meeting) {
+    if (three.length !== 3 || new Set(three.map((e) => edges[e].convex)).size !== 1) continue;
+    const away = three.map((e) => (edges[e].a === vertex ? edges[e].along : v3.mul(edges[e].along, -1)));
+    const longEnough = three.every((e) => { const d = v3.sub(points[edges[e].b], points[edges[e].a]); return Math.sqrt(v3.dot(d, d)) > 2.002 * width; });
+    const square = [[0, 1], [0, 2], [1, 2]].every(([i, j]) => Math.abs(v3.dot(away[i], away[j])) < BEVEL_RIGHT);
+    let faces = true;
+    three.forEach((e, i) => {
+      const ed = edges[e], d1 = v3.cross(ed.n1, ed.along), d2 = v3.mul(v3.cross(ed.n2, ed.along), -1);
+      const others = [0, 1, 2].filter((j) => j !== i).map((j) => away[j]);
+      faces = faces && [0, 1].some((a) => v3.dot(d1, others[a]) > 1 - BEVEL_RIGHT && v3.dot(d2, others[1 - a]) > 1 - BEVEL_RIGHT);
+    });
+    if (longEnough && square && faces) out.set(vertex, { three, away });
+  }
+  return out;
+}
+function bevelCornerPiece(origin, away, width, segments) {
+  const [e0, e1, e2] = away, n = segments;
+  const at = (a, b, c) => v3.add(v3.add(v3.add(origin, v3.mul(e0, a)), v3.mul(e1, b)), v3.mul(e2, c));
+  const centre = at(width, width, width), rise = [];
+  for (let t = 0; t <= n; t++) rise.push(Math.sin(t / n * Math.PI / 2));
+  const patch = new Map();
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= n - i; j++) {
+    const k = n - i - j, ijk = [i, j, k];
+    if (ijk.filter((t) => t === 0).length === 2) patch.set(ijk.join(","), at(...ijk.map((t) => (t === n ? 0 : width))));
+    else patch.set(ijk.join(","), v3.sub(centre, v3.mul(unit3(v3.add(v3.add(v3.mul(e0, rise[i]), v3.mul(e1, rise[j])), v3.mul(e2, rise[k]))), width)));
+  }
+  return { at, patch };
+}
+function bevelLoop(piece, axis, first, second, width, segments, nudge) {
+  const point = (alongFirst, alongSecond) => { const where = [0, 0, 0]; where[axis] = width; where[first] = alongFirst; where[second] = alongSecond; return piece.at(...where); };
+  const loop = [point(-nudge, -nudge), point(width, -nudge)];
+  for (let t = 0; t <= segments; t++) { const index = [0, 0, 0]; index[first] = t; index[second] = segments - t; loop.push(piece.patch.get(index.join(","))); }
+  loop.push(point(-nudge, width));
+  return loop;
+}
+function bevelTube(start, end, capStart, capEnd) {
+  const m = start.length, points = start.concat(end), side = [], closed = [], kept = [];
+  for (let i = 0; i < m; i++) { const j = (i + 1) % m; side.push([i, j, m + j], [i, m + j, m + i]); }
+  for (const t of side) { closed.push(t); kept.push(t); }
+  for (let i = 1; i < m - 1; i++) {
+    closed.push([0, i + 1, i], [m, m + i, m + i + 1]);
+    if (capStart) kept.push([0, i + 1, i]);
+    if (capEnd) kept.push([m, m + i, m + i + 1]);
+  }
+  let volume = 0;
+  for (const t of closed) volume += v3.dot(points[t[0]], v3.cross(points[t[1]], points[t[2]]));
+  return { points, tris: volume > 0 ? kept : kept.map((t) => [t[2], t[1], t[0]]) };
+}
+function bevelCornerMesh(piece, width, segments, nudge) {
+  const n = segments, lo = -nudge;
+  const keys = [];
+  for (let i = 0; i <= n; i++) for (let j = 0; j <= n - i; j++) keys.push([i, j, n - i - j]);   // sorted, as python sorts them
+  const index = new Map(keys.map((key, i) => [key.join(","), i]));
+  const points = keys.map((key) => piece.patch.get(key.join(","))), tris = [];
+  const at = (i, j, k) => index.get(i + "," + j + "," + k);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n - i; j++) {
+    const k = n - 1 - i - j;
+    tris.push([at(i + 1, j, k), at(i, j + 1, k), at(i, j, k + 1)]);
+    if (k >= 1) tris.push([at(i, j + 1, k), at(i + 1, j, k), at(i + 1, j + 1, k - 1)]);
+  }
+  const patchCount = tris.length, base = points.length;
+  for (const c of [[lo, lo, lo], [width, lo, lo], [lo, width, lo], [lo, lo, width], [width, width, lo], [lo, width, width], [width, lo, width]]) points.push(piece.at(...c));
+  const [o, a, b, c, ab, bc, ac] = [0, 1, 2, 3, 4, 5, 6].map((x) => base + x);
+  tris.push([o, a, ab], [o, ab, b], [o, b, bc], [o, bc, c], [o, c, ac], [o, ac, a]);
+  const inside = piece.at(lo / 2, lo / 2, lo / 2);
+  const turned = tris.map((t) => {
+    const p0 = points[t[0]], p1 = points[t[1]], p2 = points[t[2]];
+    const mean = [(p0[0] + p1[0] + p2[0]) / 3, (p0[1] + p1[1] + p2[1]) / 3, (p0[2] + p1[2] + p2[2]) / 3];
+    return v3.dot(v3.cross(v3.sub(p1, p0), v3.sub(p2, p0)), v3.sub(mean, inside)) > 0 ? t : [t[2], t[1], t[0]];
+  });
+  return { points, tris: turned, patchCount };
+}
+
+// of the outside edges picked on a shape whose inside corners have just been filled, the ones
+// to cut: the outside edges picked before (or pieces of them), and the rims of fillings that
+// end flush with a flat face (bevel._after_filling)
+function bevelAfterFilling(points, edges, keep, before, width, nudge, extent) {
+  const reach = 1e-6 * extent, flat = Math.cos(Math.PI / 180), near = width * 1.001 + nudge + reach;
+  const segs = before.start.map((s, k) => { const run = v3.sub(before.end[k], s); return { s, run, len2: Math.max(v3.dot(run, run), 1e-300) }; });
+  const away = (p, g) => {
+    const t = Math.min(1, Math.max(0, v3.dot(v3.sub(p, g.s), g.run) / g.len2));
+    const gap = v3.sub(p, v3.add(g.s, v3.mul(g.run, t)));
+    return Math.sqrt(v3.dot(gap, gap));
+  };
+  const far = (p, q) => { const d = v3.sub(p, q); return Math.sqrt(v3.dot(d, d)); };
+  return edges.map((e, i) => {
+    if (!keep[i] || !e.convex) return false;
+    const a = points[e.a], b = points[e.b];
+    if (segs.some((g) => away(a, g) <= reach && away(b, g) <= reach)) return true;
+    return before.flush.some(([corner, along]) => far(a, corner) <= near && far(b, corner) <= near
+      && Math.abs(v3.dot(v3.sub(a, corner), along)) <= reach && Math.abs(v3.dot(v3.sub(b, corner), along)) <= reach
+      && (Math.abs(v3.dot(e.n1, along)) > flat) !== (Math.abs(v3.dot(e.n2, along)) > flat));
+  });
+}
+
+// the picked edges, with every run of pieces that carry straight on from one another (the same
+// two faces, the same direction, nothing else picked where they meet) made one edge (bevel._fused)
+function bevelFused(points, edges, chosen) {
+  const at = new Map();
+  for (const i of chosen) for (const v of [edges[i].a, edges[i].b]) { if (!at.has(v)) at.set(v, []); at.get(v).push(i); }
+  const onward = (i, vertex) => {
+    const there = at.get(vertex);
+    if (there.length !== 2) return null;
+    const o = there[1] === i ? there[0] : there[1], e = edges[i], f = edges[o];
+    if (f.convex !== e.convex) return null;
+    if (Math.abs(Math.abs(v3.dot(f.along, e.along)) - 1) > 1e-9) return null;
+    const same = Math.min(v3.dot(e.n1, f.n1), v3.dot(e.n2, f.n2)) > 1 - 1e-9;
+    const swapped = Math.min(v3.dot(e.n1, f.n2), v3.dot(e.n2, f.n1)) > 1 - 1e-9;
+    return same || swapped ? o : null;
+  };
+  const out = [], done = new Set();
   for (const i of chosen) {
-    const e = edges[i], section = bevelSection(e.n1, e.n2, e.along, width, segments, e.convex, nudge), reach = [];
+    if (done.has(i)) continue;
+    done.add(i);
+    const ends = [];
+    for (let vertex of [edges[i].a, edges[i].b]) {
+      let piece = i;
+      for (;;) {
+        const next = onward(piece, vertex);
+        if (next === null || done.has(next)) break;
+        done.add(next);
+        vertex = edges[next].a === vertex ? edges[next].b : edges[next].a;
+        piece = next;
+      }
+      ends.push(vertex);
+    }
+    // which way round an edge is held, and the order the edges come in, follow from where
+    // they are, not from how the mesh happened to be cut into triangles
+    const e = edges[i], before = (p, q) => p[0] !== q[0] ? p[0] < q[0] : p[1] !== q[1] ? p[1] < q[1] : p[2] <= q[2];
+    if (before(points[ends[0]], points[ends[1]])) out.push(Object.assign({}, e, { a: ends[0], b: ends[1] }));
+    else out.push(Object.assign({}, e, { a: ends[1], b: ends[0], n1: e.n2, n2: e.n1, o1: e.o2, o2: e.o1, along: v3.mul(e.along, -1) }));
+  }
+  const order = (p, q) => p[0] - q[0] || p[1] - q[1] || p[2] - q[2];
+  return out.sort((e, f) => order(points[e.a], points[f.a]) || order(points[e.b], points[f.b]));
+}
+
+// the tools for one bevel: [{points, tris, face, mergeFrom, mergeTo, part, convex}], and what a
+// second pass needs to know about this one (bevel.plan)
+function bevelBars(points, tris, owner, spec, parts, extent, before) {
+  let edges = bevelEdges(points, tris, owner);
+  let keep = bevelPick(edges, spec.select, spec.angle ?? 30, parts, points);
+  const width = Number(spec.width), segments = Math.max(1, Math.trunc(spec.segments ?? 2));
+  const nudge = Math.max(1e-3 * width, 1e-6 * extent), meeting = new Map();
+  if (before) keep = bevelAfterFilling(points, edges, keep, before, width, nudge, extent);
+  const told = { start: [], end: [], flush: [] };
+  if (!(width > 0) || !keep.some(Boolean)) return { tools: [], told };
+  edges = bevelFused(points, edges, edges.map((e, i) => i).filter((i) => keep[i]));
+  const chosen = edges.map((e, i) => i);
+  for (const i of chosen) for (const v of [edges[i].a, edges[i].b]) { if (!meeting.has(v)) meeting.set(v, []); meeting.get(v).push(i); }
+  for (const i of chosen) if (edges[i].convex) { told.start.push(points[edges[i].a]); told.end.push(points[edges[i].b]); }
+  for (const [vertex, there] of meeting) {
+    if (!there.some((i) => edges[i].convex)) continue;
+    for (const i of there) if (!edges[i].convex) told.flush.push([points[vertex], edges[i].along]);
+  }
+  const corners = bevelCorners(points, edges, meeting, width), pieces = new Map();
+  for (const [vertex, c] of corners) pieces.set(vertex, bevelCornerPiece(points[vertex], c.away, width, segments));
+  const sections = new Map();
+  const sectionOf = (i) => {
+    if (!sections.has(i)) { const e = edges[i]; sections.set(i, bevelSection(e.n1, e.n2, e.along, width, segments, e.convex, nudge)); }
+    return sections.get(i);
+  };
+  // where exactly two picked edges of a kind meet, their bars share one cross-section there and
+  // become one tool: the section slid along each edge onto the plane that halves the bend
+  const joints = new Map();
+  const far = (p, q) => { const d = v3.sub(p, q); return Math.sqrt(v3.dot(d, d)); };
+  for (const [vertex, there] of meeting) {
+    if (corners.has(vertex)) continue;
+    for (const kind of [true, false]) {
+      const pair = there.filter((i) => edges[i].convex === kind);
+      if (pair.length !== 2) continue;
+      const leaving = pair.map((i) => (edges[i].a === vertex ? v3.mul(edges[i].along, -1) : edges[i].along));
+      let across = v3.sub(leaving[0], leaving[1]);
+      const size = Math.sqrt(v3.dot(across, across));
+      if (size < 2 * Math.cos(75 * Math.PI / 180)) continue;          // doubles back on itself: leave the ends square
+      across = [across[0] / size, across[1] / size, across[2] / size];
+      const slid = [];
+      let fits = true;
+      pair.forEach((i, k) => {
+        const out = leaving[k], down = v3.dot(out, across), length = far(points[edges[i].b], points[edges[i].a]);
+        let least = Infinity;
+        slid.push(sectionOf(i).map((q) => {
+          const slide = -v3.dot(q, across) / down;
+          least = Math.min(least, slide);
+          return v3.add(v3.add(points[vertex], q), v3.mul(out, slide));
+        }));
+        fits = fits && least > -0.45 * length;                        // or the bar would be pulled back through itself
+      });
+      if (!fits) continue;
+      // the second edge's section runs the same way round as the first's, or the other
+      const m = slid[0].length, sameWay = far(slid[1][1], slid[0][1]) <= far(slid[1][1], slid[0][m - 1]);
+      const turned = (loop) => (sameWay ? loop : [loop[0]].concat(loop.slice(1).reverse()));
+      // only edges that are one crease carrying on have sections that agree there
+      const second = turned(slid[1]);
+      let apart = 0;
+      for (let k = 0; k < m; k++) apart = Math.max(apart, far(slid[0][k], second[k]));
+      if (apart > 0.2 * width) continue;
+      const shared = slid[0].map((p, k) => v3.mul(v3.add(p, second[k]), 0.5));   // halfway, so neither edge is favoured
+      joints.set(vertex + (kind ? "+" : "-"), new Map([[pair[0], shared], [pair[1], turned(shared)]]));
+      joints.get(vertex + (kind ? "+" : "-")).pair = pair;
+    }
+  }
+  const tube = (i) => {
+    const e = edges[i], section = sectionOf(i);
+    const d1 = v3.cross(e.n1, e.along), loops = [], ends = [], joined = [];
     for (const [vertex, leaving] of [[e.a, v3.mul(e.along, -1)], [e.b, e.along]]) {
+      const joint = joints.get(vertex + (e.convex ? "+" : "-"));
+      if (joint) { loops.push(joint.get(i)); ends.push(null); joined.push(true); continue; }
+      if (corners.has(vertex)) {
+        const c = corners.get(vertex), axis = c.three.indexOf(i);
+        let first = -1;
+        for (let j = 0; j < 3; j++) if (j !== axis && (first < 0 || v3.dot(d1, c.away[j]) > v3.dot(d1, c.away[first]))) first = j;
+        loops.push(bevelLoop(pieces.get(vertex), axis, first, 3 - axis - first, width, segments, nudge));
+        ends.push(null); joined.push(true);
+        continue;
+      }
       let gentlest = Math.PI;
       for (const o of meeting.get(vertex)) {
         if (o === i || edges[o].convex !== e.convex) continue;
         const onward = edges[o].a === vertex ? edges[o].along : v3.mul(edges[o].along, -1);
         gentlest = Math.min(gentlest, Math.acos(clamp1(v3.dot(leaving, onward))));
       }
-      reach.push(gentlest < 85 * Math.PI / 180 ? width * Math.tan(gentlest / 2) + nudge : 0);
+      const reach = gentlest < 85 * Math.PI / 180 ? width * Math.tan(gentlest / 2) + nudge : 0;
+      const end = v3.add(points[vertex], v3.mul(leaving, reach));
+      ends.push(end); loops.push(section.map((q) => v3.add(end, q))); joined.push(false);
     }
-    const bar = bevelBar(section, v3.sub(points[e.a], v3.mul(e.along, reach[0])), v3.add(points[e.b], v3.mul(e.along, reach[1])));
-    out.push({ points: bar.points, tris: bar.tris, part: e.o1, convex: e.convex });
+    if (!joined[0] && !joined[1]) return bevelBar(section, ends[0], ends[1]);
+    return bevelTube(loops[0], loops[1], !joined[0], !joined[1]);
+  };
+  // bars that share a corner piece, and the piece, are one tool
+  const group = new Map();
+  const find = (x) => { if (!group.has(x)) group.set(x, x); while (group.get(x) !== x) { group.set(x, group.get(group.get(x))); x = group.get(x); } return x; };
+  for (const [vertex, c] of corners) for (const e of c.three) group.set(find("e" + e), find("c" + vertex));
+  for (const joint of joints.values()) group.set(find("e" + joint.pair[1]), find("e" + joint.pair[0]));
+  const out = [], done = new Set();
+  let slot = 0;
+  for (const i of chosen) {
+    const root = find("e" + i);
+    if (done.has(root)) continue;
+    done.add(root);
+    const mine = chosen.filter((x) => find("e" + x) === root), toolPoints = [], toolTris = [], face = [];
+    let start = 0;
+    for (const x of mine) {
+      const bar = tube(x);
+      for (const p of bar.points) toolPoints.push(p);
+      bar.tris.forEach((t, k) => { toolTris.push([t[0] + start, t[1] + start, t[2] + start]); face.push(slot * 256 + Math.floor(k / 2)); });
+      start += bar.points.length; slot += 1;
+    }
+    for (const vertex of [...corners.keys()].filter((v) => find("c" + v) === root).sort((a, b) => a - b)) {
+      const mesh = bevelCornerMesh(pieces.get(vertex), width, segments, nudge);
+      for (const p of mesh.points) toolPoints.push(p);
+      mesh.tris.forEach((t, k) => { toolTris.push([t[0] + start, t[1] + start, t[2] + start]); face.push(slot * 256 + (k < mesh.patchCount ? k : mesh.patchCount + Math.floor((k - mesh.patchCount) / 2))); });
+      start += mesh.points.length; slot += Math.ceil((mesh.patchCount + 3) / 256);
+    }
+    const mergeFrom = [], mergeTo = [];
+    if (mine.length > 1) {
+      const seen = new Map();
+      toolPoints.forEach((p, k) => {
+        const key = Math.fround(p[0]) + "," + Math.fround(p[1]) + "," + Math.fround(p[2]);
+        if (seen.has(key)) { mergeFrom.push(k); mergeTo.push(seen.get(key)); } else seen.set(key, k);
+      });
+    }
+    out.push({ points: toolPoints, tris: toolTris, face, mergeFrom, mergeTo, part: edges[i].o1, convex: edges[i].convex });
   }
-  return out;
+  return { tools: out, told };
 }
 
 // `result` with each bevel applied, in order (csg._bevelled)
 function bevelled(result, owner, specs, parts, wasm, keep, notes) {
   const { Manifold, Mesh } = wasm;
-  (specs || []).forEach((spec, number) => {
+  const planned = (result, spec, before) => {
     const mesh = result.getMesh(), np = mesh.numProp, nv = mesh.vertProperties.length / np;
-    if (!mesh.triVerts.length) return;
+    if (!mesh.triVerts.length) return { tools: [], told: null };
     const verts = new Float64Array(nv * 3);
     for (let k = 0; k < nv; k++) for (let c = 0; c < 3; c++) verts[3 * k + c] = mesh.vertProperties[np * k + c];
     const partOfTri = new Int32Array(mesh.triVerts.length / 3).fill(-1);
@@ -2501,25 +2859,35 @@ function bevelled(result, owner, specs, parts, wasm, keep, notes) {
       partOfTri.fill(owner.has(mesh.runOriginalID[r]) ? owner.get(mesh.runOriginalID[r]) : -1, mesh.runIndex[r] / 3, mesh.runIndex[r + 1] / 3);
     }
     const welded = bevelWeld(verts, mesh.triVerts);
+    return bevelBars(welded.points, welded.tris, partOfTri, spec, parts, welded.extent, before);
+  };
+  const solidsOf = (tools, number, firstSlot) => tools.map((tool) => {
+    const original = Manifold.reserveIDs(1);
+    owner.set(original, tool.part);
+    const face = Uint32Array.from(tool.face, (f) => BEVEL_FACE + (number * 4096 + firstSlot) * 256 + f);
+    const options = { numProp: 3, vertProperties: Float32Array.from(tool.points.flat()),
+      triVerts: Uint32Array.from(tool.tris.flat()), faceID: face, runOriginalID: Uint32Array.of(original),
+      runIndex: Uint32Array.of(0, 3 * tool.tris.length) };
+    if (tool.mergeFrom.length) { options.mergeFromVert = Uint32Array.from(tool.mergeFrom); options.mergeToVert = Uint32Array.from(tool.mergeTo); }
+    return keep(new Manifold(new Mesh(options)));
+  });
+  (specs || []).forEach((spec, number) => {
     let made;
-    try { made = bevelBars(welded.points, welded.tris, partOfTri, spec, parts, welded.extent); } catch (e) {
+    try { made = planned(result, spec, null); } catch (e) {
       if (!(e instanceof NotBuiltYet)) throw e;
       notes.push(["warn", `line ${spec.line ?? "?"}: ${e.message}; this bevel is left off`]);
       return;
     }
-    const cut = [], fill = [];
-    made.forEach((bar, k) => {
-      const original = Manifold.reserveIDs(1);
-      owner.set(original, bar.part);
-      const face = Uint32Array.from(bar.tris, (t, i) => BEVEL_FACE + (number * 4096 + k) * 256 + Math.floor(i / 2));
-      const solid = keep(new Manifold(new Mesh({ numProp: 3, vertProperties: Float32Array.from(bar.points.flat()),
-        triVerts: Uint32Array.from(bar.tris.flat()), faceID: face, runOriginalID: Uint32Array.of(original),
-        runIndex: Uint32Array.of(0, 3 * bar.tris.length) })));
-      (bar.convex ? cut : fill).push(solid);
-    });
-    // inside corners are filled first, so the bars that cut also trim the fillings' ends
-    if (fill.length) result = keep(result.add(keep(Manifold.union(fill))));
-    if (cut.length) result = keep(result.subtract(keep(Manifold.union(cut))));
+    const fill = made.tools.filter((t) => !t.convex);
+    let cut = made.tools.filter((t) => t.convex), slots = 0;
+    // inside corners are filled first; that changes the outside edges that ran into them, so
+    // those are found again on the filled shape before they are cut
+    if (fill.length) result = keep(result.add(keep(Manifold.union(solidsOf(fill, number, 0)))));
+    if (fill.length && cut.length) {
+      for (const t of made.tools) for (const f of t.face) slots = Math.max(slots, Math.floor(f / 256) + 1);
+      cut = planned(result, spec, made.told).tools;
+    }
+    if (cut.length) result = keep(result.subtract(keep(Manifold.union(solidsOf(cut, number, slots)))));
   });
   return result;
 }
