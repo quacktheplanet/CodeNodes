@@ -163,3 +163,5 @@ MCP server, the node-group assets and the examples.
 
 The copy of Code Shapes in `codenodes/shapes/` is under the MIT licence, which is compatible
 with the GPL: see [codenodes/shapes/LICENSE](codenodes/shapes/LICENSE).
+
+Support this project: [ko-fi.com/madebynodev](https://ko-fi.com/madebynodev)
